@@ -300,7 +300,7 @@ func (h *connectionBrowserHandler) browserFilterColumns(
 	if err != nil {
 		return nil, err
 	}
-	fields, err := h.openSearchFieldCatalog(ctx.Context, searcher, index, refresh)
+	fields, err := h.openSearchFieldCatalog(ctx.Context, searcher, openSearchCatalogRequest{Index: index, Refresh: refresh})
 	if err != nil {
 		return nil, err
 	}

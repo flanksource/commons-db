@@ -357,3 +357,60 @@ func TestBrowserQueryRefusesAFilterOnAnUnmappedOpenSearchField(t *testing.T) {
 		t.Fatalf("status = %d, want 422: %s", recorder.Code, recorder.Body.String())
 	}
 }
+
+// Jaeger maps startTimeMillis as a date stored in epoch_millis, and OpenSearch
+// parses a range's bounds with the field's format — so an ISO day reached the
+// cluster as "failed to parse date field [2026-11-22] with format
+// [epoch_millis]". The browser reads the stored format and spells the bounds
+// the way the field is mapped, the inclusive last day reaching through its end.
+func TestBrowserQueryEncodesATimeFilterOnAnEpochMillisDateField(t *testing.T) {
+	var searches []map[string]any
+	openSearch := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/":
+			w.WriteHeader(http.StatusOK)
+		case strings.HasSuffix(r.URL.Path, "/_field_caps"):
+			_, _ = w.Write([]byte(`{"fields":{
+				"startTimeMillis":{"date":{"searchable":true,"aggregatable":true}},
+				"operationName":{"keyword":{"searchable":true,"aggregatable":true}}
+			}}`))
+		case strings.Contains(r.URL.Path, "/_mapping/field/"):
+			_, _ = w.Write([]byte(`{"jaeger-span-2026-11-22":{"mappings":{
+				"startTimeMillis":{"full_name":"startTimeMillis","mapping":{"startTimeMillis":{"type":"date","format":"epoch_millis"}}}
+			}}}`))
+		default:
+			searched := map[string]any{}
+			if err := json.NewDecoder(r.Body).Decode(&searched); err != nil {
+				t.Errorf("decode search %s: %v", r.URL.Path, err)
+			}
+			searches = append(searches, searched)
+			_, _ = w.Write([]byte(`{"hits":{"total":{"value":1,"relation":"eq"},"hits":[
+				{"_index":"jaeger-span-2026-11-22","_id":"a","_score":1,"_source":{"operationName":"query","startTimeMillis":1795305600000}}
+			]}}`))
+		}
+	}))
+	defer openSearch.Close()
+
+	handler, base := browserHandlerFor(t, models.ConnectionTypeOpenSearch, openSearch.URL)
+	recorder := postBrowser(t, handler, base+"/query", `{
+		"query": "{\"query\":{\"match_all\":{}}}",
+		"options": {"index": "jaeger-span-*"},
+		"filters": {"filter.startTimeMillis": ">=2026-11-22,<=2026-11-23"}
+	}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("query status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if len(searches) == 0 {
+		t.Fatal("no search reached OpenSearch")
+	}
+	body, err := json.Marshal(searches[len(searches)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2026-11-22T00:00:00Z and 2026-11-24T00:00:00Z in epoch milliseconds.
+	want := `{"range":{"startTimeMillis":{"gte":1795305600000,"lt":1795478400000}}}`
+	if !strings.Contains(string(body), want) {
+		t.Fatalf("searched body %s\nis missing %s", body, want)
+	}
+}

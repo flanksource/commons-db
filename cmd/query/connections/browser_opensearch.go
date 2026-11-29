@@ -324,7 +324,9 @@ func (h *connectionBrowserHandler) executeOpenSearch(
 	if err != nil {
 		return browserQueryResult{}, err
 	}
-	fields, err := h.openSearchFieldCatalog(r.Context(), searcher, index, request.RefreshInspection)
+	fields, err := h.openSearchFieldCatalog(r.Context(), searcher, openSearchCatalogRequest{
+		Index: index, Refresh: request.RefreshInspection, DateFormats: len(request.Filters) > 0,
+	})
 	if err != nil {
 		return browserQueryResult{}, err
 	}
@@ -350,7 +352,11 @@ func (h *connectionBrowserHandler) executeOpenSearch(
 	if err != nil {
 		return browserQueryResult{}, err
 	}
-	if body, err = providers.FilterOpenSearch(body, filters); err != nil {
+	timeMappings, err := openSearchTimeMappings(fields, filters, index, time.Now().UTC())
+	if err != nil {
+		return browserQueryResult{}, err
+	}
+	if body, err = providers.FilterOpenSearch(body, filters, timeMappings); err != nil {
 		return browserQueryResult{}, err
 	}
 

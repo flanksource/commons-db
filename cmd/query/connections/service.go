@@ -390,7 +390,7 @@ type resolveConnectionOptions struct {
 // sanitizeConnectionError needs both — the raw row to redact what the operator
 // configured, the resolved one to redact what hydration just put in memory.
 //
-// This is the CLI counterpart of findConnectionMust, routed through
+// This is the CLI counterpart of connectionBrowserHandler.hydratedConnection, routed through
 // Service.findConnection so a virtual connection resolves from s.virtual rather
 // than requiring a context-level connection resolver.
 func (s *Service) resolveConnection(options resolveConnectionOptions) (*models.Connection, *models.Connection, error) {
