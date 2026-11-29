@@ -128,11 +128,12 @@ type LocalFilesOptions struct {
 type LocalFile struct {
 	Mode    string
 	Type    string
+	ID      string
 	Content []byte
 }
 
 // ReadLocalFiles lists the requested entries Commit has in one spawn and reads
-// each blob among them in one more.
+// every blob among them in one more.
 func ReadLocalFiles(ctx context.Context, options LocalFilesOptions) (map[string]LocalFile, error) {
 	if options.Root == "" || options.Commit == "" || len(options.Files) == 0 {
 		return nil, fmt.Errorf("%w: reading local files requires a root, a commit and files", ErrInvalidSource)
@@ -158,7 +159,7 @@ func ReadLocalFiles(ctx context.Context, options LocalFilesOptions) (map[string]
 		if !ok || len(fields) != 3 {
 			return nil, fmt.Errorf("invalid tree entry %q at %s", entry, options.Commit)
 		}
-		found[name] = LocalFile{Mode: fields[0], Type: fields[1]}
+		found[name] = LocalFile{Mode: fields[0], Type: fields[1], ID: fields[2]}
 		if fields[1] == "blob" {
 			blobNames, blobIDs = append(blobNames, name), append(blobIDs, fields[2])
 		}
