@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
@@ -64,7 +63,7 @@ func HashLocalFiles(ctx context.Context, options LocalFilesHashOptions) ([]strin
 			return nil, fmt.Errorf("worktree file %q cannot be hashed: its path holds a line break", path)
 		}
 	}
-	output, err := run(ctx, command{dir: options.Directory, env: userEnv(), stdin: []byte(strings.Join(options.Paths, "\n") + "\n"), args: []string{"hash-object", "--stdin-paths"}})
+	output, err := run(ctx, command{dir: options.Directory, env: localEnv(nil), stdin: []byte(strings.Join(options.Paths, "\n") + "\n"), args: []string{"hash-object", "--stdin-paths"}})
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +103,7 @@ func LocalWorktreeTree(ctx context.Context, options LocalWorktreeTreeOptions) (t
 		return LocalWorktreeTrees{}, fmt.Errorf("create a temporary index: %w", err)
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
-	env := append(userEnv(), "GIT_INDEX_FILE="+filepath.Join(scratch, "index"))
+	env := append(localEnv(nil), "GIT_INDEX_FILE="+filepath.Join(scratch, "index"))
 	git := func(args ...string) (string, error) {
 		output, err := run(ctx, command{dir: root, env: env, args: args})
 		if err != nil {
@@ -158,17 +157,4 @@ func RemoveLocalWorktree(ctx context.Context, options LocalWorktreeOptions) erro
 		}
 	}
 	return nil
-}
-
-// userEnv is the process environment, the user's Git configuration included, minus the variables
-// that steer git to another repository, with prompts disabled and messages in a stable locale.
-func userEnv() []string {
-	steering := []string{"GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE=", "GIT_OBJECT_DIRECTORY=", "GIT_ALTERNATE_OBJECT_DIRECTORIES=", "GIT_COMMON_DIR=", "GIT_NAMESPACE=", "GIT_PREFIX=", "GIT_TERMINAL_PROMPT=", "LC_ALL="}
-	env := []string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C"}
-	for _, entry := range os.Environ() {
-		if !slices.ContainsFunc(steering, func(prefix string) bool { return strings.HasPrefix(entry, prefix) }) {
-			env = append(env, entry)
-		}
-	}
-	return env
 }

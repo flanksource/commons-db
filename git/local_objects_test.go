@@ -32,8 +32,8 @@ var _ = Describe("Local object reads", func() {
 		files, err := git.ReadLocalFiles(ctx, git.LocalFilesOptions{Root: fixture.work(), Commit: fixture.Feature, Files: []string{"README.md", "feature.txt", "absent.txt"}})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(files).To(Equal(map[string]git.LocalFile{
-			"README.md":   {Mode: "100644", Type: "blob", Content: []byte("second\n")},
-			"feature.txt": {Mode: "100644", Type: "blob", Content: []byte("feature\n")},
+			"README.md":   {Mode: "100644", Type: "blob", ID: gitFixture(fixture.work(), "rev-parse", fixture.Feature+":README.md"), Content: []byte("second\n")},
+			"feature.txt": {Mode: "100644", Type: "blob", ID: gitFixture(fixture.work(), "rev-parse", fixture.Feature+":feature.txt"), Content: []byte("feature\n")},
 		}))
 	})
 

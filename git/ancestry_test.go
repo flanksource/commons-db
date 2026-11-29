@@ -59,10 +59,11 @@ var _ = Describe("local ancestry", func() {
 		writeFixtureFile(fixture.work(), "rules/pc/data.xml", "<dirty/>")
 		files, err := git.ReadLocalFiles(ctx, git.LocalFilesOptions{Root: revision.Root, Commit: revision.Commit, Files: []string{"rules/pc/data.xml", "missing.yaml"}})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(files).To(Equal(map[string]git.LocalFile{"rules/pc/data.xml": {Mode: "100644", Type: "blob", Content: []byte("<root/>")}}))
+		Expect(files).To(Equal(map[string]git.LocalFile{"rules/pc/data.xml": {Mode: "100644", Type: "blob",
+			ID: gitFixture(fixture.work(), "rev-parse", main+":rules/pc/data.xml"), Content: []byte("<root/>")}}))
 		directories, err := git.ReadLocalFiles(ctx, git.LocalFilesOptions{Root: revision.Root, Commit: revision.Commit, Files: []string{"rules"}})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(directories).To(Equal(map[string]git.LocalFile{"rules": {Mode: "040000", Type: "tree"}}))
+		Expect(directories).To(Equal(map[string]git.LocalFile{"rules": {Mode: "040000", Type: "tree", ID: gitFixture(fixture.work(), "rev-parse", main+":rules")}}))
 	})
 
 	It("resolves a bare repository as its own root", func(ctx SpecContext) {
