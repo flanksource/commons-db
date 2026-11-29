@@ -70,11 +70,14 @@ func readBatchHeader(reader *bufio.Reader, object string) (batchBlob, error) {
 	if header == object+" missing\x00" {
 		return batchBlob{Missing: true}, nil
 	}
+	if header == object+" ambiguous\x00" {
+		return batchBlob{}, fmt.Errorf("%w: %s", ErrAmbiguousObject, object)
+	}
 	fields := strings.Fields(strings.TrimSuffix(header, "\x00"))
 	if len(fields) != 3 || fields[1] != "blob" {
 		return batchBlob{}, fmt.Errorf("invalid Git blob %q: %q", object, header)
 	}
-	if !strings.Contains(object, ":") && fields[0] != object {
+	if !strings.Contains(object, ":") && !strings.HasPrefix(fields[0], object) {
 		return batchBlob{}, fmt.Errorf("git blob %q returned object %q", object, fields[0])
 	}
 	size, err := strconv.ParseInt(fields[2], 10, 64)
