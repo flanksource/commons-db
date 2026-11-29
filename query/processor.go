@@ -21,6 +21,11 @@ type Processor interface {
 
 	// Process transforms in according to spec and returns the new Result.
 	Process(ctx context.Context, spec ProcessorSpec, in *Result) (*Result, error)
+
+	// ConfigSchema is the JSON Schema of ProcessorSpec.Config for this type,
+	// carrying the x-clicky form hints (order, columns, components, CEL scopes)
+	// the profile editor renders the step's settings from.
+	ConfigSchema() map[string]any
 }
 
 // PageProcessor is an optional Processor capability: a processor that can run

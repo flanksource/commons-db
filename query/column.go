@@ -15,10 +15,13 @@ import (
 type ColumnType string
 
 const (
-	ColumnTypeString    ColumnType = "string"
-	ColumnTypeNumber    ColumnType = "number"
-	ColumnTypeBoolean   ColumnType = "boolean"
-	ColumnTypeDateTime  ColumnType = "datetime"
+	ColumnTypeString   ColumnType = "string"
+	ColumnTypeNumber   ColumnType = "number"
+	ColumnTypeBoolean  ColumnType = "boolean"
+	ColumnTypeDateTime ColumnType = "datetime"
+	// ColumnTypeAge is an instant like datetime, displayed as how long ago it
+	// was ("24s ago") instead of the timestamp itself.
+	ColumnTypeAge       ColumnType = "age"
 	ColumnTypeDuration  ColumnType = "duration"
 	ColumnTypeBytes     ColumnType = "bytes"
 	ColumnTypeStatus    ColumnType = "status"
@@ -34,10 +37,16 @@ const (
 func ColumnTypeValues() []string {
 	return []string{
 		string(ColumnTypeString), string(ColumnTypeNumber), string(ColumnTypeBoolean),
-		string(ColumnTypeDateTime), string(ColumnTypeDuration), string(ColumnTypeBytes),
+		string(ColumnTypeDateTime), string(ColumnTypeAge), string(ColumnTypeDuration), string(ColumnTypeBytes),
 		string(ColumnTypeStatus), string(ColumnTypeHealth), string(ColumnTypeUUID),
 		string(ColumnTypeKeyValue), string(ColumnTypeKeyValues), string(ColumnTypeJSON),
 	}
+}
+
+// IsTime reports whether the column's values are instants. datetime and age
+// hold the same values and differ only in how they display.
+func (t ColumnType) IsTime() bool {
+	return t == ColumnTypeDateTime || t == ColumnTypeAge
 }
 
 // Enumerable reports whether asking the backend to list this column's distinct
@@ -131,7 +140,7 @@ func (c ColumnDef) clickyFormat() string {
 		return c.Format
 	}
 	switch c.Type {
-	case ColumnTypeDateTime:
+	case ColumnTypeDateTime, ColumnTypeAge:
 		return "date"
 	case ColumnTypeDuration:
 		return "duration"

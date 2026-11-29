@@ -12,6 +12,8 @@ type statefulPageProcessor struct{ kind string }
 
 func (p statefulPageProcessor) Type() string { return p.kind }
 
+func (statefulPageProcessor) ConfigSchema() map[string]any { return map[string]any{"type": "object"} }
+
 func (statefulPageProcessor) Process(_ context.Context, _ query.ProcessorSpec, in *query.Result) (*query.Result, error) {
 	return in, nil
 }

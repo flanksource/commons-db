@@ -192,11 +192,6 @@ func (p Profile) ValidateQuerySource() error {
 
 // Validate rejects invalid execution and column presentation metadata.
 func (p Profile) Validate() error {
-	if p.RenderMode() == RenderTraces {
-		if err := ValidateSpanOptions(p.Provider.Options); err != nil {
-			return err
-		}
-	}
 	if err := p.Spans.Validate(); err != nil {
 		return profileError(p, err)
 	}

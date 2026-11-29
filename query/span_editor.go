@@ -30,15 +30,6 @@ func (m SpanMappings) ValidateReversible() error {
 	return nil
 }
 
-func ValidateSpanOptions(options map[string]any) error {
-	for _, key := range []string{"traceIdField", "spanIdField", "parentIdField", "parentRefType", "serviceField", "operationField", "statusFields"} {
-		if _, exists := options[key]; exists {
-			return fmt.Errorf("provider.options.%s was removed; configure canonical fields in spans", key)
-		}
-	}
-	return nil
-}
-
 func DefaultSpanColumns() []ColumnDef {
 	return []ColumnDef{
 		{Name: "timestamp", Label: "Timestamp", Type: ColumnTypeDateTime, Kind: ColumnKindTimestamp},

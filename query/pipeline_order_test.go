@@ -14,6 +14,8 @@ type rawFirstProcessor struct{}
 
 func (rawFirstProcessor) Type() string { return "test.raw-first" }
 
+func (rawFirstProcessor) ConfigSchema() map[string]any { return map[string]any{"type": "object"} }
+
 func (rawFirstProcessor) Process(_ context.Context, _ query.ProcessorSpec, in *query.Result) (*query.Result, error) {
 	result := *in
 	result.Rows = processedRows(in.Rows)
@@ -38,6 +40,8 @@ type wholeRawFirstProcessor struct{}
 
 func (wholeRawFirstProcessor) Type() string { return "test.whole-raw-first" }
 
+func (wholeRawFirstProcessor) ConfigSchema() map[string]any { return map[string]any{"type": "object"} }
+
 func (wholeRawFirstProcessor) Process(_ context.Context, _ query.ProcessorSpec, in *query.Result) (*query.Result, error) {
 	result := *in
 	result.Rows = processedRows(in.Rows)
@@ -47,6 +51,8 @@ func (wholeRawFirstProcessor) Process(_ context.Context, _ query.ProcessorSpec, 
 type processorRunCounter struct{}
 
 func (processorRunCounter) Type() string { return "test.processor-run-counter" }
+
+func (processorRunCounter) ConfigSchema() map[string]any { return map[string]any{"type": "object"} }
 
 func (processorRunCounter) Process(_ context.Context, _ query.ProcessorSpec, in *query.Result) (*query.Result, error) {
 	result := *in

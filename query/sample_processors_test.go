@@ -12,6 +12,8 @@ type samplePreviewProcessor struct{}
 
 func (samplePreviewProcessor) Type() string { return "sample.preview" }
 
+func (samplePreviewProcessor) ConfigSchema() map[string]any { return map[string]any{"type": "object"} }
+
 func (samplePreviewProcessor) Process(_ dbcontext.Context, _ ProcessorSpec, in *Result) (*Result, error) {
 	row := maps.Clone(in.Rows[0])
 	row["processed"] = true

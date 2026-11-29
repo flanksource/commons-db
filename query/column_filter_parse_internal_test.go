@@ -161,6 +161,10 @@ var _ = Describe("column filter selection", func() {
 			Entry("a compound duration", "", ">=2m30s", float64(150000)),
 			Entry("a sub-unit duration keeps its precision", "", ">=500us", 0.5),
 			Entry("milliseconds against a seconds column", "s", ">=1500ms", 1.5),
+			// Jaeger stores span durations in microseconds, OTLP in nanoseconds;
+			// read as milliseconds, ">=1000000ms" matched every span over 1s.
+			Entry("milliseconds against a microseconds column", "us", ">=1000000ms", float64(1_000_000_000)),
+			Entry("seconds against a nanoseconds column", "ns", ">=1.5s", float64(1_500_000_000)),
 		)
 
 		It("bounds the upper edge too", func() {

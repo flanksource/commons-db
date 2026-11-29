@@ -40,6 +40,10 @@ func RenderClickyPage(p Profile, rows []Row) (string, error) {
 			p.Columns = append(p.Columns, metadata)
 		}
 	}
+	p, err := p.markTraceIDColumn()
+	if err != nil {
+		return "", err
+	}
 	filterKeys, err := p.ColumnFilterKeys()
 	if err != nil {
 		return "", err

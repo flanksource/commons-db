@@ -48,36 +48,62 @@ func columnFilterTarget(column ColumnDef) (target JSONPathFilterTarget, declared
 	return JSONPathFilterTarget{}, false, false, nil
 }
 
-// resolveBackendField settles the backend field a column addresses, applying the
-// provider's own naming to an inferred one.
+// columnTarget is a column's backend selection once it has been inferred,
+// translated through the provider's row pre-processing, and scoped to its
+// container.
+type columnTarget struct {
+	Target   JSONPathFilterTarget
+	Declared bool
+	Nested   string
+	Where    map[string]string
+}
+
+// resolveColumnTarget settles the backend selection a column addresses.
 //
 // It is shared by the filter binding and the sort binding so the two can never
 // disagree about which field a column means — ordering by a field the filter
 // would have called something else is the kind of divergence that only shows up
 // as rows in the wrong order.
 //
+// ok is false when the column addresses nothing. unfilterable is the provider's
+// reason when its row path exists only after pre-processing; the caller decides
+// whether that is an error, because only a filter can have been asked for.
+func resolveColumnTarget(profile Profile, column ColumnDef) (resolved columnTarget, ok bool, unfilterable string, err error) {
+	target, declared, ok, err := columnFilterTarget(column)
+	if err != nil || !ok {
+		return columnTarget{}, false, "", err
+	}
+	known := ""
+	if !declared {
+		translated, err := translateColumnTarget(profile, target)
+		if err != nil {
+			return columnTarget{}, false, "", err
+		}
+		if translated.Unfilterable != "" {
+			return columnTarget{}, false, translated.Unfilterable, nil
+		}
+		target, known = translated.Target, translated.Nested
+	}
+	nested, where, nestable, err := resolveColumnNesting(column, target, known)
+	if err != nil || !nestable {
+		return columnTarget{}, false, "", err
+	}
+	return columnTarget{Target: target, Declared: declared, Nested: nested, Where: where}, true, "", nil
+}
+
+// resolveBackendField settles the backend field a resolved target names.
+//
 // A declared field is an author's claim and is reported as an error when the
 // backend cannot name it; an inferred one simply yields nothing, because a
 // profile that renders perfectly well should not fail over a field nobody asked
 // to address.
-func resolveBackendField(profile Profile, column ColumnDef, request backendFieldRequest) (string, bool, error) {
+func resolveBackendField(profile Profile, column ColumnDef, request columnTarget) (string, bool, error) {
 	field, nested := request.Target.Field, request.Nested
 	if request.Declared {
 		if err := validateSQLFilterField(profile.Provider.Type, fmt.Sprintf("column %q", column.Name), field); err != nil {
 			return "", false, err
 		}
 	} else {
-		if profile.Search != nil {
-			if suffix, ok := strings.CutPrefix(field, "_span_attributes."); ok {
-				field = "attributes." + suffix
-			}
-			if suffix, ok := strings.CutPrefix(field, "_resource."); ok {
-				field = "resource." + suffix
-			}
-		}
-		if profile.Search == nil {
-			field = openTelemetryFilterField(profile, field)
-		}
 		if field == "" {
 			return "", false, nil
 		}
@@ -91,28 +117,24 @@ func resolveBackendField(profile Profile, column ColumnDef, request backendField
 	return field, true, nil
 }
 
-// backendFieldRequest is the column's inferred or declared target and the
-// container its selection is compiled inside.
-type backendFieldRequest struct {
-	Target   JSONPathFilterTarget
-	Declared bool
-	Nested   string
-}
-
 // resolveColumnNesting settles which container a column's selection is compiled
 // inside, and the constants that address one entry of it.
 //
-// The container is the author's to declare. A path that steps through a key
-// equality knows an entry is being picked, but not whether the index maps that
-// container as `nested` — and only inside a nested mapping do the key and the
-// value have to come from the same entry. So a picked entry with no declared
+// The container is the author's to declare, or the provider's when its own
+// pre-processing defines it (known). A path that steps through a key equality
+// knows an entry is being picked, but not whether the index maps that container
+// as `nested` — and only inside a nested mapping do the key and the value have
+// to come from the same entry. So a picked entry with no declared or known
 // `nested` yields no filter at all, rather than a pair of clauses that would be
 // ANDed across the whole document and match a document carrying the key on one
 // entry and the value on another.
-func resolveColumnNesting(column ColumnDef, target JSONPathFilterTarget) (nested string, where map[string]string, ok bool, err error) {
+func resolveColumnNesting(column ColumnDef, target JSONPathFilterTarget, known string) (nested string, where map[string]string, ok bool, err error) {
 	if column.Filter != nil {
 		nested = strings.TrimSpace(column.Filter.Nested)
 		where = column.Filter.Where
+	}
+	if nested == "" {
+		nested = known
 	}
 	if len(target.Where) == 0 {
 		return nested, where, true, nil
@@ -178,27 +200,4 @@ func sortedFieldNames(where map[string]string) []string {
 	}
 	slices.Sort(names)
 	return names
-}
-
-func openTelemetryFilterField(profile Profile, inferred string) string {
-	targets := map[string]string{"timestamp": "startedAt", "trace_id": "traceId", "span_id": "spanId", "parent_id": "parentId", "duration_ms": "durationMs", "service": "service", "operation": "operation", "status": "status", "kind": "kind"}
-	if mapping, ok := profile.Spans[targets[inferred]]; ok {
-		if mapping.CEL != "" || mapping.JSONPath != "" {
-			return ""
-		}
-		return mapping.Source
-	}
-	if profile.Provider.Type != "opentelemetry" {
-		return inferred
-	}
-	if inferred == "timestamp" {
-		if field, ok := profile.Provider.Options["dateField"].(string); ok && field != "" {
-			return field
-		}
-	}
-	defaults := map[string]string{"timestamp": "@timestamp", "trace_id": "trace_id", "span_id": "span_id", "parent_id": "parent_id", "service": "service_name", "operation": "operation_name"}
-	if field, ok := defaults[inferred]; ok {
-		return field
-	}
-	return inferred
 }

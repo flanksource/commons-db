@@ -14,6 +14,11 @@ type SortBinding struct {
 
 	// Field is the backend field the order is compiled against.
 	Field string
+
+	// Nested and Where pick the entry of a repeated field Field is read from,
+	// when the column reads one tag of a key/value list.
+	Nested string
+	Where  map[string]string
 }
 
 // SortBindings are the columns a request may order this Profile by.
@@ -37,31 +42,27 @@ func (p Profile) SortBindings() ([]SortBinding, error) {
 		if column.Hidden || column.Computed {
 			continue
 		}
-		target, declared, ok, err := columnFilterTarget(column)
+		// A row path the provider's pre-processing produced, with no backend field
+		// behind it, offers no sort; only a filter could have been asked for, so
+		// the binding is where that is reported.
+		target, ok, _, err := resolveColumnTarget(p, column)
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
+		// A document is ordered by one member of a repeated field only when the
+		// entry is pinned: the value of that one tag, which a document store sorts
+		// by with a nested sort scoped to the entry its filter picks.
+		if !ok || target.Nested != "" && !SupportsNestedFilters(p.Provider.Type) {
 			continue
 		}
-		nested, _, nestable, err := resolveColumnNesting(column, target)
-		if err != nil {
-			return nil, err
-		}
-		// An order is over rows, and a container entry is not one. Sorting a
-		// document by one member of a repeated field has no answer the backend
-		// could give, so such a column offers no sort rather than a wrong one.
-		if !nestable || nested != "" || len(target.Where) > 0 {
-			continue
-		}
-		field, addressable, err := resolveBackendField(p, column, backendFieldRequest{Target: target, Declared: declared, Nested: nested})
+		field, addressable, err := resolveBackendField(p, column, target)
 		if err != nil {
 			return nil, err
 		}
 		if !addressable {
 			continue
 		}
-		bindings = append(bindings, SortBinding{Column: column.Name, Field: field})
+		bindings = append(bindings, SortBinding{Column: column.Name, Field: field, Nested: target.Nested, Where: target.Where})
 	}
 	return bindings, nil
 }
@@ -122,10 +123,11 @@ func (p Profile) RequestedOrder(sort string, desc bool) (Order, error) {
 			"cannot be sorted by %q; sortable columns are %s", sort, strings.Join(columns, ", "))
 	}
 
-	requested := OrderBy{Column: bindings[index].Field, Desc: desc}
+	binding := bindings[index]
+	requested := OrderBy{Column: binding.Field, Desc: desc, Nested: binding.Nested, Where: binding.Where}
 	rest := make(Order, 0, len(base))
 	for _, by := range base {
-		if by.Column == requested.Column {
+		if by.key() == requested.key() {
 			// The declared order already names this column. Its uniqueness is a
 			// fact about the schema rather than about where it sits, so it
 			// travels with the column to its new position.
