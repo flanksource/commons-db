@@ -24,6 +24,8 @@ import { ProfileJsonFieldPicker } from "./profileJsonFieldPicker";
 import { discoverJsonFieldCandidates } from "./profileJsonFields";
 import { useColumnPromotion, type ColumnPromotion } from "./useColumnPromotion";
 import type { ProfileColumn } from "@flanksource/clicky-ui/profiles";
+import { cellTraceId, traceIdColumnName } from "./profileTraceLink";
+import { ProfileTraceView, TraceIdLink, useTraceLinks } from "./profileTraceView";
 
 type ClickyTableNode = ClickyNode & {
   kind: "table";
@@ -86,18 +88,30 @@ export function profileRowDetailTitle(row: ClickyRow): string {
   return "Row details";
 }
 
+/**
+ * The row's fields as a map. `traceHref` turns the cell of the column the
+ * server marked as the trace id into a link to that trace's view; without it,
+ * or without a marked column, every value stays as the table rendered it.
+ */
 export function profileRowDetailNode(
   row: ClickyRow,
   columns: ClickyColumn[],
+  traceHref?: (trace: string) => string,
 ): ClickyNode {
   const labels = new Map(columns.map((column) => [column.name, column.label]));
+  const traceColumn = traceHref ? traceIdColumnName(columns) : undefined;
   return {
     kind: "map",
-    fields: Object.entries(row.cells).map(([name, value]) => ({
-      name,
-      label: labels.get(name) ?? name,
-      value,
-    })),
+    fields: Object.entries(row.cells).map(([name, cell]) => {
+      const trace = name === traceColumn ? cellTraceId(cell) : undefined;
+      return {
+        name,
+        label: labels.get(name) ?? name,
+        value: trace
+          ? { kind: "link" as const, href: traceHref!(trace), plain: trace, text: trace }
+          : cell,
+      };
+    }),
   };
 }
 
@@ -109,9 +123,19 @@ export function profileRowDetailsResult(
 ): ReactNode {
   const table = clickyTableNode(context.response?.parsed);
   if (!table) return context.defaultView;
+  // A trace is only openable on a profile whose server marked the trace id
+  // column, so a stray ?trace= on any other table leaves the table alone.
+  const trace = new URLSearchParams(window.location.search).get("trace");
+  if (trace && traceIdColumnName(table.columns)) {
+    return <ProfileTraceView context={context} menuActions={menuActions} trace={trace} />;
+  }
   return (
     <ProfileRowDetailsTable
       table={table}
+      // The rows on screen are the previous query's while a filter change
+      // refetches, so the table has to be told it is loading or nothing shows
+      // that they are about to be replaced.
+      loading={context.loading}
       remoteProps={profileRowDetailsRemoteProps(context.response, context.defaultView)}
       {...(context.filterConfig ? { filterConfig: context.filterConfig } : {})}
       client={client}
@@ -123,6 +147,7 @@ export function profileRowDetailsResult(
 
 function ProfileRowDetailsTable({
   table,
+  loading,
   remoteProps,
   filterConfig,
   client,
@@ -130,6 +155,7 @@ function ProfileRowDetailsTable({
   menuActions,
 }: {
   table: ClickyTableNode;
+  loading: boolean;
   remoteProps: ProfileRowDetailsRemoteProps;
   filterConfig?: OperationResultFilterConfig;
   client: OperationsApiClient;
@@ -137,11 +163,20 @@ function ProfileRowDetailsTable({
   menuActions: DataTableMenuAction[];
 }) {
   const [detailRow, setDetailRow] = useState<ClickyRow | null>(null);
+  const traceColumn = traceIdColumnName(table.columns);
   return (
     <>
       <Clicky
         data={table}
         {...remoteProps}
+        {...(traceColumn
+          ? {
+              cellRenderers: {
+                [traceColumn]: (value: unknown) =>
+                  value ? <TraceIdLink trace={String(value)} /> : null,
+              },
+            }
+          : {})}
         onTableRowClick={setDetailRow}
         externalFilters={filterConfig?.filters}
         search={filterConfig?.search}
@@ -149,6 +184,7 @@ function ProfileRowDetailsTable({
         cellFilters={filterConfig?.cellFilters}
         onCellFilterChange={filterConfig?.onCellFilterChange}
         menuActions={menuActions}
+        loading={loading}
         className="flex min-h-0 flex-1 flex-col"
       />
       <RowDetailsModal
@@ -238,6 +274,9 @@ function RowDetailsBody({
   profile: { isLoading: boolean; isError: boolean; error: unknown; data?: ProfileColumn[] };
   promotion: ColumnPromotion;
 }) {
+  const links = useTraceLinks();
+  const traceColumn = traceIdColumnName(columns);
+  const trace = traceColumn ? cellTraceId(detailRow.cells[traceColumn]) : undefined;
   if (promotionOpen && profile.isLoading) {
     return <div className="text-sm text-muted-foreground">Loading profile…</div>;
   }
@@ -271,7 +310,14 @@ function RowDetailsBody({
           <AddJsonFieldsButton onClick={() => onPromotionOpenChange(true)} promotion={promotion} />
         ) : null}
       </div>
-      <ClickyNodeView node={profileRowDetailNode(detailRow, columns)} />
+      <div
+        onClick={(event) => {
+          const anchor = (event.target as Element).closest("a");
+          if (trace && anchor?.getAttribute("href") === links.href(trace)) links.follow(event.nativeEvent, trace);
+        }}
+      >
+        <ClickyNodeView node={profileRowDetailNode(detailRow, columns, links.href)} />
+      </div>
     </div>
   );
 }
