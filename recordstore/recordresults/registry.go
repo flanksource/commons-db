@@ -444,7 +444,7 @@ func markTimeColumn(columns []query.ColumnDef, name string) error {
 	if index < 0 {
 		return fmt.Errorf("time column %q is not one of its columns", name)
 	}
-	if columns[index].Type != query.ColumnTypeDateTime {
+	if !columns[index].Type.IsTime() {
 		return fmt.Errorf("time column %q is %s, not a datetime", name, columns[index].Type)
 	}
 	columns[index].Kind = query.ColumnKindTimestamp
