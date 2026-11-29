@@ -61,6 +61,10 @@ func (h *profileSampleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		h.mapping(w, r)
 		return
 	}
+	if r.URL.Path == h.prefix+"/profile/"+sampleProfileName+"/unwrap" {
+		h.unwrap(w, r)
+		return
+	}
 	if r.URL.Path != h.prefix+"/profile/"+sampleProfileName {
 		h.next.ServeHTTP(w, r)
 		return

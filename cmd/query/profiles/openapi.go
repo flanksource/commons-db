@@ -190,13 +190,12 @@ func addProfileToSpec(spec *rpc.OpenAPISpec, profile query.Profile) error {
 	entityName := SurfaceKey(profile.Name)
 	path := "/api/v1/profile/" + entityName
 	spec.Clicky.Surfaces = append(spec.Clicky.Surfaces, rpc.ClickySurface{
-		Key:         entityName,
-		Entity:      entityName,
-		Title:       profile.Name,
-		Parent:      profileSurfaceParent,
-		Path:        profileSurfacePath(profile.Name),
-		Description: "Run " + profile.Name,
-		Icon:        profileIcon(profile),
+		Key:    entityName,
+		Entity: entityName,
+		Title:  profile.Name,
+		Parent: profileSurfaceParent,
+		Path:   profileSurfacePath(profile.Name),
+		Icon:   profileIcon(profile),
 	})
 
 	bindings, err := profile.ColumnFilterBindings()

@@ -320,7 +320,7 @@ func (s *Service) executeRows(ctx context.Context, name string, opts map[string]
 	queryCtx := s.queryContext(ctx, store)
 	res, err := query.Execute(queryCtx, live.Profile, params)
 	if err != nil {
-		return nil, err
+		return nil, backendStatusError(err)
 	}
 	// This list has no page of its own to report, so the one thing it must not do
 	// is present a bounded read as the whole table. `run --all --limit` is the

@@ -45,7 +45,7 @@ func (source profileFilterSource) CountedOptions(fc entity.FilterContext, search
 		},
 	)
 	if err != nil {
-		return entity.FilterOptions{}, err
+		return entity.FilterOptions{}, backendStatusError(err)
 	}
 	return toFilterOptions(options, total), nil
 }
