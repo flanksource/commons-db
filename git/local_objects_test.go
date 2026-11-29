@@ -37,6 +37,13 @@ var _ = Describe("Local object reads", func() {
 		}))
 	})
 
+	It("reports a commit the repository lacks as missing", func(ctx SpecContext) {
+		fixture := newBareRepo("local-files-missing")
+		_, err := git.ReadLocalFiles(ctx, git.LocalFilesOptions{Root: fixture.work(), Commit: "0123456789abcdef0123456789abcdef01234567", Files: []string{"README.md"}})
+		Expect(errors.Is(err, git.ErrRevisionNotFound)).To(BeTrue(), "%v", err)
+		Expect(err).To(MatchError(ContainSubstring("0123456789abcdef0123456789abcdef01234567 is missing from")))
+	})
+
 	It("hashes worktree files as git stores them", func(ctx SpecContext) {
 		fixture := newBareRepo("local-hash")
 		writeFixtureFile(fixture.work(), "new.txt", "new\n")
