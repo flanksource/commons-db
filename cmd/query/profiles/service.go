@@ -15,6 +15,7 @@ import (
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/profilestore"
+	"github.com/flanksource/commons-db/query/schema"
 	"github.com/spf13/cobra"
 )
 
@@ -114,6 +115,27 @@ type profileItem struct {
 	// than authored, and so lives on the transport item and not on the profile
 	// document, where an author could assert a capability the provider lacks.
 	Follow bool `json:"follow,omitempty"`
+
+	// ConnectionTypes are the connection types this profile's effective
+	// provider (through imports) can run against — what a per-run
+	// `__connection` choice is limited to. Derived on list, like Follow, from
+	// the table the profile form's connection picker scopes by; empty for a
+	// provider that takes no stored connection.
+	ConnectionTypes []string `json:"connectionTypes,omitempty"`
+}
+
+// newProfileItems builds the list items, deriving each one's connection types
+// from its effective provider. A profile whose imports cannot be resolved has
+// no effective provider, so it offers none.
+func newProfileItems(ctx context.Context, store profilestore.Store, profiles []query.Profile) []profileItem {
+	items := make([]profileItem, len(profiles))
+	for i, p := range profiles {
+		items[i] = newProfileItem(p)
+		if resolved, err := Resolve(ctx, store, p.Name); err == nil {
+			items[i].ConnectionTypes, _ = schema.ProviderConnectionTypes(resolved.Profile.Provider.Type)
+		}
+	}
+	return items
 }
 
 // newProfileItem is the only way a profileItem is built, so no response can be
@@ -159,8 +181,10 @@ func profileAccess(profile query.Profile) string {
 	return "editable"
 }
 
-// profileListOpts are the (currently empty) list options for the profile entity.
-type profileListOpts struct{}
+// profileListOpts are the list options for the profile entity.
+type profileListOpts struct {
+	Connection string `flag:"connection" help:"Only profiles that run against these connections (comma-separated references: name, namespace/name or id)"`
+}
 
 // registerProfileEntity registers the YAML-backed profile entity with list +
 // full CRUD on the CLI and over HTTP. Create/Update use the context-aware
@@ -175,7 +199,7 @@ type profileListOpts struct{}
 func (s *Service) RegisterClicky() {
 	s.RegisterFamily()
 	clicky.NewEntity[profileItem, profileListOpts, profileItem]("profiles").
-		List(func(profileListOpts) ([]profileItem, error) {
+		ListWithContext(func(_ context.Context, options profileListOpts) ([]profileItem, error) {
 			store, err := s.store()
 			if err != nil {
 				return nil, err
@@ -184,11 +208,12 @@ func (s *Service) RegisterClicky() {
 			if err != nil {
 				return nil, err
 			}
-			items := make([]profileItem, len(ps))
-			for i, p := range ps {
-				items[i] = newProfileItem(p)
+			// Filtering happens before the list is paged, so the totals the
+			// caller sees are those of the filtered set.
+			if ps, err = filterProfilesByConnection(s.context(), store, ps, options.Connection); err != nil {
+				return nil, err
 			}
-			return items, nil
+			return newProfileItems(context.Background(), store, ps), nil
 		}).
 		Get(func(id string) (profileItem, error) {
 			p, err := s.Get(context.Background(), id)
@@ -391,7 +416,11 @@ func (s *Service) RegisterDynamic(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("build runtime filters for profile %q: %w", name, err)
 		}
-		inputBindings := append(resolved.Profile.ParamFilterBindings(), runtimeBindings...)
+		paramBindings, err := resolved.Profile.ParamFilterBindings()
+		if err != nil {
+			return fmt.Errorf("build param filters for profile %q: %w", name, err)
+		}
+		inputBindings := append(paramBindings, runtimeBindings...)
 		if !s.markRegistered(name) {
 			continue
 		}

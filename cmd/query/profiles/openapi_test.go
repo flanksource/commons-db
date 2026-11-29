@@ -49,6 +49,12 @@ func TestMergeStoredProfilesTracksStoreImmediately(t *testing.T) {
 	if op.Clicky == nil || op.Clicky.Surface != "profile-live-sales" || op.Clicky.Scope != "collection" {
 		t.Fatalf("unexpected clicky metadata: %+v", op.Clicky)
 	}
+	// "Run <name>" under the page heading only repeated the title.
+	for _, surface := range spec.Clicky.Surfaces {
+		if surface.Key == "profile-live-sales" && surface.Description != "" {
+			t.Fatalf("profile surface description = %q, want none", surface.Description)
+		}
+	}
 	if !op.Parameters[0].Required || op.Parameters[0].Clicky.Role != "filter" {
 		t.Fatalf("profile filter parameter missing: %+v", op.Parameters)
 	}

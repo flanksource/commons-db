@@ -247,6 +247,8 @@ type wholeResultProcessor struct{}
 
 func (wholeResultProcessor) Type() string { return "test.whole-result" }
 
+func (wholeResultProcessor) ConfigSchema() map[string]any { return map[string]any{"type": "object"} }
+
 func (wholeResultProcessor) Process(_ dbcontext.Context, _ query.ProcessorSpec, in *query.Result) (*query.Result, error) {
 	return in, nil
 }

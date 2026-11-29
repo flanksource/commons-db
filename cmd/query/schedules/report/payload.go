@@ -41,6 +41,7 @@ var facetColumnTypes = map[query.ColumnType]string{
 	query.ColumnTypeNumber:    "number",
 	query.ColumnTypeBoolean:   "boolean",
 	query.ColumnTypeDateTime:  "datetime",
+	query.ColumnTypeAge:       "datetime",
 	query.ColumnTypeDuration:  "duration",
 	query.ColumnTypeBytes:     "bytes",
 	query.ColumnTypeStatus:    "status",

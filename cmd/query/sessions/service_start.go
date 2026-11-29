@@ -48,6 +48,15 @@ func (h *sessionHandler) start(w http.ResponseWriter, r *http.Request, name stri
 		return
 	}
 
+	// A follow session is a run like any other, so a chosen connection reaches it
+	// the way it reaches the table's own request.
+	if r.URL.Query().Has(profiles.ConnectionParam) {
+		if p, err = profiles.OverrideConnection(h.ctx, p, r.URL.Query().Get(profiles.ConnectionParam)); err != nil {
+			http.Error(w, err.Error(), connectionOverrideStatus(err))
+			return
+		}
+	}
+
 	params := map[string]any{}
 	for k, vs := range r.URL.Query() {
 		if sessionReservedParam(k) || len(vs) == 0 {
@@ -62,6 +71,16 @@ func (h *sessionHandler) start(w http.ResponseWriter, r *http.Request, name stri
 		return
 	}
 	h.writeLive(w, r, http.StatusCreated, session)
+}
+
+// connectionOverrideStatus is the status of a refused connection override: the
+// one the profile service answers the same refusal with.
+func connectionOverrideStatus(err error) int {
+	var rejected *profiles.ConnectionOverrideError
+	if !errors.As(err, &rejected) {
+		panic(fmt.Sprintf("OverrideConnection returned %T, want *ConnectionOverrideError", err))
+	}
+	return rejected.Status
 }
 
 func sessionStartErrorStatus(err error) int {

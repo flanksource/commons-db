@@ -176,6 +176,17 @@ func (h *execHandler) resolveExecution(w http.ResponseWriter, r *http.Request, n
 		return executionRequest{}, false
 	}
 	p := resolved.Profile
+	// Before the opentelemetry check below: a run that names its own connection
+	// has no need of the stored mapping that check asks for.
+	if r.URL.Query().Has(ConnectionParam) {
+		overridden, err := OverrideConnection(h.ctx, p, r.URL.Query().Get(ConnectionParam))
+		if err != nil {
+			rejected := err.(*ConnectionOverrideError)
+			writeExecError(w, rejected.Status, rejected.Code, rejected)
+			return executionRequest{}, false
+		}
+		p = overridden
+	}
 	if p.Provider.Type == "opentelemetry" && p.Provider.Connection == "" {
 		h.writeConnectionRequired(w, name, resolved.ConnectionProfile)
 		return executionRequest{}, false
@@ -294,6 +305,11 @@ func (h *execHandler) execute(w http.ResponseWriter, r *http.Request, name strin
 		if err != nil {
 			writeExecError(w, http.StatusInternalServerError, "query_failed", err)
 			return
+		}
+		// A request scoped to one trace is a trace view's, which reads each
+		// row's span document rather than the table's cells.
+		if _, scoped := params[query.TraceScopeKey]; scoped {
+			p = p.WithTraceDocument()
 		}
 		// The rendering a session presents its streamed rows through too.
 		output, err := query.RenderClickyPage(p, page)
@@ -547,7 +563,7 @@ func parseExportRequest(r *http.Request, profile query.Profile) (exportRequest, 
 // format, content-negotiation) rather than a profile filter param.
 func IsReservedParam(key string) bool {
 	switch key {
-	case "format", "scope", "page", "limit", "offset", "sort", "order", "filename", "_download", "args", "__schema", "__lookup", "__lookup_filter", "__lookup_q", devtools.LevelParam:
+	case "format", "scope", "page", "limit", "offset", "sort", "order", "filename", "_download", "args", "__schema", "__lookup", "__lookup_filter", "__lookup_q", ConnectionParam, devtools.LevelParam:
 		return true
 	default:
 		return false
