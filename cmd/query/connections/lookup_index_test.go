@@ -56,6 +56,16 @@ var _ = Describe("OpenSearch index lookup", func() {
 		}))
 	})
 
+	It("counts a name shared by an index and an alias once", func() {
+		shared := []opensearchinspect.Target{
+			{Name: "orders", Kind: "index"},
+			{Name: "orders", Kind: "alias"},
+		}
+		options, total := indexOptions(shared, "orders", 100)
+		Expect(total).To(Equal(1))
+		Expect(options).To(HaveLen(1))
+	})
+
 	It("still offers a wildcard that matches nothing, saying so", func() {
 		options, total := indexOptions(targets, "metrics-*", 100)
 		Expect(total).To(Equal(1))

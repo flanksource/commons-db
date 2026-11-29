@@ -100,12 +100,20 @@ func indexOptions(targets []opensearchinspect.Target, query string, limit int) (
 		}
 		candidates = append([]entity.LookupNode{{Kind: "text", Plain: query, Text: query, Group: "Pattern", Description: description}}, candidates...)
 	}
-	options := make(map[string]entity.LookupNode, min(len(candidates), max(limit, 0)))
+	unique := candidates[:0:0]
+	seen := make(map[string]bool, len(candidates))
 	for _, node := range candidates {
+		if !seen[node.Plain] {
+			seen[node.Plain] = true
+			unique = append(unique, node)
+		}
+	}
+	options := make(map[string]entity.LookupNode, min(len(unique), max(limit, 0)))
+	for _, node := range unique {
 		if limit > 0 && len(options) >= limit {
 			break
 		}
 		options[node.Plain] = node
 	}
-	return options, len(candidates)
+	return options, len(unique)
 }

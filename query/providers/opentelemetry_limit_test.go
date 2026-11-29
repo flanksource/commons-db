@@ -20,6 +20,22 @@ var _ = Describe("opentelemetry limit option", func() {
 		Expect(search.Size).To(HaveValue(Equal(limit)))
 	})
 
+	It("decodes a numeric limit the same as its quoted form", func() {
+		const limit = 200
+		options, err := providerkit.DecodeOptions[OpenTelemetryOptions](map[string]any{"limit": limit})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(options.Limit).To(Equal("200"))
+
+		search, err := openTelemetrySearch(options)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(search.Size).To(HaveValue(Equal(limit)))
+	})
+
+	It("refuses a limit that is neither a string nor a number", func() {
+		_, err := providerkit.DecodeOptions[OpenTelemetryOptions](map[string]any{"limit": true})
+		Expect(err).To(MatchError(ContainSubstring("must be a string or a number")))
+	})
+
 	It("leaves an explicit search size alone", func() {
 		const size = 10
 		options, err := providerkit.DecodeOptions[OpenTelemetryOptions](map[string]any{
