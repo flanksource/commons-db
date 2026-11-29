@@ -50,7 +50,7 @@ func buildOpenTelemetryRequest(
 // specification: they fill what the author left unset and never override it, so
 // a profile can opt out of any default by stating its own.
 func openTelemetrySearch(options OpenTelemetryOptions) (esdsl.Search, error) {
-	limit, err := openSearchLimit(options.Limit)
+	limit, err := openSearchLimit(string(options.Limit))
 	if err != nil {
 		return esdsl.Search{}, err
 	}

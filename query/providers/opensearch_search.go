@@ -80,7 +80,7 @@ func buildOpenSearchRawRequest(req query.ProviderRequest, opts OpenSearchOptions
 	if err != nil {
 		return openSearchRequest{}, err
 	}
-	limit, err := openSearchLimit(opts.Limit)
+	limit, err := openSearchLimit(string(opts.Limit))
 	if err != nil {
 		return openSearchRequest{}, err
 	}
@@ -105,7 +105,7 @@ func compileOpenSearchSearch(
 ) (openSearchRequest, error) {
 	search := *opts.Search
 	if search.Size == nil {
-		limit, err := openSearchLimit(opts.Limit)
+		limit, err := openSearchLimit(string(opts.Limit))
 		if err != nil {
 			return openSearchRequest{}, err
 		}
