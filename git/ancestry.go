@@ -141,6 +141,10 @@ func ReadLocalFiles(ctx context.Context, options LocalFilesOptions) (map[string]
 	listed, err := runBytes(ctx, command{dir: options.Root, env: env,
 		args: append([]string{"--literal-pathspecs", "ls-tree", "-z", "--full-tree", "--end-of-options", options.Commit, "--"}, options.Files...)})
 	if err != nil {
+		source := &PreparedSource{info: SourceInfo{RepositoryRoot: options.Root}}
+		if _, resolveErr := source.resolveCommit(ctx, options.Commit); errors.Is(resolveErr, ErrRevisionNotFound) {
+			return nil, fmt.Errorf("%w: %s is missing from %s", ErrRevisionNotFound, options.Commit, options.Root)
+		}
 		return nil, err
 	}
 	found := map[string]LocalFile{}
