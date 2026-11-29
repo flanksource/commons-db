@@ -23,6 +23,9 @@ const columns: ClickyColumn[] = [
   { name: "operationName", label: "Operation" },
 ];
 
+// The server's kind is wider than the table component's own kinds.
+const traceColumn = { name: "traceID", kind: "trace_id" } as unknown as ClickyColumn;
+
 describe("profile row details", () => {
   it("uses the operation name as the dialog title", () => {
     expect(profileRowDetailTitle(row)).toBe("GET /health details");
@@ -44,6 +47,27 @@ describe("profile row details", () => {
         },
       ],
     });
+  });
+
+  it("links the column the server marked as the trace id to the trace view, leaving every other field as it was", () => {
+    const marked: ClickyColumn[] = [...columns, traceColumn];
+    expect(profileRowDetailNode(row, marked, (id) => `/profile-otel?trace=${id}`).fields).toEqual([
+      { name: "operationName", label: "Operation", value: row.cells.operationName },
+      {
+        name: "traceID",
+        label: "traceID",
+        value: { kind: "link", href: "/profile-otel?trace=trace-123", plain: "trace-123", text: "trace-123" },
+      },
+    ]);
+  });
+
+  it.each([
+    ["no column is marked as the trace id", columns, (id: string) => `/x?trace=${id}`],
+    ["the profile has no trace view to link to", [traceColumn], undefined],
+  ])("keeps the trace id as plain text when %s", (_name, withColumns, traceHref) => {
+    expect(profileRowDetailNode(row, withColumns, traceHref).fields?.find((field) => field.name === "traceID")?.value).toBe(
+      row.cells.traceID,
+    );
   });
 
   it("preserves the request URL, paging, and every advertised export option", () => {

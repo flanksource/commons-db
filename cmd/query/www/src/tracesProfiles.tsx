@@ -22,6 +22,7 @@ import {
 } from "./logsProfiles";
 import { useProfiles } from "./profilesQuery";
 import { useOpenTrace } from "./profileOpenTrace";
+import { traceViewHref } from "./profileTraceLink";
 
 export function useTraceSurfaces() {
   const { data } = useProfiles();
@@ -105,14 +106,8 @@ function ProfileTraces({
     download: context.download,
     pagination: context.pagination,
   });
-  const href = (trace?: string, span?: string) => {
-    const query = new URLSearchParams(window.location.search);
-    query.delete("trace");
-    query.delete("span");
-    if (trace) query.set("trace", trace);
-    if (span) query.set("span", span);
-    return `${pathname}${query.size ? `?${query}` : ""}`;
-  };
+  const href = (trace?: string, span?: string) =>
+    traceViewHref({ pathname, search: window.location.search, trace, span });
   if (result.error)
     return <p role="alert">Cannot render traces: {result.error}</p>;
   return (
