@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	clickycache "github.com/flanksource/clicky/cache"
+	"github.com/flanksource/clicky/entity"
 	clickymetrics "github.com/flanksource/clicky/metrics"
 	clickyvalkey "github.com/flanksource/clicky/valkey"
 	"github.com/google/uuid"
@@ -216,13 +217,9 @@ func (h *connectionBrowserHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	tail := strings.TrimPrefix(resource, "browser")
-	conn, err := h.hydratedConnection(id)
-	if err != nil {
-		status := http.StatusNotFound
-		if errors.Is(err, dbcontext.ErrConnectionExpired) {
-			status = http.StatusGone
-		}
-		http.Error(w, err.Error(), status)
+	conn, failure := h.hydratedConnection(id)
+	if failure != nil {
+		http.Error(w, failure.Message, failure.StatusCode())
 		return
 	}
 	tail = strings.TrimSuffix(tail, "/")
@@ -263,17 +260,32 @@ func (h *connectionBrowserHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 // hydratedConnection resolves a virtual connection from the host's provider
 // before the context's own resolution, so a host whose catalog is virtual needs
 // no context-level connection resolver to browse it.
-func (h *connectionBrowserHandler) hydratedConnection(id string) (*models.Connection, error) {
-	virtual, err := resolveVirtualConnection(h.ctx, h.virtual, id)
-	if err != nil {
-		return nil, fmt.Errorf("connection %q not found: %w", id, err)
+//
+// Finding the connection and resolving its credentials fail differently: an
+// unknown id is a 404, while a saved connection whose secrets cannot be read
+// (a missing Secret, an unreachable cluster) is a 422 naming what failed, so a
+// caller never reports a connection it just listed as missing.
+func (h *connectionBrowserHandler) hydratedConnection(id string) (*models.Connection, *entity.StatusError) {
+	stored, err := resolveVirtualConnection(h.ctx, h.virtual, id)
+	if stored == nil && err == nil {
+		reference := id
+		if _, parseErr := uuid.Parse(id); parseErr != nil {
+			reference = "connection://" + id
+		}
+		stored, err = dbcontext.FindConnectionByURL(h.ctx, reference)
 	}
-	if virtual == nil {
-		return findConnectionMust(h.ctx, id)
+	switch {
+	case errors.Is(err, dbcontext.ErrConnectionExpired):
+		return nil, entity.NewStatusErrorf(http.StatusGone, "connection_expired", "connection %q: %s", id, err)
+	case err != nil:
+		return nil, entity.NewStatusErrorf(http.StatusNotFound, "not_found", "connection %q not found: %s", id, err)
+	case stored == nil:
+		return nil, entity.NewStatusErrorf(http.StatusNotFound, "not_found", "connection %q not found", id)
 	}
-	resolved, err := dbcontext.HydrateConnection(h.ctx, cloneConnection(virtual))
+	resolved, err := dbcontext.HydrateConnection(h.ctx, cloneConnection(stored))
 	if err != nil {
-		return nil, fmt.Errorf("resolve connection %q: %s", virtual.Name, sanitizeConnectionError(err, virtual))
+		return nil, entity.NewStatusErrorf(http.StatusUnprocessableEntity, "credentials_unresolved",
+			"resolve connection %q: %s", stored.Name, sanitizeConnectionError(err, stored))
 	}
 	return resolved, nil
 }
@@ -290,18 +302,6 @@ func withBrowserConnection(ctx dbcontext.Context, conn *models.Connection) dbcon
 		}
 		return nil, nil
 	})
-}
-
-func findConnectionMust(ctx dbcontext.Context, id string) (*models.Connection, error) {
-	reference := id
-	if _, err := uuid.Parse(id); err != nil {
-		reference = "connection://" + id
-	}
-	conn, err := dbcontext.HydrateConnectionByURL(ctx, reference)
-	if err != nil {
-		return nil, fmt.Errorf("connection %q not found: %w", id, err)
-	}
-	return conn, nil
 }
 
 // openSearchDirect reports whether a searcher is built straight from this

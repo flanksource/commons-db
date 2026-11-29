@@ -128,12 +128,50 @@ func (h *connectionBrowserHandler) inspectConnection(ctx context.Context, conn *
 		if err != nil {
 			return browserInspection{}, err
 		}
+		fields, err = withDateFormats(ctx, inspector, fields, refresh)
+		if err != nil {
+			return browserInspection{}, err
+		}
 		inspection.Selected = &fields
 		inspection.Cache = fields.Cache
 		return inspection, nil
 	default:
 		return browserInspection{}, fmt.Errorf("connection type %q does not support inspection", conn.Type)
 	}
+}
+
+// withDateFormats carries each date field's mapping format onto the catalog.
+//
+// `_field_caps` says a field is a date and nothing about what it stores; the
+// format ("epoch_millis", ISO 8601, a chain of both) lives only in the mapping.
+// The query builder's time-field row has to show it: a numeric time field needs
+// an epoch unit chosen by the author, and a native date's unit is the
+// mapping's own, so the row reports it instead of leaving it to be guessed.
+func withDateFormats(ctx context.Context, inspector *opensearchinspect.Inspector, catalog opensearchinspect.FieldCatalog, refresh bool) (opensearchinspect.FieldCatalog, error) {
+	var names []string
+	for _, field := range catalog.Fields {
+		if len(field.Types) == 1 && (field.Types[0] == "date" || field.Types[0] == "date_nanos") {
+			names = append(names, field.Name)
+		}
+	}
+	if len(names) == 0 {
+		return catalog, nil
+	}
+	formatted, err := inspector.Fields(ctx, opensearchinspect.FieldRequest{Target: catalog.Target, Names: names, IncludeFormats: true, Refresh: refresh})
+	if err != nil {
+		return opensearchinspect.FieldCatalog{}, fmt.Errorf("read date field formats: %w", err)
+	}
+	byName := make(map[string]opensearchinspect.Field, len(formatted.Fields))
+	for _, field := range formatted.Fields {
+		byName[field.Name] = field
+	}
+	for i, field := range catalog.Fields {
+		if known, ok := byName[field.Name]; ok {
+			catalog.Fields[i].Format = known.Format
+			catalog.Fields[i].FormatConflicting = known.FormatConflicting
+		}
+	}
+	return catalog, nil
 }
 
 func sqlBrowserInspection(connectionType string, catalog sqlinspect.Catalog) browserInspection {

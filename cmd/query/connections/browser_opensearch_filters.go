@@ -2,12 +2,14 @@ package connections
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	opensearchinspect "github.com/flanksource/commons-db/inspect/opensearch"
 	"github.com/flanksource/commons-db/logs/opensearch"
 	"github.com/flanksource/commons-db/query"
+	"github.com/flanksource/commons-db/query/esdsl"
 )
 
 // openSearchFieldFamilies groups the mapping types a field can be declared as
@@ -244,6 +246,14 @@ func openSearchFilterColumns(
 // the rows a search would still return.
 const openSearchMappingTimeout = 15 * time.Second
 
+// openSearchCatalogRequest names the index whose mapping is read. DateFormats
+// also reads each date field's stored format, which only a time filter needs.
+type openSearchCatalogRequest struct {
+	Index       string
+	Refresh     bool
+	DateFormats bool
+}
+
 // openSearchFieldCatalog reads what an index maps.
 //
 // It is read on every run rather than echoed back by the console because the
@@ -253,8 +263,7 @@ const openSearchMappingTimeout = 15 * time.Second
 func (h *connectionBrowserHandler) openSearchFieldCatalog(
 	ctx context.Context,
 	searcher *opensearch.Searcher,
-	index string,
-	refresh bool,
+	request openSearchCatalogRequest,
 ) ([]opensearchinspect.Field, error) {
 	inspector, err := opensearchinspect.New(searcher.GetRawClient(), opensearchinspect.Options{
 		CacheKey: searcher.InspectionKey(),
@@ -265,10 +274,49 @@ func (h *connectionBrowserHandler) openSearchFieldCatalog(
 	mappingCtx, cancel := context.WithTimeout(ctx, openSearchMappingTimeout)
 	defer cancel()
 	catalog, err := inspector.Fields(mappingCtx, opensearchinspect.FieldRequest{
-		Target: openSearchFilterTarget(index), Refresh: refresh,
+		Target: openSearchFilterTarget(request.Index), Refresh: request.Refresh,
 	})
 	if err != nil {
 		return nil, err
 	}
+	if request.DateFormats {
+		if catalog, err = withDateFormats(mappingCtx, inspector, catalog, request.Refresh); err != nil {
+			return nil, err
+		}
+	}
 	return catalog.Fields, nil
+}
+
+// openSearchTimeMappings resolves how the index stores the instants of every
+// field a time filter bounds, so the filter is spelled the way the field is
+// mapped: an epoch_millis date refuses an ISO day.
+//
+// A field whose format differs across the indices behind the target has no
+// single correct spelling, so it is refused rather than guessed at.
+func openSearchTimeMappings(
+	fields []opensearchinspect.Field,
+	filters []query.ColumnFilterValue,
+	index string,
+	now time.Time,
+) (map[string]*esdsl.TimeFieldMapping, error) {
+	byName := make(map[string]opensearchinspect.Field, len(fields))
+	for _, field := range fields {
+		byName[field.Name] = field
+	}
+	mappings := map[string]*esdsl.TimeFieldMapping{}
+	for _, filter := range filters {
+		field, known := byName[filter.Field]
+		if filter.Kind.CompilesAs() != query.ColumnFilterKindTime || !known {
+			continue
+		}
+		fieldType := openSearchFieldType(field)
+		if fieldType != "date" && fieldType != "date_nanos" {
+			continue
+		}
+		if field.FormatConflicting {
+			return nil, fmt.Errorf("OpenSearch field %q has conflicting date formats on %q; it cannot be time-filtered", field.Name, index)
+		}
+		mappings[field.Name] = &esdsl.TimeFieldMapping{Type: fieldType, Format: field.Format, Now: now}
+	}
+	return mappings, nil
 }

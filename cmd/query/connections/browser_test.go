@@ -15,12 +15,15 @@ import (
 	dbcontext "github.com/flanksource/commons-db/context"
 	sqlinspect "github.com/flanksource/commons-db/inspect/sql"
 	sqlite "github.com/flanksource/commons-db/internal/gormsqlite"
+	dutyKubernetes "github.com/flanksource/commons-db/kubernetes"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
 	queryschema "github.com/flanksource/commons-db/query/schema"
 	"github.com/flanksource/commons/logger"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 )
 
 func TestDescriptorForConnection(t *testing.T) {
@@ -155,6 +158,57 @@ func TestConnectionBrowserDescriptorAndHTTPScoping(t *testing.T) {
 	handler.ServeHTTP(recorder, req)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("absolute URL status = %d, want 400: %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestConnectionBrowserSeparatesMissingFromUnresolvableConnections(t *testing.T) {
+	gdb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Exec(`CREATE TABLE connections (
+        id TEXT PRIMARY KEY, name TEXT, namespace TEXT, source TEXT, type TEXT,
+        url TEXT, username TEXT, password TEXT, properties TEXT, secrets TEXT, certificate TEXT,
+        insecure_tls NUMERIC, created_at DATETIME, updated_at DATETIME, created_by TEXT
+    )`).Error; err != nil {
+		t.Fatal(err)
+	}
+	stored := models.Connection{
+		ID: uuid.New(), Name: "search", Namespace: "example", Type: models.ConnectionTypeOpenSearch,
+		URL: "https://search.example.test", Password: "secret://search-credentials/password",
+	}
+	if err := gdb.Create(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	// A cluster without the referenced secret, with its own fingerprint so the
+	// package-global env cache cannot answer from another test's cluster.
+	cluster := dutyKubernetes.NewKubeClient(logger.GetLogger("test"), fake.NewSimpleClientset(), &rest.Config{
+		Host: "https://" + uuid.NewString(), BearerToken: uuid.NewString(),
+	})
+	ctx := dbcontext.NewContext(context.Background()).WithDB(gdb, nil).WithLocalKubernetes(cluster)
+	handler := newConnectionBrowserHandler("/api/v1", ctx, http.NotFoundHandler())
+	browse := func(id string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/connection/"+id+"/browser", nil))
+		return recorder
+	}
+
+	got := map[string]any{}
+	for name, id := range map[string]string{"missing": uuid.NewString(), "unresolvable": stored.ID.String()} {
+		recorder := browse(id)
+		body := recorder.Body.String()
+		got[name] = map[string]any{
+			"status":                recorder.Code,
+			"saysConnectionMissing": strings.Contains(body, `connection \"`+id+`\" not found`) || strings.Contains(body, `connection "`+id+`" not found`),
+			"namesSecret":           strings.Contains(body, "search-credentials"),
+		}
+	}
+	want := map[string]any{
+		"missing":      map[string]any{"status": http.StatusNotFound, "saysConnectionMissing": true, "namesSecret": false},
+		"unresolvable": map[string]any{"status": http.StatusUnprocessableEntity, "saysConnectionMissing": false, "namesSecret": true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("browser responses = %#v, want %#v", got, want)
 	}
 }
 

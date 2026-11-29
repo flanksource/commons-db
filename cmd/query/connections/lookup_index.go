@@ -16,19 +16,24 @@ import (
 
 var indexTargetGroups = map[string]string{"group": "Patterns", "index": "Indexes", "alias": "Aliases", "data_stream": "Data streams"}
 
-// serveIndexLookup serves the `index` lookup of an OpenSearch connection form:
-// the saved connection named by `id` is inspected (through the same cache the
-// browser uses) and its targets offered by indexOptions.
+// serveIndexLookup serves the `index` lookup of a connection form: the
+// OpenSearch connection named by `connection` (the store an OpenTelemetry
+// connection references) or else the saved connection named by `id` is
+// inspected (through the same cache the browser uses) and its targets offered
+// by indexOptions.
 func (s *Service) serveIndexLookup(w http.ResponseWriter, r *http.Request) {
 	params := r.URL.Query()
-	id := params.Get("id")
+	id := strings.TrimPrefix(params.Get("connection"), "connection://")
 	if id == "" {
-		entity.WriteError(w, entity.NewStatusErrorf(http.StatusUnprocessableEntity, "unsaved_connection", "save the connection to look up its indexes; any index or wildcard pattern can still be typed"))
+		id = params.Get("id")
+	}
+	if id == "" {
+		entity.WriteError(w, entity.NewStatusErrorf(http.StatusUnprocessableEntity, "unsaved_connection", "save the connection, or choose the connection its indexes live in, to look up its indexes; any index or wildcard pattern can still be typed"))
 		return
 	}
-	conn, err := s.browser.hydratedConnection(id)
-	if err != nil {
-		entity.WriteError(w, entity.NewStatusErrorf(http.StatusNotFound, "not_found", "%s", err.Error()))
+	conn, failure := s.browser.hydratedConnection(id)
+	if failure != nil {
+		failure.Write(w)
 		return
 	}
 	if conn.Type != models.ConnectionTypeOpenSearch && conn.Type != models.ConnectionTypeElasticSearch {
