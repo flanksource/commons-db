@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"encoding/json"
 	"fmt"
 	"iter"
 
@@ -51,7 +52,7 @@ type OpenTelemetryOptions struct {
 	ServiceField   string   `json:"serviceField,omitempty"`
 	SelectFields   []string `json:"selectFields,omitempty"`
 	SourceExcludes []string `json:"sourceExcludes,omitempty"`
-	Limit          int      `json:"limit,omitempty"`
+	Limit          string   `json:"limit,omitempty"`
 
 	// Search is the structured search specification. The trace-shaped options
 	// above fill whatever it leaves unset.
@@ -90,7 +91,10 @@ func (openTelemetryProvider) InspectColumnFilters(
 	if err != nil {
 		return query.ColumnInspectionResult{}, err
 	}
-	search := openTelemetrySearch(runtime.options)
+	search, err := openTelemetrySearch(runtime.options)
+	if err != nil {
+		return query.ColumnInspectionResult{}, err
+	}
 	return inspectOpenSearchColumnFilters(
 		ctx,
 		req,
@@ -136,7 +140,11 @@ func (p openTelemetryProvider) Pages(ctx context.Context, req query.ProviderRequ
 			yield(query.Page{}, err)
 			return
 		}
-		search := openTelemetrySearch(runtime.options)
+		search, err := openTelemetrySearch(runtime.options)
+		if err != nil {
+			yield(query.Page{}, err)
+			return
+		}
 		var timeFieldMapping *esdsl.TimeFieldMapping
 		if req.Search == nil {
 			timeFieldMapping, err = ResolveOpenSearchTimeFieldMapping(ctx, OpenSearchTimeFieldMappingRequest{
@@ -286,8 +294,39 @@ func ResolveSpanLayout(ctx context.Context, request SpanLayoutRequest) (layout.D
 	return discoverSpanLayout(ctx, spanLayoutSource{searcher: runtime.searcher, index: runtime.options.Index, refresh: request.Refresh}, overrides)
 }
 
+// UnmarshalJSON accepts limit as a quoted string or a bare JSON number, so
+// hand-written profiles and clients sending `"limit": 200` keep decoding.
+func (options *OpenTelemetryOptions) UnmarshalJSON(data []byte) error {
+	type plain OpenTelemetryOptions
+	aux := struct {
+		*plain
+		Limit json.RawMessage `json:"limit"`
+	}{plain: (*plain)(options)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	options.Limit = ""
+	if len(aux.Limit) == 0 || string(aux.Limit) == "null" {
+		return nil
+	}
+	var text string
+	if err := json.Unmarshal(aux.Limit, &text); err == nil {
+		options.Limit = text
+		return nil
+	}
+	var number json.Number
+	if err := json.Unmarshal(aux.Limit, &number); err != nil {
+		return fmt.Errorf("opentelemetry limit must be a string or a number, got %s", aux.Limit)
+	}
+	options.Limit = number.String()
+	return nil
+}
+
 // Validate refuses a format the provider cannot shape rows from; empty is flat.
 func (options OpenTelemetryOptions) Validate() error {
+	if _, err := openSearchLimit(options.Limit); err != nil {
+		return err
+	}
 	switch options.Format {
 	case "", "flat", "jaeger":
 		return nil
