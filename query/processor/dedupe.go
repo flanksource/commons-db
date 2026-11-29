@@ -140,6 +140,18 @@ type dedupeProcessor struct{}
 
 func (dedupeProcessor) Type() string { return "cel.dedupe" }
 
+func (dedupeProcessor) ConfigSchema() map[string]any {
+	properties := mergeFields(2)
+	properties["partition"] = columnsField("Partition",
+		"Dedup key: rows agreeing on every one of these columns collapse into one group", 0)
+	properties["max"] = limitField("Rows one group may absorb before the next row under its key starts a new group", 1)
+	schema := configSchema(DedupeConfig{}, "Collapse duplicate rows",
+		"Groups rows by key across the whole page, wherever they sit, and collapses each group to one row.",
+		properties)
+	schema["required"] = []string{"partition"}
+	return schema
+}
+
 func (dedupeProcessor) Process(ctx context.Context, spec query.ProcessorSpec, in *query.Result) (*query.Result, error) {
 	cfg, err := query.DecodeOptions[DedupeConfig](spec.Config)
 	if err != nil {
