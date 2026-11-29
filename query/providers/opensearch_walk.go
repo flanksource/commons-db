@@ -3,6 +3,9 @@ package providers
 import (
 	stdcontext "context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/flanksource/commons-db/context"
@@ -294,6 +297,17 @@ func openSearchSortKeys(raw opensearch.Response, order query.Order) ([]any, erro
 		return nil, fmt.Errorf(
 			"opensearch returned %d sort values for a %d column order; a cursor cut from them would resume in the wrong place",
 			len(last.Sort), len(order))
+	}
+	// A page ending on a document with no entry for a nested sort would hand
+	// search_after a null key for that sort. Whether OpenSearch resumes past it
+	// among the documents missing the entry is unverified, so the cursor is
+	// refused rather than risk a walk that silently repeats or skips them.
+	for index, by := range order {
+		if by.Nested != "" && last.Sort[index] == nil {
+			return nil, fmt.Errorf(
+				"cannot page past a document with no %q entry in %s, which the order sorts by; narrow the result to documents carrying it, or page without a cursor",
+				strings.Join(slices.Sorted(maps.Values(by.Where)), ","), by.Nested)
+		}
 	}
 	return last.Sort, nil
 }

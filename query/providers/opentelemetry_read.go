@@ -54,6 +54,8 @@ func ReadOpenTelemetrySpans(ctx context.Context, read OpenTelemetryRead, emit fu
 	if err != nil {
 		return err
 	}
+	// A read's search is resolved from the span layout into document fields.
+	runtime.options.SourceFields = true
 	search, err := openTelemetrySearch(runtime.options)
 	if err != nil {
 		return err

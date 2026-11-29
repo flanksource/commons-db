@@ -98,9 +98,11 @@ var _ = Describe("opentelemetry provider", func() {
 			map[string]any{"terms": map[string]any{"process.serviceName": []any{"staging"}}},
 		))
 
-		// The trace-shaped options fill what the specification left unset.
+		// The trace-shaped options fill what the specification left unset, and
+		// the natural order ends in the tiebreaker that makes it pageable.
 		Expect(requestBody["sort"]).To(Equal([]any{
 			map[string]any{"startTimeMillis": map[string]any{"order": "desc"}},
+			map[string]any{"_id": map[string]any{"order": "asc"}},
 		}))
 		Expect(requestBody["stored_fields"]).To(Equal([]any{"*"}))
 		Expect(requestBody["fields"]).To(Equal([]any{"custom_field"}))
@@ -150,6 +152,7 @@ var _ = Describe("opentelemetry provider", func() {
 
 		Expect(requestBody["sort"]).To(Equal([]any{
 			map[string]any{"duration": map[string]any{"order": "asc"}},
+			map[string]any{"_id": map[string]any{"order": "asc"}},
 		}))
 		// dateField still seeds timeField, so a time-from param folds into a range.
 		Expect(requestBody["query"]).To(Equal(map[string]any{"bool": map[string]any{

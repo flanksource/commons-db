@@ -3,11 +3,14 @@ package providers
 import (
 	"fmt"
 	"iter"
+	"slices"
+	"strings"
 
 	dbconnection "github.com/flanksource/commons-db/connection"
 	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/logs/opensearch"
 	"github.com/flanksource/commons-db/models"
+	"github.com/flanksource/commons-db/otel/span"
 	"github.com/flanksource/commons-db/otel/span/layout"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/esdsl"
@@ -39,19 +42,30 @@ func (openTelemetryProvider) BackendCapabilities(
 type OpenTelemetryOptions struct {
 	Layout  *layout.Definition `json:"-"`
 	RawRows bool               `json:"-"`
+	// SourceFields marks a search written in document fields, as a span read
+	// resolves them from the span layout, rather than in the row paths a
+	// profile's columns and conditions name. Its fields are not translated.
+	SourceFields bool `json:"-"`
 	OpenSearchPagingOptions
 	Format    string `json:"format,omitempty"`
 	Index     string `json:"index,omitempty"`
 	DateField string `json:"dateField,omitempty"`
-	// TraceIDField, SpanIDField and ServiceField name the fields a row's span
-	// identity and service are normalized from, when the span layout resolves
-	// them to a field outside the names normalization tries.
-	TraceIDField   string          `json:"traceIdField,omitempty"`
-	SpanIDField    string          `json:"spanIdField,omitempty"`
-	ServiceField   string          `json:"serviceField,omitempty"`
-	SelectFields   []string        `json:"selectFields,omitempty"`
-	SourceExcludes []string        `json:"sourceExcludes,omitempty"`
-	Limit          OpenSearchLimit `json:"limit,omitempty"`
+	// The field options name the document fields a span is normalized from,
+	// ahead of the names normalization tries on its own. A profile's canonical
+	// `spans` mappings are a helper layered on top, not a replacement.
+	TraceIDField   string   `json:"traceIdField,omitempty"`
+	SpanIDField    string   `json:"spanIdField,omitempty"`
+	ParentIDField  string   `json:"parentIdField,omitempty"`
+	ParentRefType  string   `json:"parentRefType,omitempty"`
+	ServiceField   string   `json:"serviceField,omitempty"`
+	OperationField string   `json:"operationField,omitempty"`
+	StatusFields   []string `json:"statusFields,omitempty"`
+	// Unwrap rewrites document fields before normalization: key/value lists
+	// into objects, JSON-encoded text into the value it holds.
+	Unwrap         []span.UnwrapRule `json:"unwrap,omitempty"`
+	SelectFields   []string          `json:"selectFields,omitempty"`
+	SourceExcludes []string          `json:"sourceExcludes,omitempty"`
+	Limit          OpenSearchLimit   `json:"limit,omitempty"`
 
 	// Search is the structured search specification. The trace-shaped options
 	// above fill whatever it leaves unset.
@@ -77,6 +91,25 @@ func (openTelemetryProvider) PagingModes() query.PagingMode {
 // the same search body underneath.
 func (openTelemetryProvider) SupportsRequestSort() bool { return true }
 
+// NaturalOrder gives an unordered profile the order its executed search sorts
+// by — the search's own sort, else the date field newest first — so it can be
+// paged like OpenSearch. A sort with no field (no date field configured) names
+// no order.
+func (openTelemetryProvider) NaturalOrder(config query.ProviderConfig) (query.Order, error) {
+	opts, err := query.DecodeOptions[OpenTelemetryOptions](config.Options)
+	if err != nil {
+		return nil, err
+	}
+	search, err := openTelemetrySearch(opts)
+	if err != nil {
+		return nil, err
+	}
+	search.Sort = slices.DeleteFunc(search.Sort, func(by esdsl.SortBy) bool {
+		return strings.TrimSpace(by.Field) == ""
+	})
+	return searchNaturalOrder(&search), nil
+}
+
 func (p openTelemetryProvider) Execute(ctx context.Context, req query.ProviderRequest) ([]query.Row, error) {
 	return drainOpenSearch(ctx, p, req)
 }
@@ -94,10 +127,11 @@ func (openTelemetryProvider) InspectColumnFilters(
 	if err != nil {
 		return query.ColumnInspectionResult{}, err
 	}
-	return inspectOpenSearchColumnFilters(
+	inspected, translated, disabled := openTelemetryInspectionColumns(columns, runtime.options)
+	result, err := inspectOpenSearchColumnFilters(
 		ctx,
 		req,
-		openTelemetryInspectionColumns(columns, runtime.options),
+		inspected,
 		openSearchInspectionSource{
 			Searcher: runtime.searcher,
 			Index:    runtime.options.Index,
@@ -107,33 +141,65 @@ func (openTelemetryProvider) InspectColumnFilters(
 			},
 		},
 	)
+	if err != nil {
+		return query.ColumnInspectionResult{}, err
+	}
+	return translatedInspectionResult(result, translated, disabled), nil
 }
 
-func openTelemetryInspectionColumns(columns []query.ColumnDef, options OpenTelemetryOptions) []query.ColumnDef {
-	fields := map[string]string{
-		"timestamp": options.DateField, "trace_id": "trace_id",
-		"span_id": "span_id", "parent_id": "parent_id",
-		"service": "service_name", "operation": "operation_name", "status": "status",
+// openTelemetryInspectionColumns points each column's probe at the backend
+// field its row path was read from, by the same translation its filter binding
+// uses. A column whose path has no field is not probed: it is suggested off.
+// translated holds the target of every column probed through a translation.
+func openTelemetryInspectionColumns(columns []query.ColumnDef, options OpenTelemetryOptions) (inspected []query.ColumnDef, translated map[string]query.TranslatedFilterTarget, disabled []string) {
+	translated = map[string]query.TranslatedFilterTarget{}
+	for _, column := range columns {
+		if column.Filter != nil && column.Filter.Field != "" {
+			inspected = append(inspected, column)
+			continue
+		}
+		target := options.rowPathTarget(column.InspectedField())
+		if target.Unfilterable != "" {
+			disabled = append(disabled, column.Name)
+			continue
+		}
+		translated[column.Name] = target
+		column.Source = target.Target.Field
+		inspected = append(inspected, column)
 	}
-	mapped := append([]query.ColumnDef(nil), columns...)
-	for index := range mapped {
-		if mapped[index].Source == "" && mapped[index].Filter == nil {
-			mapped[index].Source = fields[mapped[index].Name]
+	return inspected, translated, disabled
+}
+
+// translatedInspectionResult keeps the translation the single source of a
+// column's backend selection: a suggestion repeats neither the field it
+// translates to nor the entry it pins, which a declared field would replace
+// with a field and no entry.
+func translatedInspectionResult(result query.ColumnInspectionResult, translated map[string]query.TranslatedFilterTarget, disabled []string) query.ColumnInspectionResult {
+	if result.Filters == nil {
+		result.Filters = map[string]*query.ColumnFilterDef{}
+	}
+	for name, target := range translated {
+		suggestion := result.Filters[name]
+		if suggestion == nil {
+			continue
+		}
+		if suggestion.Field == target.Target.Field {
+			suggestion.Field = ""
+		}
+		if suggestion.Nested == target.Nested {
+			suggestion.Nested = ""
 		}
 	}
-	return mapped
+	for _, name := range disabled {
+		result.Filters[name] = &query.ColumnFilterDef{Disabled: true}
+	}
+	return result
 }
 
 // Pages walks the trace index the same way the OpenSearch provider walks a log
 // index; only the row shape differs.
 func (p openTelemetryProvider) Pages(ctx context.Context, req query.ProviderRequest, page query.PageRequest) iter.Seq2[query.Page, error] {
 	return func(yield func(query.Page, error) bool) {
-		if !req.RawRows {
-			if err := query.ValidateSpanOptions(req.Options); err != nil {
-				yield(query.Page{}, err)
-				return
-			}
-		}
 		runtime, err := openTelemetrySearchClient(ctx, req)
 		if err != nil {
 			yield(query.Page{}, err)
@@ -296,6 +362,9 @@ func ResolveSpanLayout(ctx context.Context, request SpanLayoutRequest) (layout.D
 // Validate refuses a format the provider cannot shape rows from; empty is flat.
 func (options OpenTelemetryOptions) Validate() error {
 	if _, err := openSearchLimit(string(options.Limit)); err != nil {
+		return err
+	}
+	if err := span.ValidateUnwrap(options.Unwrap); err != nil {
 		return err
 	}
 	switch options.Format {

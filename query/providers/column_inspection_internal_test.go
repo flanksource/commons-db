@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	opensearchinspect "github.com/flanksource/commons-db/inspect/opensearch"
+	"github.com/flanksource/commons-db/otel/span"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/providers/internal/providerkit"
 	. "github.com/onsi/ginkgo/v2"
@@ -23,21 +24,31 @@ var _ = Describe("column filter statistics", func() {
 		}
 	})
 
-	It("maps OpenTelemetry canonical columns back to native index fields", func() {
-		options := OpenTelemetryOptions{}
+	It("probes the field each OpenTelemetry column's filter translates to, and suggests the rest off", func() {
+		options := OpenTelemetryOptions{Format: "jaeger", Unwrap: []span.UnwrapRule{{Field: "tags", As: span.UnwrapKeyValues}}}
 		options.withDefaults()
-		Expect(openTelemetryInspectionColumns([]query.ColumnDef{
-			{Name: "timestamp"},
+		inspected, translated, disabled := openTelemetryInspectionColumns([]query.ColumnDef{
 			{Name: "service"},
-			{Name: "service_name"},
+			{Name: "scope", Source: "tags.otel.scope.name"},
 			{Name: "status"},
-			{Name: "custom.attribute"},
-		}, options)).To(Equal([]query.ColumnDef{
-			{Name: "timestamp", Source: "@timestamp"},
-			{Name: "service", Source: "service_name"},
-			{Name: "service_name"},
-			{Name: "status", Source: "status"},
-			{Name: "custom.attribute"},
+			{Name: "flags"},
+		}, options)
+		Expect(inspected).To(Equal([]query.ColumnDef{
+			{Name: "service", Source: "process.serviceName"},
+			{Name: "scope", Source: "tags.value"},
+			{Name: "flags", Source: "flags"},
+		}))
+		Expect(disabled).To(Equal([]string{"status"}))
+
+		// The mapping marks tags.value nested, so the probe suggests it with its
+		// field and container; the translation already supplies both, and a
+		// suggestion that declared them would lose the entry the tag is pinned to.
+		result := translatedInspectionResult(query.ColumnInspectionResult{Filters: map[string]*query.ColumnFilterDef{
+			"scope": {Kind: query.ColumnFilterKindExact, Field: "tags.value", Nested: "tags"},
+		}}, translated, disabled)
+		Expect(result.Filters).To(Equal(map[string]*query.ColumnFilterDef{
+			"scope":  {Kind: query.ColumnFilterKindExact},
+			"status": {Disabled: true},
 		}))
 	})
 

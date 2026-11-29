@@ -21,7 +21,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 		body := baseBody()
 		Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{{
 			Field: "region", Include: []string{"us-east", "us-west"},
-		}}, nil)).To(Succeed())
+		}}, nil, nil)).To(Succeed())
 
 		Expect(body).To(Equal(map[string]any{"query": map[string]any{"bool": map[string]any{
 			"filter": []any{
@@ -36,7 +36,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 		Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{
 			{Field: "region", Include: []string{"us-east", "us-west"}},
 			{Field: "env", Include: []string{"prod"}},
-		}, nil)).To(Succeed())
+		}, nil, nil)).To(Succeed())
 
 		Expect(body["query"]).To(Equal(map[string]any{"bool": map[string]any{
 			"filter": []any{
@@ -51,7 +51,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 		body := baseBody()
 		Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{{
 			Field: "region", Include: []string{"us-east"}, Exclude: []string{"eu", "ap"},
-		}}, nil)).To(Succeed())
+		}}, nil, nil)).To(Succeed())
 
 		Expect(body["query"]).To(Equal(map[string]any{"bool": map[string]any{
 			"filter": []any{
@@ -69,7 +69,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 		Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{{
 			Field: "labels", Array: true,
 			Include: []string{"customer", "managed"}, Exclude: []string{"internal"},
-		}}, nil)).To(Succeed())
+		}}, nil, nil)).To(Succeed())
 
 		Expect(body["query"]).To(Equal(map[string]any{"bool": map[string]any{
 			"filter": []any{
@@ -86,7 +86,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 		body := baseBody()
 		Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{{
 			Field: "region", Exclude: []string{"eu"},
-		}}, nil)).To(Succeed())
+		}}, nil, nil)).To(Succeed())
 
 		Expect(body["query"]).To(Equal(map[string]any{"bool": map[string]any{
 			"filter": []any{map[string]any{"match_all": map[string]any{}}},
@@ -101,7 +101,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 		Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{
 			{Key: "filter.region", Field: "region", Include: []string{"us-east"}},
 			{Key: "regions", Field: "region", Include: []string{"us-west"}},
-		}, nil)).To(Succeed())
+		}, nil, nil)).To(Succeed())
 
 		Expect(body["query"]).To(Equal(map[string]any{"bool": map[string]any{
 			"filter": []any{
@@ -113,13 +113,13 @@ var _ = Describe("applyOpenSearchFilters", func() {
 
 	It("leaves the body untouched when no filter carries a value", func() {
 		body := baseBody()
-		Expect(applyOpenSearchFilters(body, nil, nil)).To(Succeed())
+		Expect(applyOpenSearchFilters(body, nil, nil, nil)).To(Succeed())
 		Expect(body).To(Equal(baseBody()))
 	})
 
 	It("wraps a missing query in match_all so the filters still apply", func() {
 		body := map[string]any{}
-		Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{{Field: "env", Include: []string{"prod"}}}, nil)).To(Succeed())
+		Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{{Field: "env", Include: []string{"prod"}}}, nil, nil)).To(Succeed())
 
 		Expect(body["query"]).To(Equal(map[string]any{"bool": map[string]any{
 			"filter": []any{
@@ -136,7 +136,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 		Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{{
 			Key: "schemes", Field: "scheme.id",
 			Include: []string{"one", "two"}, Exclude: []string{"three"},
-		}}, []esdsl.ParamUse{{Name: "schemes", Field: "scheme.id"}})).To(Succeed())
+		}}, []esdsl.ParamUse{{Name: "schemes", Field: "scheme.id"}}, nil)).To(Succeed())
 
 		Expect(body["query"]).To(Equal(map[string]any{"bool": map[string]any{
 			"filter": []any{
@@ -151,7 +151,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 	It("rejects a native list field that disagrees with its structural mapping", func() {
 		err := applyOpenSearchFilters(baseBody(), []query.ColumnFilterValue{{
 			Key: "schemes", Field: "scheme.id", Include: []string{"one"},
-		}}, []esdsl.ParamUse{{Name: "schemes", Field: "other.id"}})
+		}}, []esdsl.ParamUse{{Name: "schemes", Field: "other.id"}}, nil)
 
 		Expect(err).To(MatchError(ContainSubstring(
 			`param "schemes" maps native field "scheme.id" but its query condition uses "other.id"`,
@@ -164,7 +164,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 		}}, []esdsl.ParamUse{
 			{Name: "schemes", Field: "scheme.id"},
 			{Name: "schemes", Field: "peer.scheme"},
-		})
+		}, nil)
 
 		Expect(err).To(MatchError(ContainSubstring(
 			`param "schemes" has 2 structural query mappings; list parameters require exactly one`,
@@ -183,7 +183,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 				Range: bounded(
 					&query.FilterBound{Value: float64(100), Inclusive: true},
 					&query.FilterBound{Value: float64(500), Inclusive: false}),
-			}}, nil)).To(Succeed())
+			}}, nil, nil)).To(Succeed())
 
 			Expect(body["query"]).To(Equal(map[string]any{"bool": map[string]any{
 				"filter": []any{
@@ -202,12 +202,43 @@ var _ = Describe("applyOpenSearchFilters", func() {
 			Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{{
 				Field: "@timestamp", Kind: query.ColumnFilterKindTime,
 				Range: bounded(&query.FilterBound{Value: "now-15m", Inclusive: true}, nil),
-			}}, nil)).To(Succeed())
+			}}, nil, nil)).To(Succeed())
 
 			clause := body["query"].(map[string]any)["bool"].(map[string]any)["filter"].([]any)[1]
 			bounds := clause.(map[string]any)["range"].(map[string]any)["@timestamp"].(map[string]any)
 			Expect(bounds).To(Equal(map[string]any{"gte": "now-15m"}))
 			Expect(bounds).ToNot(HaveKey("format"))
+		})
+
+		// Jaeger maps startTimeMillis as a date stored in epoch_millis, so
+		// OpenSearch parses the query's bounds with that format and refuses an ISO
+		// day. The bounds are spelled the way the field is mapped, and the
+		// inclusive last day reaches through its end.
+		It("encodes a day range on an epoch_millis date field as epoch milliseconds", func() {
+			body := baseBody()
+			Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{{
+				Field: "startTimeMillis", Kind: query.ColumnFilterKindTime,
+				Range: bounded(
+					&query.FilterBound{Value: "2026-11-22", Inclusive: true},
+					&query.FilterBound{Value: "2026-11-23", Inclusive: true}),
+			}}, nil, map[string]*esdsl.TimeFieldMapping{"startTimeMillis": {Type: "date", Format: "epoch_millis"}})).To(Succeed())
+
+			Expect(body["query"].(map[string]any)["bool"].(map[string]any)["filter"]).To(Equal([]any{
+				map[string]any{"match_all": map[string]any{}},
+				map[string]any{"range": map[string]any{"startTimeMillis": map[string]any{
+					// 2026-11-22T00:00:00Z and 2026-11-24T00:00:00Z.
+					"gte": int64(1795305600000), "lt": int64(1795478400000),
+				}}},
+			}))
+		})
+
+		It("names the field when a time bound cannot be encoded against its mapping", func() {
+			err := applyOpenSearchFilters(baseBody(), []query.ColumnFilterValue{{
+				Field: "startTimeMillis", Kind: query.ColumnFilterKindTime,
+				Range: bounded(&query.FilterBound{Value: "2026-11-22", Inclusive: true}, nil),
+			}}, nil, map[string]*esdsl.TimeFieldMapping{"startTimeMillis": {Type: "date", Format: "yyyy-MM-dd"}})
+
+			Expect(err).To(MatchError(ContainSubstring(`field "startTimeMillis"`)))
 		})
 
 		// A document missing the field is neither true nor false, so must_not
@@ -217,7 +248,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 				body := baseBody()
 				Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{{
 					Field: "deleted", Kind: query.ColumnFilterKindBoolean, Bool: &selected,
-				}}, nil)).To(Succeed())
+				}}, nil, nil)).To(Succeed())
 
 				boolQuery := body["query"].(map[string]any)["bool"].(map[string]any)
 				Expect(boolQuery).ToNot(HaveKey("must_not"))
@@ -235,7 +266,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 			Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{{
 				Field: "message", Kind: query.ColumnFilterKindText,
 				Include: []string{"timeout"}, Exclude: []string{"healthcheck"},
-			}}, nil)).To(Succeed())
+			}}, nil, nil)).To(Succeed())
 
 			boolQuery := body["query"].(map[string]any)["bool"].(map[string]any)
 			Expect(boolQuery["filter"]).To(Equal([]any{
@@ -254,7 +285,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 					Range: bounded(&query.FilterBound{Value: float64(100), Inclusive: true}, nil)},
 				{Field: "latency_ms", Kind: query.ColumnFilterKindRange,
 					Range: bounded(nil, &query.FilterBound{Value: float64(500), Inclusive: true})},
-			}, nil)).To(Succeed())
+			}, nil, nil)).To(Succeed())
 
 			Expect(body["query"].(map[string]any)["bool"].(map[string]any)["filter"]).To(Equal([]any{
 				map[string]any{"match_all": map[string]any{}},
@@ -270,7 +301,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 					Range: bounded(&query.FilterBound{Value: float64(100)}, nil)},
 				{Field: "latency_ms", Kind: query.ColumnFilterKindRange,
 					Range: bounded(&query.FilterBound{Value: float64(200)}, nil)},
-			}, nil)
+			}, nil, nil)
 			Expect(err).To(MatchError(ContainSubstring("two lower bounds")))
 		})
 
@@ -278,7 +309,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 		It("refuses a pattern selection", func() {
 			err := applyOpenSearchFilters(baseBody(), []query.ColumnFilterValue{
 				{Field: "service", Kind: query.ColumnFilterKindMatch, Include: []string{"api*"}},
-			}, nil)
+			}, nil, nil)
 			Expect(err).To(MatchError(ContainSubstring("no OpenSearch compiler for a match filter")))
 		})
 
@@ -287,7 +318,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 				{Field: "status", Kind: query.ColumnFilterKindTerms, Include: []string{"200"}},
 				{Field: "status", Kind: query.ColumnFilterKindRange,
 					Range: bounded(&query.FilterBound{Value: float64(500), Inclusive: true}, nil)},
-			}, nil)
+			}, nil, nil)
 			Expect(err).To(MatchError(ContainSubstring("filtered as both")))
 		})
 
@@ -299,7 +330,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 			Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{
 				{Field: "region", Kind: query.ColumnFilterKindTerms, Include: []string{"eu"}},
 				{Field: "region", Kind: query.ColumnFilterKindExact, Include: []string{"us"}},
-			}, nil)).To(Succeed())
+			}, nil, nil)).To(Succeed())
 
 			filter := body["query"].(map[string]any)["bool"].(map[string]any)["filter"].([]any)
 			Expect(filter).To(ContainElement(map[string]any{
@@ -316,7 +347,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 					Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{{
 						Field: "latency_ms", Kind: k,
 						Range: bounded(&query.FilterBound{Value: low, Inclusive: true}, nil),
-					}}, nil)).To(Succeed())
+					}}, nil, nil)).To(Succeed())
 					return body
 				}
 				Expect(compiled(kind)).To(Equal(compiled(sibling)))
@@ -334,7 +365,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 			Expect(applyOpenSearchFilters(body, []query.ColumnFilterValue{{
 				Field: "latency_ms", Kind: query.ColumnFilterKindRange,
 				Range: bounded(&query.FilterBound{Value: float64(100), Inclusive: true}, nil),
-			}}, nil)).To(Succeed())
+			}}, nil, nil)).To(Succeed())
 
 			filter := body["query"].(map[string]any)["bool"].(map[string]any)["filter"].([]any)
 			Expect(filter[0]).To(Equal(map[string]any{"match": map[string]any{"body": "error"}}))
@@ -348,7 +379,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 				{Field: "latency_ms", Kind: query.ColumnFilterKindRange,
 					Range: bounded(&query.FilterBound{Value: float64(100), Inclusive: true}, nil)},
 				{Field: "deleted", Kind: query.ColumnFilterKindBoolean, Bool: &selected},
-			}, nil)).To(Succeed())
+			}, nil, nil)).To(Succeed())
 
 			Expect(body["query"].(map[string]any)["bool"].(map[string]any)["filter"]).To(Equal([]any{
 				map[string]any{"match_all": map[string]any{}},
@@ -364,15 +395,15 @@ var _ = Describe("FilterOpenSearch", func() {
 	const authored = `{"query":{"term":{"level":"error"}},"sort":[{"@timestamp":"desc"}]}`
 
 	It("returns the body byte for byte when nothing is selected", func() {
-		Expect(FilterOpenSearch(authored, nil)).To(Equal(authored))
-		Expect(FilterOpenSearch(authored, []query.ColumnFilterValue{{Field: "region"}})).To(Equal(authored))
+		Expect(FilterOpenSearch(authored, nil, nil)).To(Equal(authored))
+		Expect(FilterOpenSearch(authored, []query.ColumnFilterValue{{Field: "region"}}, nil)).To(Equal(authored))
 	})
 
 	It("merges the selection beside the author's own clause", func() {
 		filtered, err := FilterOpenSearch(authored, []query.ColumnFilterValue{{
 			Field: "region", Kind: query.ColumnFilterKindTerms,
 			Include: []string{"us-east"}, Exclude: []string{"eu"},
-		}})
+		}}, nil)
 		Expect(err).ToNot(HaveOccurred())
 
 		var body map[string]any
@@ -392,7 +423,7 @@ var _ = Describe("FilterOpenSearch", func() {
 	It("narrows a blank body", func() {
 		filtered, err := FilterOpenSearch("  ", []query.ColumnFilterValue{{
 			Field: "region", Kind: query.ColumnFilterKindTerms, Include: []string{"eu"},
-		}})
+		}}, nil)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(filtered).To(MatchJSON(`{"query":{"bool":{"filter":[
 			{"match_all":{}},{"terms":{"region":["eu"]}}
@@ -402,7 +433,7 @@ var _ = Describe("FilterOpenSearch", func() {
 	It("refuses a body that is not a query", func() {
 		_, err := FilterOpenSearch("not json", []query.ColumnFilterValue{{
 			Field: "region", Kind: query.ColumnFilterKindTerms, Include: []string{"eu"},
-		}})
+		}}, nil)
 		Expect(err).To(MatchError(ContainSubstring("decode OpenSearch query")))
 	})
 })
@@ -421,7 +452,7 @@ var _ = Describe("nested column filters", func() {
 	}
 
 	It("pins the entry beside the selection inside one nested query", func() {
-		filtered, err := FilterOpenSearch("", []query.ColumnFilterValue{tagFilter("web", "api")})
+		filtered, err := FilterOpenSearch("", []query.ColumnFilterValue{tagFilter("web", "api")}, nil)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(filtered).To(MatchJSON(`{"query":{"bool":{"filter":[
 			{"match_all":{}},
@@ -438,7 +469,7 @@ var _ = Describe("nested column filters", func() {
 	It("inverts the whole wrapper for an exclusion", func() {
 		excluded := tagFilter()
 		excluded.Exclude = []string{"legacy"}
-		filtered, err := FilterOpenSearch("", []query.ColumnFilterValue{excluded})
+		filtered, err := FilterOpenSearch("", []query.ColumnFilterValue{excluded}, nil)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(filtered).To(MatchJSON(`{"query":{"bool":{
 			"filter":[{"match_all":{}}],
@@ -452,7 +483,7 @@ var _ = Describe("nested column filters", func() {
 	It("keeps an array field inside its declared nested entry", func() {
 		array := tagFilter("web")
 		array.Array = true
-		filtered, err := FilterOpenSearch("", []query.ColumnFilterValue{array})
+		filtered, err := FilterOpenSearch("", []query.ColumnFilterValue{array}, nil)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(filtered).To(MatchJSON(`{"query":{"bool":{"filter":[
 			{"match_all":{}},
@@ -469,7 +500,7 @@ var _ = Describe("nested column filters", func() {
 		env := tagFilter()
 		env.Where = map[string]string{"tags.key": "env"}
 		env.Include = []string{"prod"}
-		filtered, err := FilterOpenSearch("", []query.ColumnFilterValue{tagFilter("web"), env})
+		filtered, err := FilterOpenSearch("", []query.ColumnFilterValue{tagFilter("web"), env}, nil)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(filtered).To(MatchJSON(`{"query":{"bool":{"filter":[
 			{"match_all":{}},
@@ -484,7 +515,7 @@ var _ = Describe("nested column filters", func() {
 
 	It("merges two selections that pin the same entry", func() {
 		second := tagFilter("api")
-		filtered, err := FilterOpenSearch("", []query.ColumnFilterValue{tagFilter("web"), second})
+		filtered, err := FilterOpenSearch("", []query.ColumnFilterValue{tagFilter("web"), second}, nil)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(filtered).To(MatchJSON(`{"query":{"bool":{"filter":[
 			{"match_all":{}},
@@ -498,7 +529,7 @@ var _ = Describe("nested column filters", func() {
 		filtered, err := FilterOpenSearch("", []query.ColumnFilterValue{
 			tagFilter("web"),
 			{Field: "region", Kind: query.ColumnFilterKindTerms, Include: []string{"eu"}},
-		})
+		}, nil)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(filtered).To(MatchJSON(`{"query":{"bool":{"filter":[
 			{"match_all":{}},
@@ -514,7 +545,7 @@ var _ = Describe("nested column filters", func() {
 			Field: "tags.weight", Nested: "tags", Where: map[string]string{"tags.key": "load"},
 			Kind:  query.ColumnFilterKindRange,
 			Range: &query.FilterRange{Min: &query.FilterBound{Value: 3.0, Inclusive: true}},
-		}})
+		}}, nil)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(filtered).To(MatchJSON(`{"query":{"bool":{"filter":[
 			{"match_all":{}},
@@ -528,7 +559,7 @@ var _ = Describe("nested column filters", func() {
 	It("refuses a field its container does not hold", func() {
 		_, err := FilterOpenSearch("", []query.ColumnFilterValue{{
 			Field: "labels.app", Nested: "tags", Kind: query.ColumnFilterKindTerms, Include: []string{"web"},
-		}})
+		}}, nil)
 		Expect(err).To(MatchError(ContainSubstring(`field "labels.app" is not inside nested "tags"`)))
 	})
 })

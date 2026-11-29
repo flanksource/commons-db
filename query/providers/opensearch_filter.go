@@ -3,6 +3,7 @@ package providers
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 
@@ -28,7 +29,17 @@ func decodeOpenSearchBody(raw string) (map[string]any, error) {
 // single terms clause — one term clause per value would AND them and match
 // nothing. Distinct fields stay ANDed, and two filters bound to the same backend
 // field (a column filter and a list param, say) merge into one clause.
-func applyOpenSearchFilters(body map[string]any, filters []query.ColumnFilterValue, paramUses []esdsl.ParamUse) error {
+//
+// timeMappings carries the resolved mapping of each field a time filter bounds,
+// so its operands are spelled the way the index stores instants. A field absent
+// from it passes its operands through for OpenSearch to parse with the field's
+// own format.
+func applyOpenSearchFilters(
+	body map[string]any,
+	filters []query.ColumnFilterValue,
+	paramUses []esdsl.ParamUse,
+	timeMappings map[string]*esdsl.TimeFieldMapping,
+) error {
 	effective, err := dedupeStructuralParams(filters, paramUses)
 	if err != nil {
 		return err
@@ -36,7 +47,7 @@ func applyOpenSearchFilters(body map[string]any, filters []query.ColumnFilterVal
 	if len(effective) == 0 {
 		return nil
 	}
-	includes, excludes, err := openSearchFilterClauses(effective)
+	includes, excludes, err := openSearchFilterClauses(effective, timeMappings)
 	if err != nil {
 		return err
 	}
@@ -66,7 +77,11 @@ func applyOpenSearchFilters(body map[string]any, filters []query.ColumnFilterVal
 //
 // With no active filter it returns the body byte for byte, so turning filtering
 // on cannot change what an unfiltered query sends.
-func FilterOpenSearch(body string, filters []query.ColumnFilterValue) (string, error) {
+func FilterOpenSearch(
+	body string,
+	filters []query.ColumnFilterValue,
+	timeMappings map[string]*esdsl.TimeFieldMapping,
+) (string, error) {
 	active := make([]query.ColumnFilterValue, 0, len(filters))
 	for _, filter := range filters {
 		if !filter.IsZero() {
@@ -85,7 +100,7 @@ func FilterOpenSearch(body string, filters []query.ColumnFilterValue) (string, e
 			return "", err
 		}
 	}
-	if err := applyOpenSearchFilters(decoded, active, nil); err != nil {
+	if err := applyOpenSearchFilters(decoded, active, nil, timeMappings); err != nil {
 		return "", err
 	}
 	encoded, err := json.Marshal(decoded)
@@ -99,6 +114,11 @@ func FilterOpenSearch(body string, filters []query.ColumnFilterValue) (string, e
 // already carries. A list param bound into an esdsl condition emits its own
 // terms clause, so re-applying the includes here would ask for them twice; the
 // exclusions have no structural form and always ride the filter.
+//
+// A use names its condition's field after translateParamUses has moved it to
+// the backend selection, so it is compared with the filter's whole selection:
+// two tags of one list share a value field and differ only in the entry they
+// pin.
 func dedupeStructuralParams(filters []query.ColumnFilterValue, paramUses []esdsl.ParamUse) ([]query.ColumnFilterValue, error) {
 	usesByName := make(map[string][]esdsl.ParamUse, len(paramUses))
 	for _, use := range paramUses {
@@ -111,7 +131,7 @@ func dedupeStructuralParams(filters []query.ColumnFilterValue, paramUses []esdsl
 			return nil, fmt.Errorf("param %q has %d structural query mappings; list parameters require exactly one", filter.Key, len(uses))
 		}
 		if len(uses) == 1 {
-			if uses[0].Field != filter.Field {
+			if uses[0].Field != filter.Field || uses[0].Nested != filter.Nested || !maps.Equal(uses[0].Where, filter.Where) {
 				return nil, fmt.Errorf("param %q maps native field %q but its query condition uses %q", filter.Key, filter.Field, uses[0].Field)
 			}
 			filter.Include = nil
@@ -133,6 +153,9 @@ type openSearchFieldFilter struct {
 	notMatch []any
 	rng      *query.FilterRange
 	boolean  *bool
+	// timeMapping is how the index stores the field's instants, when a time
+	// filter bounds it and the caller resolved it.
+	timeMapping *esdsl.TimeFieldMapping
 	// kind is the grammar the field was first filtered under, so a second
 	// filter that reads it differently is refused rather than half-applied.
 	kind query.ColumnFilterKind
@@ -150,6 +173,8 @@ type openSearchScope struct {
 	where  map[string]string
 	order  []string
 	fields map[string]*openSearchFieldFilter
+
+	timeMappings map[string]*esdsl.TimeFieldMapping
 }
 
 // scopeKey identifies the compilation context a selection belongs to. The where
@@ -171,7 +196,10 @@ func scopeKey(filter query.ColumnFilterValue) string {
 // scope and then by field, in first-seen order so a body is byte-stable across
 // runs. Every field contributes at most one filter clause and at most one
 // must_not clause, whatever kind it was selected under.
-func openSearchFilterClauses(filters []query.ColumnFilterValue) (includes, excludes []any, err error) {
+func openSearchFilterClauses(
+	filters []query.ColumnFilterValue,
+	timeMappings map[string]*esdsl.TimeFieldMapping,
+) (includes, excludes []any, err error) {
 	order := make([]string, 0, len(filters))
 	scopes := make(map[string]*openSearchScope, len(filters))
 	for _, filter := range filters {
@@ -179,9 +207,10 @@ func openSearchFilterClauses(filters []query.ColumnFilterValue) (includes, exclu
 		scope, seen := scopes[key]
 		if !seen {
 			scope = &openSearchScope{
-				nested: filter.Nested,
-				where:  filter.Where,
-				fields: make(map[string]*openSearchFieldFilter),
+				nested:       filter.Nested,
+				where:        filter.Where,
+				fields:       make(map[string]*openSearchFieldFilter),
+				timeMappings: timeMappings,
 			}
 			scopes[key] = scope
 			order = append(order, key)
@@ -207,7 +236,7 @@ func (s *openSearchScope) add(filter query.ColumnFilterValue) error {
 	}
 	accumulated, seen := s.fields[filter.Field]
 	if !seen {
-		accumulated = &openSearchFieldFilter{field: filter.Field, kind: filter.Kind}
+		accumulated = &openSearchFieldFilter{field: filter.Field, kind: filter.Kind, timeMapping: s.timeMappings[filter.Field]}
 		s.fields[filter.Field] = accumulated
 		s.order = append(s.order, filter.Field)
 	}
@@ -235,7 +264,7 @@ func (s *openSearchScope) clauses() (includes, excludes []any, err error) {
 	if s.nested == "" {
 		return includes, excludes, nil
 	}
-	pinned := s.pinnedClauses()
+	pinned := pinnedEntry(s.where)
 	wrap := func(clauses []any) []any {
 		wrapped := make([]any, 0, len(clauses))
 		for _, clause := range clauses {
@@ -246,17 +275,17 @@ func (s *openSearchScope) clauses() (includes, excludes []any, err error) {
 	return wrap(includes), wrap(excludes), nil
 }
 
-// pinnedClauses renders the constants that pick the entry, in field order so a
+// pinnedEntry renders the constants that pick one entry, in field order so a
 // body is byte-stable across runs.
-func (s *openSearchScope) pinnedClauses() []any {
-	fields := make([]string, 0, len(s.where))
-	for field := range s.where {
+func pinnedEntry(where map[string]string) []any {
+	fields := make([]string, 0, len(where))
+	for field := range where {
 		fields = append(fields, field)
 	}
 	sort.Strings(fields)
 	pinned := make([]any, 0, len(fields))
 	for _, field := range fields {
-		pinned = append(pinned, esdsl.TermClause(field, s.where[field]))
+		pinned = append(pinned, esdsl.TermClause(field, where[field]))
 	}
 	return pinned
 }
@@ -336,21 +365,30 @@ func (f *openSearchFieldFilter) clauses() (includes, excludes []any, err error) 
 	if f.rng != nil {
 		bounds := esdsl.RangeBounds{}
 		if edge := f.rng.Min; edge != nil {
-			if edge.Inclusive {
-				bounds.Gte = edge.Value
+			value, inclusive, err := f.rangeEdge(edge, false)
+			if err != nil {
+				return nil, nil, err
+			}
+			if inclusive {
+				bounds.Gte = value
 			} else {
-				bounds.Gt = edge.Value
+				bounds.Gt = value
 			}
 		}
 		if edge := f.rng.Max; edge != nil {
-			if edge.Inclusive {
-				bounds.Lte = edge.Value
+			value, inclusive, err := f.rangeEdge(edge, true)
+			if err != nil {
+				return nil, nil, err
+			}
+			if inclusive {
+				bounds.Lte = value
 			} else {
-				bounds.Lt = edge.Value
+				bounds.Lt = value
 			}
 		}
-		// No "format" is set: strict_date_optional_time is the default and
-		// naming one would stop OpenSearch reading "now-15m" as date math.
+		// No "format" is set: a time bound is spelled the way the field's mapping
+		// stores instants, and naming a format would stop OpenSearch reading
+		// "now-15m" as date math.
 		includes = append(includes, esdsl.RangeClause(f.field, bounds))
 	}
 	if f.boolean != nil {
@@ -359,6 +397,22 @@ func (f *openSearchFieldFilter) clauses() (includes, excludes []any, err error) 
 		includes = append(includes, esdsl.TermClause(f.field, *f.boolean))
 	}
 	return includes, excludes, nil
+}
+
+// rangeEdge renders one side of the field's range. A time bound on a field
+// whose mapping is known goes through the same encoder as a time-role
+// parameter; anything else travels as written.
+func (f *openSearchFieldFilter) rangeEdge(edge *query.FilterBound, upper bool) (any, bool, error) {
+	if f.timeMapping == nil || f.normalizedKind() != query.ColumnFilterKindTime {
+		return edge.Value, edge.Inclusive, nil
+	}
+	value, inclusive, err := esdsl.EncodeTimeEdge(
+		esdsl.TimeEdge{Value: edge.Value, Upper: upper, Inclusive: edge.Inclusive},
+		esdsl.Search{TimeField: f.field}, f.timeMapping)
+	if err != nil {
+		return nil, false, fmt.Errorf("field %q time filter: %w", f.field, err)
+	}
+	return value, inclusive, nil
 }
 
 func toAnyValues(values []string) []any {

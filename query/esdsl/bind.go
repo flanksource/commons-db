@@ -135,52 +135,72 @@ func (b *binder) bindTimeRange(search Search, mapping *TimeFieldMapping) (*bound
 	}
 	node := &bound{spec: Condition{Op: OpRange, Field: search.TimeField}}
 	if hasFrom {
-		value, _, err := normalizeTimeBound(from, RoleTimeFrom, search, mapping)
+		value, _, err := EncodeTimeEdge(TimeEdge{Value: from, Inclusive: true}, search, mapping)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s parameter: %w", RoleTimeFrom, err)
 		}
 		node.gte = &boundValue{value: value, fromParam: true}
 	}
 	if hasTo {
-		value, exclusive, err := normalizeTimeBound(to, RoleTimeTo, search, mapping)
+		value, inclusive, err := EncodeTimeEdge(TimeEdge{Value: to, Upper: true, Inclusive: true}, search, mapping)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s parameter: %w", RoleTimeTo, err)
 		}
-		if exclusive {
-			node.lt = &boundValue{value: value, fromParam: true}
-		} else {
+		if inclusive {
 			node.lte = &boundValue{value: value, fromParam: true}
+		} else {
+			node.lt = &boundValue{value: value, fromParam: true}
 		}
 	}
 	return node, nil
 }
 
-func normalizeTimeBound(raw any, role string, search Search, mapping *TimeFieldMapping) (any, bool, error) {
+// TimeEdge is one side of a time range as the caller wrote it: a date, an
+// instant or date math, and whether the side includes the value itself.
+type TimeEdge struct {
+	Value     any
+	Upper     bool
+	Inclusive bool
+}
+
+// EncodeTimeEdge renders one side of a time range comparable against
+// search.TimeField under mapping, and reports whether the rendered side is
+// inclusive.
+//
+// A date-only value names a whole day, so it is rounded to day granularity: an
+// inclusive upper edge becomes the exclusive start of the next day, and an
+// exclusive lower edge the inclusive start of the next day. Date math on a real
+// date field is left for OpenSearch to resolve. With no mapping the value is
+// passed through as written.
+//
+// It is exported because a column time filter bounds a field exactly as a
+// time-role parameter does, and the two must not disagree on how the index
+// spells a time.
+func EncodeTimeEdge(edge TimeEdge, search Search, mapping *TimeFieldMapping) (any, bool, error) {
 	if mapping == nil {
-		return raw, false, nil
+		return edge.Value, edge.Inclusive, nil
 	}
 	if err := validateTimeFieldMapping(search, mapping.Type); err != nil {
 		return nil, false, err
 	}
-	input := fmt.Sprint(raw)
+	input := fmt.Sprint(edge.Value)
 	parsed, err := datetime.Parse(input, mapping.Now)
 	if err != nil {
-		return nil, false, fmt.Errorf("%s parameter for timeField %q: %w", role, search.TimeField, err)
+		return nil, false, fmt.Errorf("timeField %q: %w", search.TimeField, err)
 	}
-	exclusive := role == RoleTimeTo && parsed.DateOnly
-	if exclusive {
+	inclusive := edge.Inclusive
+	if parsed.DateOnly && edge.Upper == edge.Inclusive {
 		parsed.Time = parsed.Time.UTC().AddDate(0, 0, 1)
+		inclusive = !edge.Upper
 	}
 	if parsed.DateMath && (mapping.Type == "date" || mapping.Type == "date_nanos") {
-		// Date math is left for OpenSearch to resolve, which it can only do on a
-		// real date field.
-		return input, false, nil
+		return input, inclusive, nil
 	}
 	encoded, err := EncodeTimeBound(parsed.Time, search, mapping)
 	if err != nil {
-		return nil, false, fmt.Errorf("%s parameter for timeField %q: %w", role, search.TimeField, err)
+		return nil, false, fmt.Errorf("timeField %q: %w", search.TimeField, err)
 	}
-	return encoded, exclusive, nil
+	return encoded, inclusive, nil
 }
 
 // EncodeTimeBound renders instant as a value comparable against search.TimeField
@@ -226,7 +246,7 @@ func EncodeTimeBound(instant time.Time, search Search, mapping *TimeFieldMapping
 
 // EncodeTimeValue uses the same date math and unit rules as time-role parameters.
 func EncodeTimeValue(value any, search Search, mapping *TimeFieldMapping) (any, error) {
-	encoded, _, err := normalizeTimeBound(value, RoleTimeFrom, search, mapping)
+	encoded, _, err := EncodeTimeEdge(TimeEdge{Value: value, Inclusive: true}, search, mapping)
 	return encoded, err
 }
 
