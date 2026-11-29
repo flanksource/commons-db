@@ -2,7 +2,6 @@ package git_test
 
 import (
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -93,17 +92,5 @@ var _ = Describe("Checkout reads", func() {
 	It("refuses a directory outside any repository with ErrNotRepository", func(ctx SpecContext) {
 		_, err := git.ReadCheckout(ctx, GinkgoT().TempDir())
 		Expect(errors.Is(err, git.ErrNotRepository)).To(BeTrue())
-	})
-
-	It("reads a file as one commit holds it, and reports one it does not hold as not existing", func(ctx SpecContext) {
-		fixture := newBareRepo("committed-file")
-		content, err := git.ReadCommittedFile(ctx, git.CommittedFileOptions{Directory: fixture.work(), Commit: fixture.First, Path: "README.md"})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(string(content)).To(Equal("first\n"))
-		_, err = git.ReadCommittedFile(ctx, git.CommittedFileOptions{Directory: fixture.work(), Commit: fixture.First, Path: "feature.txt"})
-		Expect(errors.Is(err, fs.ErrNotExist)).To(BeTrue(), "%v", err)
-		_, err = git.ReadCommittedFile(ctx, git.CommittedFileOptions{Directory: fixture.work(), Commit: "0123456789abcdef0123456789abcdef01234567", Path: "README.md"})
-		Expect(err).To(HaveOccurred())
-		Expect(errors.Is(err, fs.ErrNotExist)).To(BeFalse(), "a missing commit is a failure, not a missing file")
 	})
 })

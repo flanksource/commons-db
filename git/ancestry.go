@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -143,6 +144,7 @@ func ReadLocalFiles(ctx context.Context, options LocalFilesOptions) (map[string]
 		return nil, err
 	}
 	found := map[string]LocalFile{}
+	var blobNames, blobIDs []string
 	for _, entry := range strings.Split(string(listed), "\x00") {
 		if entry == "" {
 			continue
@@ -152,13 +154,22 @@ func ReadLocalFiles(ctx context.Context, options LocalFilesOptions) (map[string]
 		if !ok || len(fields) != 3 {
 			return nil, fmt.Errorf("invalid tree entry %q at %s", entry, options.Commit)
 		}
-		file := LocalFile{Mode: fields[0], Type: fields[1]}
-		if file.Type == "blob" {
-			if file.Content, err = runBytes(ctx, command{dir: options.Root, env: env, args: []string{"cat-file", "blob", fields[2]}}); err != nil {
-				return nil, err
-			}
+		found[name] = LocalFile{Mode: fields[0], Type: fields[1]}
+		if fields[1] == "blob" {
+			blobNames, blobIDs = append(blobNames, name), append(blobIDs, fields[2])
 		}
-		found[name] = file
+	}
+	err = readObjectBatch(ctx, objectBatchOptions{Dir: options.Root, Env: env, Objects: blobIDs, Read: func(index int, blob batchBlob, content io.Reader) error {
+		if blob.Missing {
+			return fmt.Errorf("blob %s of %s at %s is missing", blobIDs[index], blobNames[index], options.Commit)
+		}
+		file := found[blobNames[index]]
+		file.Content, err = io.ReadAll(content)
+		found[blobNames[index]] = file
+		return err
+	}})
+	if err != nil {
+		return nil, err
 	}
 	return found, nil
 }
