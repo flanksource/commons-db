@@ -509,12 +509,13 @@ func (h *execHandler) writeConnectionRequired(w http.ResponseWriter, profile, ma
 func parseExportRequest(r *http.Request, profile query.Profile) (exportRequest, error) {
 	limits := profile.RowLimits()
 	request := exportRequest{
-		format:   RequestedFormat(r),
-		scope:    r.URL.Query().Get("scope"),
-		limit:    limits.PageSize,
-		maxRows:  limits.MaxExportRows,
-		pageable: profile.Pageable() == nil,
-		paging:   query.SupportsPaging(profile.Provider.Type),
+		format:      RequestedFormat(r),
+		scope:       r.URL.Query().Get("scope"),
+		limit:       limits.PageSize,
+		maxRows:     limits.MaxExportRows,
+		maxPageSize: limits.MaxPageSize,
+		pageable:    profile.Pageable() == nil,
+		paging:      query.SupportsPaging(profile.Provider.Type),
 	}
 	if request.scope == "" {
 		request.scope = "page"

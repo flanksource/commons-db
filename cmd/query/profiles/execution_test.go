@@ -1013,8 +1013,14 @@ func TestExecHandlerPageLimitFollowsProfileMaxPageSize(t *testing.T) {
 	if rec.Code == http.StatusOK || !strings.Contains(rec.Body.String(), "between 1 and 2000") {
 		t.Fatalf("page past the profile's maximum: status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if rec := get(h, "/api/v1/profile/pages?format=ndjson", ""); rec.Header().Get("X-Page-Limit") != "5" {
+	rec = get(h, "/api/v1/profile/pages?format=ndjson", "")
+	if rec.Header().Get("X-Page-Limit") != "5" {
 		t.Fatalf("default page = %q, want the profile's 5", rec.Header().Get("X-Page-Limit"))
+	}
+	// A caller sizing its own pages, such as the open-trace span walk, reads the
+	// ceiling from here rather than guessing the server default.
+	if got := rec.Header().Get("X-Max-Page-Size"); got != "2000" {
+		t.Fatalf("X-Max-Page-Size = %q, want the profile's 2000", got)
 	}
 }
 

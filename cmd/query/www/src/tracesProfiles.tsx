@@ -78,7 +78,7 @@ function ProfileTraces({
   const { navigate, pathname } = useRouter();
   const params = new URLSearchParams(window.location.search);
   const openTrace = useOpenTrace(
-    context.response?.requestUrl,
+    context.response,
     params.get("trace") ?? undefined,
   );
   const result = useMemo(() => {

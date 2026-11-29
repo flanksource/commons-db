@@ -34,6 +34,10 @@ type exportRequest struct {
 	// every response reports and enforces the same number.
 	maxRows int
 
+	// maxPageSize is the largest limit a page request may carry, reported on
+	// every page so a caller sizing its own walk asks for what will be served.
+	maxPageSize int
+
 	// pageable reports whether the profile can serve a position past its first
 	// page. A response that cannot must not report one as available.
 	pageable bool
@@ -382,6 +386,7 @@ var exportHeaderSpecs = []exportHeader{
 	{"Content-Disposition", "Attachment filename; present when ?_download or ?filename is given", "string"},
 	{"X-Export-Mode", "How the rows were produced: page, buffered or streaming. Orthogonal to scope — a scope=page request against a profile that cannot stream reports buffered", "string"},
 	{"X-Page-Limit", "Rows this page was limited to. Present when scope=page", "integer"},
+	{"X-Max-Page-Size", "Largest limit this profile accepts for one page. Present when scope=page", "integer"},
 	{"X-Page-Offset", "Rows skipped before this page. Present when scope=page and the profile can be paged", "integer"},
 	{"X-Total-Count", "Size of the whole result set. Absent when the backend does not report one — read X-Total-Relation to tell that from zero", "integer"},
 	{"X-Total-Relation", "How to read X-Total-Count: eq (exact), gte (lower bound), or unknown (the backend states no total)", "string"},
@@ -440,6 +445,7 @@ func setExportHeaders(w http.ResponseWriter, r *http.Request, profileName string
 
 	if request.scope == "page" {
 		header.Set("X-Page-Limit", strconv.Itoa(request.limit))
+		header.Set("X-Max-Page-Size", strconv.Itoa(request.maxPageSize))
 		// A profile with no total order serves its first page and refuses every
 		// page after it. Reporting rows behind that page would be true and
 		// useless: the only request it invites is one this server answers 400.
