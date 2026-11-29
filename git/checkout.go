@@ -3,7 +3,6 @@ package git
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -87,35 +86,6 @@ func (c Checkout) ChangedUnder(directory string) bool {
 	return slices.ContainsFunc(c.Changes, func(change string) bool {
 		return change == prefix || strings.HasPrefix(change, prefix+"/")
 	})
-}
-
-// CommittedFileOptions name one file in one commit of a local repository.
-type CommittedFileOptions struct {
-	// Directory is any directory of the checkout.
-	Directory string
-	// Commit is a commit ID or any revision naming one.
-	Commit string
-	// Path is slash-separated and relative to the repository root.
-	Path string
-}
-
-// ReadCommittedFile returns a file's content as a commit holds it. A path the commit does not
-// hold fails with an error that matches fs.ErrNotExist; any other failure, a missing commit
-// included, does not.
-func ReadCommittedFile(ctx context.Context, options CommittedFileOptions) ([]byte, error) {
-	content, err := runBytes(ctx, command{dir: options.Directory, args: []string{"show", options.Commit + ":" + options.Path}})
-	if err == nil {
-		return content, nil
-	}
-	message := err.Error()
-	if !strings.Contains(message, "does not exist in") && !strings.Contains(message, "exists on disk, but not in") {
-		return nil, fmt.Errorf("read %s at %s: %w", options.Path, options.Commit, err)
-	}
-	// git reports a commit it does not have the same way as a path the commit lacks.
-	if _, verifyErr := run(ctx, command{dir: options.Directory, args: []string{"rev-parse", "--verify", "--end-of-options", options.Commit + "^{commit}"}}); verifyErr != nil {
-		return nil, fmt.Errorf("read %s at %s: %w", options.Path, options.Commit, verifyErr)
-	}
-	return nil, fmt.Errorf("%s at %s: %w: %w", options.Path, options.Commit, fs.ErrNotExist, err)
 }
 
 func canonicalDirectory(directory string) (string, error) {
