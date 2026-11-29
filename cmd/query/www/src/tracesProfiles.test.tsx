@@ -46,6 +46,7 @@ const page = (id: string) => ({
   stdout: "",
   requestUrl:
     "/api/v1/profile/profile-service-traces?limit=100&service=checkout",
+  responseHeaders: { "x-max-page-size": "1000" },
   parsed: {
     node: {
       kind: "table",

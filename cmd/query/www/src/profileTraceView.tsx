@@ -61,7 +61,7 @@ export function ProfileTraceView({
 }) {
   const { navigate, pathname } = useRouter();
   const span = new URLSearchParams(window.location.search).get("span") ?? undefined;
-  const openTrace = useOpenTrace(context.response?.requestUrl, trace);
+  const openTrace = useOpenTrace(context.response, trace);
   const href = (nextTrace?: string, nextSpan?: string) =>
     traceViewHref({ pathname, search: window.location.search, trace: nextTrace, span: nextSpan });
   const filters = context.filterConfig;

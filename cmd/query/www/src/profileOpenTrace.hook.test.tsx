@@ -5,10 +5,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openTraceRequests, TRACE_AUTO_LOAD, TRACE_PAGE_SIZE, useOpenTrace } from "./profileOpenTrace";
+import { openTraceRequests, TRACE_AUTO_LOAD, useOpenTrace } from "./profileOpenTrace";
 
 const traceId = "selected-trace";
 const listing = "/api/v1/profile-traces";
+const TRACE_PAGE_SIZE = 1000;
+const pageSizeHeaders = { "x-max-page-size": String(TRACE_PAGE_SIZE) };
 
 function deferredResponse() {
   let resolve!: (response: Response) => void;
@@ -33,14 +35,14 @@ describe("useOpenTrace", () => {
   let client: QueryClient;
   let trace: OtelOpenTrace | undefined;
 
-  function Probe({ url }: { url: string }) {
-    trace = useOpenTrace(url, traceId);
+  function Probe({ url, headers }: { url: string; headers: Record<string, string> }) {
+    trace = useOpenTrace({ requestUrl: url, responseHeaders: headers }, traceId);
     return null;
   }
 
-  async function render(url: string) {
+  async function render(url: string, headers: Record<string, string> = pageSizeHeaders) {
     await act(async () => {
-      root.render(<QueryClientProvider client={client}><Probe url={url} /></QueryClientProvider>);
+      root.render(<QueryClientProvider client={client}><Probe url={url} headers={headers} /></QueryClientProvider>);
     });
   }
 
@@ -64,11 +66,25 @@ describe("useOpenTrace", () => {
     vi.unstubAllGlobals();
   });
 
+  it("asks for the listing's own page size and fails without one", async () => {
+    const fetchPage = vi.fn((_url: string) => Promise.resolve(tracePage(["only-span"])));
+    vi.stubGlobal("fetch", fetchPage);
+
+    await render(listing, { "x-max-page-size": "500" });
+    await until(() => expect(trace?.spans.map((span) => span.spanId)).toEqual(["only-span"]));
+    expect(new URL(fetchPage.mock.calls[0]![0], "https://example.com").searchParams.get("limit")).toBe("500");
+
+    fetchPage.mockClear();
+    await render(`${listing}?since=now-1h`, {});
+    expect(trace?.error).toMatch(/X-Max-Page-Size/);
+    expect(fetchPage).not.toHaveBeenCalled();
+  });
+
   it("does not apply a late response from a previous filter", async () => {
     const oldListing = `${listing}?filter.service=old`;
     const newListing = `${listing}?filter.service=new`;
-    const oldMatches = openTraceRequests(oldListing, traceId).matches;
-    const newMatches = openTraceRequests(newListing, traceId).matches;
+    const oldMatches = openTraceRequests(oldListing, traceId, TRACE_PAGE_SIZE).matches;
+    const newMatches = openTraceRequests(newListing, traceId, TRACE_PAGE_SIZE).matches;
     const oldResponse = deferredResponse();
     const fetchPage = vi.fn((url: string, _options: RequestInit) => {
       if (url === oldMatches) return oldResponse.promise;

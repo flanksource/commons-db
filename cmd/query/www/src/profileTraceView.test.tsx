@@ -76,7 +76,7 @@ async function mountTraceView(search: string) {
   );
   const context = {
     surfaceKey: "profile-otel",
-    response: { requestUrl: listingUrl, parsed: { node: spanPage("listing") } },
+    response: { requestUrl: listingUrl, responseHeaders: { "x-max-page-size": "1000" }, parsed: { node: spanPage("listing") } },
     loading: false,
     defaultView: "table",
     filterConfig: { search: { value: "", onChange: vi.fn() } },

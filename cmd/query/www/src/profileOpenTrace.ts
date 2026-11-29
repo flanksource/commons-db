@@ -1,3 +1,4 @@
+import type { ExecutionResponse } from "@flanksource/clicky-ui";
 import type { OtelOpenTrace } from "@flanksource/clicky-ui/data";
 import { profileSpans } from "@flanksource/clicky-ui/data";
 import { skipToken, useQuery, type UseQueryResult } from "@tanstack/react-query";
@@ -5,8 +6,6 @@ import { clickyLogsRows } from "./logsProfiles";
 
 type Span = OtelOpenTrace["spans"][number];
 
-/** Spans per request: the server's largest page. */
-export const TRACE_PAGE_SIZE = 1000;
 /** Spans loaded before the reader is asked whether to load more. */
 export const TRACE_AUTO_LOAD = 10_000;
 /** Matching spans past which the filters are too broad to mark inside one trace. */
@@ -14,6 +13,21 @@ export const TRACE_MATCH_LIMIT = 10_000;
 
 const TRACE_SCOPE = "filter.trace_id";
 const LISTING_ONLY = ["limit", "offset", "cursor", "sort", "order", "trace", "span"];
+
+type TraceListing = Pick<ExecutionResponse, "requestUrl" | "responseHeaders">;
+
+/**
+ * Spans per trace request: the largest page the listing's profile serves, as
+ * its response states it. A profile may cap pages below the server default, so
+ * a guessed size is refused with a 400.
+ */
+export function listingPageSize(listing: Pick<TraceListing, "responseHeaders">): number {
+  const header = listing.responseHeaders?.["x-max-page-size"];
+  const size = Number(header);
+  if (!header || !Number.isInteger(size) || size < 1)
+    throw new Error(`The listing response states no usable X-Max-Page-Size (got ${JSON.stringify(header ?? null)})`);
+  return size;
+}
 
 /**
  * The requests that open one trace of a traces profile, derived from the
@@ -23,7 +37,7 @@ const LISTING_ONLY = ["limit", "offset", "cursor", "sort", "order", "trace", "sp
  * request keeps them, so the server decides which spans they select with the
  * exact semantics it applied to the listing.
  */
-export function openTraceRequests(listingUrl: string, traceId: string): { spans: string; matches?: string } {
+export function openTraceRequests(listingUrl: string, traceId: string, pageSize: number): { spans: string; matches?: string } {
   const [path, search = ""] = listingUrl.split("?");
   const listing = new URLSearchParams(search);
   for (const key of LISTING_ONLY) listing.delete(key);
@@ -34,7 +48,7 @@ export function openTraceRequests(listingUrl: string, traceId: string): { spans:
   // and keeps the walk going.
   const scoped = (params: URLSearchParams) => {
     params.set(TRACE_SCOPE, traceId);
-    params.set("limit", String(TRACE_PAGE_SIZE));
+    params.set("limit", String(pageSize));
     return `${path}?${params}`;
   };
   const filters = [...listing.keys()].filter((key) => key.startsWith("filter.") && key !== TRACE_SCOPE);
@@ -136,8 +150,9 @@ async function loadMatchingSpans(url: string, signal: AbortSignal) {
  * spans at once, then a page batch per onLoadMore. With filters active it walks
  * the matching span ids too, which the waterfall narrows to.
  */
-export function useOpenTrace(listingUrl: string | undefined, traceId: string | undefined): OtelOpenTrace | undefined {
-  const requests = listingUrl && traceId ? openTraceRequests(listingUrl, traceId) : undefined;
+export function useOpenTrace(listing: TraceListing | null | undefined, traceId: string | undefined): OtelOpenTrace | undefined {
+  const opening = listing?.requestUrl && traceId ? traceOpening(listing.requestUrl, listing, traceId) : undefined;
+  const requests = opening && "spans" in opening ? opening : undefined;
   const matchesUrl = requests?.matches;
   // Keyed by the derived URLs, not the listing's: paging or re-sorting the
   // listing leaves the open trace's requests, and its loaded spans, alone.
@@ -161,7 +176,18 @@ export function useOpenTrace(listingUrl: string | undefined, traceId: string | u
     queryFn: matchesUrl ? ({ signal }) => loadMatchingSpans(matchesUrl, signal) : skipToken,
   });
 
+  if (opening && "error" in opening) return { spans: [], loading: false, error: opening.error };
   return requests ? openTraceResult(spansQuery, matchesQuery) : undefined;
+}
+
+// A listing that cannot say its page size is the trace's error, not a crash of
+// the view that hosts it.
+function traceOpening(url: string, listing: TraceListing, traceId: string): ReturnType<typeof openTraceRequests> | { error: string } {
+  try {
+    return openTraceRequests(url, traceId, listingPageSize(listing));
+  } catch (error) {
+    return { error: failure(error) };
+  }
 }
 
 function openTraceResult(

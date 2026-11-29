@@ -33,6 +33,7 @@ function listing(traceColumn: Record<string, unknown>) {
   return {
     response: {
       requestUrl: "/api/v1/profile/profile-otel?limit=50&filter.serviceName=%21jaeger",
+      responseHeaders: { "x-max-page-size": "1000" },
       contentType: "application/json+clicky",
       parsed: {
         node: {
