@@ -43,6 +43,14 @@ import { ReconcileButton } from "./reconcileAction";
 import { ReconcilePage } from "./reconcilePage";
 import { reconcileSurfaceKey } from "./reconcileModel";
 import { useProfileConnectionMapping } from "./profileConnectionMapping";
+import { ConnectionFilter } from "./connectionFilter";
+import { useConnectionRows } from "./connectionRowsQuery";
+import { useConnectionSelection, useProfileSource } from "./connectionSelection";
+import { surfaceLockedValues } from "./surfaceLockedValues";
+import { profileConnectionSurfaceFilter } from "./profileConnectionFilter";
+import { ProfileSourceCrumb } from "./profileSource";
+import { useProfiles } from "./profilesQuery";
+import { useMemo } from "react";
 
 // The Go server (query serve) exposes:
 //   - the OpenAPI spec + executor under /api (entity discovery, list/get),
@@ -98,6 +106,23 @@ function Explorer() {
   const renderLogsResult = logsResultRenderer(logsSurfaces, profileMenuActions);
   const traceSurfaces = useTraceSurfaces();
   const renderTracesResult = tracesResultRenderer(traceSurfaces, profileMenuActions);
+  const [selectedConnections] = useConnectionSelection();
+  const [profileSource] = useProfileSource(currentSurfaceKey);
+  const profileDocuments = useProfiles().data;
+  const connectionRows = useConnectionRows().data;
+  // Until the profile documents and connections arrive there is nothing to
+  // match against, so the sidebar lists everything rather than flashing empty.
+  const surfaceFilter = useMemo(
+    () =>
+      profileDocuments && connectionRows
+        ? profileConnectionSurfaceFilter({
+            profiles: profileDocuments,
+            connections: connectionRows,
+            selected: selectedConnections,
+          })
+        : () => true,
+    [profileDocuments, connectionRows, selectedConnections],
+  );
   const renderConnectionDashboard = createConnectionDashboardResultRenderer({
     apiBase: connectionsApiBase,
     renderConnectionLink: (connection, link) =>
@@ -140,13 +165,21 @@ function Explorer() {
               {isProfileSurface(currentSurfaceKey) ? (
                 <ReconcileButton client={client} surfaceKey={currentSurfaceKey} />
               ) : null}
+              <ConnectionFilter />
               <DebugConsoleButton />
               <ChatButton label="Open query assistant" />
             </>
           }
+          surfaceFilter={surfaceFilter}
+          surfaceLockedValues={(surfaceKey) =>
+            surfaceLockedValues({ surfaceKey, selected: selectedConnections, source: profileSource })
+          }
           surfaceTitleActions={(surfaceKey) =>
             isProfileSurface(surfaceKey) ? (
-              <EditProfileButton client={client} surfaceKey={surfaceKey} />
+              <>
+                <EditProfileButton client={client} surfaceKey={surfaceKey} />
+                <ProfileSourceCrumb surfaceKey={surfaceKey} />
+              </>
             ) : null
           }
           formExtensions={formExtensions}
