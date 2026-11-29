@@ -22,25 +22,25 @@ type VisiblePaths struct {
 // Contains accepts absolute paths. Tracked files remain visible even if an ignore rule matches.
 // User-global core.excludesFile is honored without importing other global settings.
 func ListVisiblePaths(ctx context.Context, directory string) (VisiblePaths, error) {
-	absolute, err := filepath.Abs(directory)
+	canonical, err := canonicalDirectory(directory)
 	if err != nil {
-		return VisiblePaths{}, fmt.Errorf("resolve Git visibility directory %q: %w", directory, err)
+		return VisiblePaths{}, err
 	}
-	canonical, err := filepath.EvalSymlinks(absolute)
-	if err != nil {
-		return VisiblePaths{}, fmt.Errorf("canonicalize Git visibility directory %q: %w", absolute, err)
-	}
-	_, err = run(ctx, command{dir: canonical, args: []string{"rev-parse", "--show-toplevel"}})
-	if err != nil {
-		if strings.Contains(err.Error(), ErrNotRepository.Error()) {
-			return VisiblePaths{directory: canonical}, nil
-		}
-		return VisiblePaths{}, fmt.Errorf("find Git repository for %q: %w", canonical, err)
+	if _, err := repositoryRoot(ctx, canonical); errors.Is(err, ErrNotRepository) {
+		return VisiblePaths{directory: canonical}, nil
+	} else if err != nil {
+		return VisiblePaths{}, err
 	}
 	env, err := visibilityEnvironment(ctx, canonical)
 	if err != nil {
 		return VisiblePaths{}, err
 	}
+	return listVisible(ctx, canonical, env)
+}
+
+// listVisible lists the tracked and unignored paths beneath canonical, a directory of a checkout,
+// under env's ignore rules.
+func listVisible(ctx context.Context, canonical string, env []string) (VisiblePaths, error) {
 	listed, err := run(ctx, command{dir: canonical, env: env,
 		args: []string{"--no-optional-locks", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."}})
 	if err != nil {
