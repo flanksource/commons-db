@@ -49,6 +49,17 @@ var _ = Describe("Trace scope", func() {
 		Expect(bindings).ToNot(ContainElement(HaveField("Key", TraceScopeKey)))
 	})
 
+	It("narrows an OpenTelemetry profile that renders as a table, because its rows are spans too", func() {
+		profile := Profile{
+			Name:     "otel",
+			Provider: ProviderConfig{Type: "opentelemetry"},
+			Columns:  []ColumnDef{{Name: "traceID", Source: "trace_id"}},
+		}
+		Expect(scoped(profile, map[string]any{TraceScopeKey: traceID})).To(ConsistOf(
+			And(HaveField("Key", TraceScopeKey), HaveField("Include", []string{traceID})),
+		))
+	})
+
 	It("is refused on a profile that does not render traces", func() {
 		profile := canonical()
 		profile.Render = ""

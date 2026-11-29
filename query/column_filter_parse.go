@@ -253,12 +253,17 @@ func parseNumericBound(operand string) (any, error) {
 // duration column, so the bound and the rendered cell agree.
 func durationUnitScale(unit string) (float64, error) {
 	switch unit {
+	case api.ColumnUnitNanoseconds:
+		return float64(time.Nanosecond), nil
+	case api.ColumnUnitMicroseconds:
+		return float64(time.Microsecond), nil
 	case "", api.ColumnUnitMilliseconds:
 		return float64(time.Millisecond), nil
 	case api.ColumnUnitSeconds:
 		return float64(time.Second), nil
 	default:
-		return 0, fmt.Errorf("a duration filter needs a time unit (%q or %q), got %q",
+		return 0, fmt.Errorf("a duration filter needs a time unit (%q, %q, %q or %q), got %q",
+			api.ColumnUnitNanoseconds, api.ColumnUnitMicroseconds,
 			api.ColumnUnitMilliseconds, api.ColumnUnitSeconds, unit)
 	}
 }

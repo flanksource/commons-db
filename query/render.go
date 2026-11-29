@@ -197,17 +197,26 @@ func clickyColumns(columns []ColumnDef, rows []Row, filterKeys, sortKeys map[str
 
 	out := make([]api.ColumnDef, 0, len(columns))
 	for _, c := range columns {
+		// A hidden column rides along as row metadata and never reaches the
+		// table's column list, so the kind that marks the trace id would go with
+		// it. That column is listed instead, hidden until a viewer shows it.
+		hidden := c.Hidden
+		defaultHidden := hidden && c.Kind == ColumnKindTraceID
+		if defaultHidden {
+			hidden = false
+		}
 		out = append(out, api.ColumnDef{
-			Name:      c.Name,
-			Label:     c.Label,
-			Kind:      string(c.Kind),
-			Type:      string(c.Type),
-			Format:    c.clickyFormat(),
-			Unit:      c.Unit,
-			MaxWidth:  c.Width,
-			Hidden:    c.Hidden,
-			FilterKey: filterKeys[c.Name],
-			SortKey:   sortKeys[c.Name],
+			Name:          c.Name,
+			Label:         c.Label,
+			Kind:          string(c.Kind),
+			Type:          string(c.Type),
+			Format:        c.clickyFormat(),
+			Unit:          c.Unit,
+			MaxWidth:      c.Width,
+			Hidden:        hidden,
+			DefaultHidden: defaultHidden,
+			FilterKey:     filterKeys[c.Name],
+			SortKey:       sortKeys[c.Name],
 		})
 	}
 	return out

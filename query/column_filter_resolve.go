@@ -52,7 +52,24 @@ func resolveProfileInput(profile Profile, input map[string]any, now time.Time) (
 	if err != nil {
 		return nil, nil, err
 	}
+	for index, filter := range paramFilters {
+		if paramFilters[index], err = translateParamFilter(profile, filter); err != nil {
+			return nil, nil, err
+		}
+	}
 	return resolved, append(filters, paramFilters...), nil
+}
+
+// translateParamFilter moves a param's selection from the row path it names to
+// the backend field behind it — the same translation ParamFilterBindings
+// describes, so the filter applied is the one its lookup offers values for.
+func translateParamFilter(profile Profile, filter ColumnFilterValue) (ColumnFilterValue, error) {
+	translated, err := translateParamField(profile, filter.Key, filter.Field)
+	if err != nil {
+		return ColumnFilterValue{}, err
+	}
+	filter.Field, filter.Nested, filter.Where = translated.Target.Field, translated.Nested, translated.Target.Where
+	return filter, nil
 }
 
 func partitionProfileInput(profile Profile, input map[string]any) (map[string]any, []ColumnFilterValue, error) {

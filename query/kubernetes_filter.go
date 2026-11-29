@@ -108,7 +108,11 @@ func (p Profile) allFilterBindings() ([]ColumnFilterBinding, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(append(columns, p.ParamFilterBindings()...), runtime...), nil
+	params, err := p.ParamFilterBindings()
+	if err != nil {
+		return nil, err
+	}
+	return append(append(columns, params...), runtime...), nil
 }
 
 // FilterBindings returns every server-backed filter a profile exposes:

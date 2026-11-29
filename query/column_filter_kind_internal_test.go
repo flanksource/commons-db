@@ -20,6 +20,8 @@ var _ = Describe("column filter kind", func() {
 		// duration has one unambiguous grammar to offer.
 		Entry("bytes", ColumnTypeBytes, ColumnFilterKindRange),
 		Entry("datetime", ColumnTypeDateTime, ColumnFilterKindTime),
+		// An age renders relative to now but is bounded like any instant.
+		Entry("age", ColumnTypeAge, ColumnFilterKindTime),
 		Entry("boolean", ColumnTypeBoolean, ColumnFilterKindBoolean),
 		// An identifier compares exactly like a string, but there is no list of
 		// them worth offering: enumerating one answers with a page of the rows.

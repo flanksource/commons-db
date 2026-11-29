@@ -44,6 +44,14 @@ var _ = Describe("Canonical span editor", func() {
 		Expect(result.AvailableColumns).To(ContainElement(HaveField("Name", "attributes.http.method")))
 		Expect(result.AvailableColumns).NotTo(ContainElement(HaveField("Name", "custom_service")))
 	})
+	It("accepts provider span field options alongside canonical spans mappings", func() {
+		p := Profile{
+			Name: "spans", Render: RenderTraces,
+			Provider: ProviderConfig{Type: "opentelemetry", Options: map[string]any{"traceIdField": "traceID", "spanIdField": "spanID", "statusFields": []any{"outcome"}}},
+			Spans:    SpanMappings{"service": {Source: "custom_service"}},
+		}
+		Expect(p.Validate()).To(Succeed())
+	})
 	It("rejects a missing explicit mapping instead of detecting another field", func() {
 		_, err := PreviewMapping(context.New(), Profile{Render: RenderTraces, Spans: SpanMappings{"traceId": {Source: "missing"}}}, []Row{{"traceID": "t", "spanID": "s"}})
 		Expect(err).To(MatchError(ContainSubstring("traceId")))

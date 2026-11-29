@@ -193,7 +193,7 @@ func (plan rowTransformPlan) renameSources(row Row) {
 		if column.Source == "" || column.Source == column.Name || column.JSONPath != "" {
 			continue
 		}
-		if value, ok := row[column.Source]; ok {
+		if value, ok := lookupRowPath(row, column.Source); ok {
 			renamed[column.Name] = value
 		} else if _, alreadyProjected := row[column.Name]; !alreadyProjected {
 			renamed[column.Name] = nil

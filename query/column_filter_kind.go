@@ -227,7 +227,7 @@ func columnFilterKindFor(column ColumnDef) ColumnFilterKind {
 		return ColumnFilterKindRange
 	case ColumnTypeDuration:
 		return ColumnFilterKindDuration
-	case ColumnTypeDateTime:
+	case ColumnTypeDateTime, ColumnTypeAge:
 		return ColumnFilterKindTime
 	case ColumnTypeBoolean:
 		return ColumnFilterKindBoolean
@@ -254,22 +254,19 @@ func resolveColumnFilterBinding(profile Profile, column ColumnDef) (ColumnFilter
 	}
 	def := column.Filter
 	array := def != nil && def.Array
-	target, declared, ok, err := columnFilterTarget(column)
+	// A path that picks an entry of a container nobody declared as nested cannot
+	// be pushed down at all — see resolveColumnNesting.
+	target, ok, unfilterable, err := resolveColumnTarget(profile, column)
 	if err != nil {
 		return ColumnFilterBinding{}, false, err
+	}
+	if unfilterable != "" {
+		return ColumnFilterBinding{}, false, unfilterableColumn(column, unfilterable)
 	}
 	if !ok {
 		return ColumnFilterBinding{}, false, nil
 	}
-	nested, where, nestable, err := resolveColumnNesting(column, target)
-	if err != nil {
-		return ColumnFilterBinding{}, false, err
-	}
-	// A path that picks an entry of a container nobody declared as nested cannot
-	// be pushed down at all — see resolveColumnNesting.
-	if !nestable {
-		return ColumnFilterBinding{}, false, nil
-	}
+	nested, where := target.Nested, target.Where
 	owner := fmt.Sprintf("column %q", column.Name)
 	if err := validateNestedProvider(profile.Provider.Type, owner, nested); err != nil {
 		return ColumnFilterBinding{}, false, err
@@ -277,7 +274,7 @@ func resolveColumnFilterBinding(profile Profile, column ColumnDef) (ColumnFilter
 	if array && !SupportsArrayFilters(profile.Provider.Type) {
 		return ColumnFilterBinding{}, false, fmt.Errorf("%s declares an array filter, which provider %q cannot compile", owner, profile.Provider.Type)
 	}
-	field, addressable, err := resolveBackendField(profile, column, backendFieldRequest{Target: target, Declared: declared, Nested: nested})
+	field, addressable, err := resolveBackendField(profile, column, target)
 	if err != nil {
 		return ColumnFilterBinding{}, false, err
 	}

@@ -377,18 +377,26 @@ func validateSQLFilterField(providerType, owner, field string) error {
 // the backend for their distinct values through one path. The key is the bare
 // param name: the "filter." prefix is what routes a request key to the column
 // table, and a param's key must stay the name its query-string entry uses.
-func (p Profile) ParamFilterBindings() []ColumnFilterBinding {
+//
+// A param's field is a row path like a column's, so it passes through the same
+// translation of the provider's row pre-processing.
+func (p Profile) ParamFilterBindings() ([]ColumnFilterBinding, error) {
 	bindings := make([]ColumnFilterBinding, 0, len(p.Params))
 	for _, param := range p.Params {
 		if (param.Type != ParamTypeList && param.Type != ParamTypeLabels) || param.Field == "" {
 			continue
 		}
+		translated, err := translateParamField(p, param.Name, param.Field)
+		if err != nil {
+			return nil, err
+		}
 		bindings = append(bindings, ColumnFilterBinding{
-			Key: param.Name, Field: param.Field, Label: param.DisplayLabel(),
+			Key: param.Name, Field: translated.Target.Field, Label: param.DisplayLabel(),
+			Nested: translated.Nested, Where: translated.Target.Where,
 			Kind: ColumnFilterKindTerms, Lookup: true, Multi: true,
 		})
 	}
-	return bindings
+	return bindings, nil
 }
 
 // filterBinding resolves a lookup key against the column and param bindings a

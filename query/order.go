@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -24,6 +25,28 @@ type OrderBy struct {
 	// unstable paging an undeclared order does — but it does so having been
 	// claimed, which is the difference between a bug and a silent default.
 	Unique bool `json:"unique,omitempty" yaml:"unique,omitempty"`
+
+	// Nested and Where order by one entry of a repeated field: Column inside the
+	// Nested container, of the entry the Where constants pick. They are set by a
+	// sort binding whose column reads one tag of a key/value list, never by an
+	// author, and only a document store compiles them.
+	Nested string            `json:"nested,omitempty" yaml:"nested,omitempty"`
+	Where  map[string]string `json:"where,omitempty" yaml:"where,omitempty"`
+}
+
+// key identifies what an order entry sorts by: its column, and the entry it
+// reads when that column is one member of a repeated field. Two tags of one
+// list share a column and differ only in the entry they pin.
+func (by OrderBy) key() string {
+	if by.Nested == "" {
+		return by.Column
+	}
+	pinned := make([]string, 0, len(by.Where))
+	for field, value := range by.Where {
+		pinned = append(pinned, field+"="+value)
+	}
+	slices.Sort(pinned)
+	return by.Column + "[" + by.Nested + ":" + strings.Join(pinned, ",") + "]"
 }
 
 // Order is a Profile's declared result order.
@@ -42,10 +65,10 @@ func (o Order) Validate() error {
 		if strings.TrimSpace(by.Column) == "" {
 			return fmt.Errorf("order[%d]: column is required", index)
 		}
-		if seen[by.Column] {
+		if seen[by.key()] {
 			return fmt.Errorf("order[%d]: column %q is ordered twice", index, by.Column)
 		}
-		seen[by.Column] = true
+		seen[by.key()] = true
 
 		// A column that breaks all ties leaves nothing for a later column to
 		// order, so anything after it is a misunderstanding of what was
@@ -106,7 +129,7 @@ func (o Order) Columns() []string {
 func (o Order) Fingerprint() string {
 	var canonical strings.Builder
 	for _, by := range o {
-		canonical.WriteString(by.Column)
+		canonical.WriteString(by.key())
 		if by.Desc {
 			canonical.WriteString(" desc")
 		} else {
