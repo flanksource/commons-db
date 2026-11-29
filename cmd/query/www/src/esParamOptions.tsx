@@ -234,7 +234,7 @@ function ParamMappingControls({
         />
       ) : (
         <span className="text-xs text-muted-foreground">
-          Switch Source &amp; Query to Form to map this parameter to a field.
+          Switch Query to Form to map this parameter to a field.
         </span>
       )}
     </>

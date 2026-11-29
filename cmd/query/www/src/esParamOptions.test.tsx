@@ -124,7 +124,7 @@ describe("esParamOptionsFormExtensions", () => {
         provider: { options: { index: "logs-*" } },
       },
     );
-    expect(html).toContain("Switch Source &amp; Query to Form");
+    expect(html).toContain("Switch Query to Form");
   });
 
   it("renames condition references through one root update", () => {
