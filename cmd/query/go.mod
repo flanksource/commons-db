@@ -7,7 +7,7 @@ require (
 	github.com/flanksource/captain v0.0.94
 	// Kept in lockstep with the root module's clicky pin (see ../../go.mod):
 	// a workspace build resolves one clicky for both modules.
-	github.com/flanksource/clicky v1.21.101
+	github.com/flanksource/clicky v1.21.102-0.20261129140204-82bb1bf45d4a
 	github.com/flanksource/clicky/aichat v1.21.101
 	github.com/flanksource/clicky/valkey v1.21.101
 	github.com/flanksource/commons v1.65.0

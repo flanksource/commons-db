@@ -7076,6 +7076,16 @@
             "index": {
               "title": "Default index",
               "type": "string",
+              "x-clicky-lookup": {
+                "filter": "index",
+                "multi": false,
+                "scope": {
+                  "from": "properties.connection",
+                  "param": "connection"
+                },
+                "searchParam": "__lookup_q",
+                "url": "/api/v1/connection"
+              },
               "x-clicky-order": 3,
               "x-col-span": "full"
             },
