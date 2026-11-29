@@ -82,32 +82,52 @@ type LocalWorktreeTreeOptions struct {
 	Keep      []string
 }
 
-// LocalWorktreeTree is the Git tree of the checkout's working tree: HEAD with every tracked change
-// and every untracked, unignored file added, and each Keep path restored to HEAD. It writes a
+// LocalWorktreeTrees are the Git trees of a checkout: Head, its HEAD commit's, and Worktree, its working
+// tree's.
+type LocalWorktreeTrees struct {
+	Head     string
+	Worktree string
+}
+
+// LocalWorktreeTree hashes the checkout's working tree: HEAD with every tracked change and every
+// untracked, unignored file added, and each Keep path restored to HEAD, beside HEAD's own tree. It writes a
 // temporary index, so the checkout's own index and working tree are untouched, and it runs with the
 // user's Git configuration, as git add in their shell would, so it equals the tree a producer that
 // hashed the checkout the same way computed.
-func LocalWorktreeTree(ctx context.Context, options LocalWorktreeTreeOptions) (tree string, err error) {
+func LocalWorktreeTree(ctx context.Context, options LocalWorktreeTreeOptions) (trees LocalWorktreeTrees, err error) {
 	root, err := repositoryRoot(ctx, options.Directory)
 	if err != nil {
-		return "", err
+		return LocalWorktreeTrees{}, err
 	}
 	scratch, err := os.MkdirTemp("", "git-worktree-tree-")
 	if err != nil {
-		return "", fmt.Errorf("create a temporary index: %w", err)
+		return LocalWorktreeTrees{}, fmt.Errorf("create a temporary index: %w", err)
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
 	env := append(userEnv(), "GIT_INDEX_FILE="+filepath.Join(scratch, "index"))
-	steps := [][]string{{"read-tree", "HEAD"}, {"add", "-A", "--", "."}}
-	if len(options.Keep) > 0 {
-		steps = append(steps, append([]string{"reset", "-q", "HEAD", "--"}, options.Keep...))
-	}
-	for _, args := range steps {
-		if _, err := run(ctx, command{dir: root, env: env, args: args}); err != nil {
+	git := func(args ...string) (string, error) {
+		output, err := run(ctx, command{dir: root, env: env, args: args})
+		if err != nil {
 			return "", fmt.Errorf("the working tree of %s: %w", root, err)
 		}
+		return output, nil
 	}
-	return run(ctx, command{dir: root, env: env, args: []string{"write-tree"}})
+	if _, err := git("read-tree", "HEAD"); err != nil {
+		return LocalWorktreeTrees{}, err
+	}
+	if trees.Head, err = git("write-tree"); err != nil {
+		return LocalWorktreeTrees{}, err
+	}
+	if _, err := git("add", "-A", "--", "."); err != nil {
+		return LocalWorktreeTrees{}, err
+	}
+	if len(options.Keep) > 0 {
+		if _, err := git(append([]string{"reset", "-q", "HEAD", "--"}, options.Keep...)...); err != nil {
+			return LocalWorktreeTrees{}, err
+		}
+	}
+	trees.Worktree, err = git("write-tree")
+	return trees, err
 }
 
 // LocalWorktreeOptions names a detached worktree at Path of the local repository at Repository, and
