@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"encoding/json"
 	"fmt"
 	"iter"
 	"net/http"
@@ -62,7 +63,7 @@ type OpenSearchOptions struct {
 	Index string `json:"index,omitempty"`
 
 	// Limit is the maximum number of hits to return.
-	Limit string `json:"limit,omitempty"`
+	Limit OpenSearchLimit `json:"limit,omitempty"`
 
 	// Search is the structured search specification. It is mutually exclusive
 	// with the profile's raw query.
@@ -79,10 +80,29 @@ type OpenSearchOptions struct {
 	TailLag string `json:"tailLag,omitempty"`
 }
 
+// OpenSearchLimit is a hit limit as profiles and clients send it: the profile
+// builder writes a string, while a hand-written profile or a browser query
+// may carry a JSON number. Validate checks that either form is a count.
+type OpenSearchLimit string
+
+func (l *OpenSearchLimit) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*l = OpenSearchLimit(text)
+		return nil
+	}
+	var number json.Number
+	if err := json.Unmarshal(data, &number); err != nil {
+		return fmt.Errorf("opensearch limit must be a count, got %s", data)
+	}
+	*l = OpenSearchLimit(number)
+	return nil
+}
+
 // Validate refuses a limit that is no count and a tail pacing that is no
 // usable duration.
 func (o OpenSearchOptions) Validate() error {
-	if _, err := openSearchLimit(o.Limit); err != nil {
+	if _, err := openSearchLimit(string(o.Limit)); err != nil {
 		return err
 	}
 	_, err := openSearchTailOptions(o)

@@ -46,12 +46,12 @@ type OpenTelemetryOptions struct {
 	// TraceIDField, SpanIDField and ServiceField name the fields a row's span
 	// identity and service are normalized from, when the span layout resolves
 	// them to a field outside the names normalization tries.
-	TraceIDField   string   `json:"traceIdField,omitempty"`
-	SpanIDField    string   `json:"spanIdField,omitempty"`
-	ServiceField   string   `json:"serviceField,omitempty"`
-	SelectFields   []string `json:"selectFields,omitempty"`
-	SourceExcludes []string `json:"sourceExcludes,omitempty"`
-	Limit          string   `json:"limit,omitempty"`
+	TraceIDField   string          `json:"traceIdField,omitempty"`
+	SpanIDField    string          `json:"spanIdField,omitempty"`
+	ServiceField   string          `json:"serviceField,omitempty"`
+	SelectFields   []string        `json:"selectFields,omitempty"`
+	SourceExcludes []string        `json:"sourceExcludes,omitempty"`
+	Limit          OpenSearchLimit `json:"limit,omitempty"`
 
 	// Search is the structured search specification. The trace-shaped options
 	// above fill whatever it leaves unset.
@@ -295,7 +295,7 @@ func ResolveSpanLayout(ctx context.Context, request SpanLayoutRequest) (layout.D
 
 // Validate refuses a format the provider cannot shape rows from; empty is flat.
 func (options OpenTelemetryOptions) Validate() error {
-	if _, err := openSearchLimit(options.Limit); err != nil {
+	if _, err := openSearchLimit(string(options.Limit)); err != nil {
 		return err
 	}
 	switch options.Format {
