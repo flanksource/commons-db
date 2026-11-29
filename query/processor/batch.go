@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/query"
@@ -323,6 +324,24 @@ func init() {
 type batchProcessor struct{}
 
 func (batchProcessor) Type() string { return "cel.batch" }
+
+func (batchProcessor) ConfigSchema() map[string]any {
+	properties := mergeFields(7)
+	properties["partition"] = columnsField("Partition", "Rows differing in any of these columns never merge", 0)
+	properties["order"] = enumField("Order", "How the rows arrive; blank means oldest first", 1,
+		map[string]string{OrderAscending: "Oldest first", OrderDescending: "Newest first"}, OrderAscending, OrderDescending)
+	properties["column"] = stringField("Timestamp column",
+		"Timestamp the default grouping compares; blank uses the first of "+strings.Join(timestampColumns, ", ")+" on the first row", 2)
+	properties["window"] = stringField("Window", "Buckets the timestamp before comparing, for example 1s; blank compares exact values", 3)
+	properties["max"] = limitField(fmt.Sprintf("Rows one batch may absorb; blank caps at %d", DefaultBatchMax), 4)
+	properties["boundary"] = celField("Boundary",
+		"Predicate over row, prev and index that starts a new batch; replaces the timestamp rule", query.ScopeBoundary, 5)
+	properties["continuation"] = celField("Continuation",
+		"Predicate over row, prev and index that keeps row in the batch above it, whatever the timestamps say", query.ScopeBoundary, 6)
+	return configSchema(BatchConfig{}, "Merge adjacent rows",
+		"Groups runs of adjacent rows, such as the lines of one stack trace, and collapses each run to one row.",
+		properties)
+}
 
 func (batchProcessor) Process(ctx context.Context, spec query.ProcessorSpec, in *query.Result) (*query.Result, error) {
 	cfg, err := query.DecodeOptions[BatchConfig](spec.Config)

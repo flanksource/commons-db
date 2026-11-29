@@ -99,6 +99,18 @@ type logParseProcessor struct{}
 
 func (logParseProcessor) Type() string { return "logs.parse" }
 
+func (logParseProcessor) ConfigSchema() map[string]any {
+	return configSchema(LogParseConfig{}, "Parse structured logs",
+		"Parses each row's log body into message, severity, source and host columns, promotes the remaining fields as columns, and rehashes the parsed message for a later dedupe.",
+		map[string]any{
+			"format": enumField("Format", "Structured format of the log body; blank autodetects", 0, map[string]string{
+				logs.FormatAutodetect: "Autodetect", logs.FormatJSON: "JSON", logs.FormatKlogfmt: "klog",
+				logs.FormatLogfmt: "logfmt", logs.FormatSyslog: "Syslog",
+			}, logs.SupportedFormats()...),
+			"column": stringField("Column", "Column carrying the raw log body; blank reads "+defaultLogColumn, 1),
+		})
+}
+
 func (logParseProcessor) Process(_ context.Context, spec query.ProcessorSpec, in *query.Result) (*query.Result, error) {
 	config, err := query.DecodeOptions[LogParseConfig](spec.Config)
 	if err != nil {

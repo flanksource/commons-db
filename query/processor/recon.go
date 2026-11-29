@@ -180,6 +180,27 @@ type mergeProcessor struct{}
 
 func (mergeProcessor) Type() string { return "sqlite.merge" }
 
+func (mergeProcessor) ConfigSchema() map[string]any {
+	sql := stringField("SQL", "Join or aggregation run across the loaded tables", 0)
+	sql["format"] = "textarea"
+	sql["x-col-span"] = "full"
+	return configSchema(mergeConfig{}, "SQLite merge",
+		"Loads the result into an in-memory SQLite table and replaces it with the rows a SQL query returns.",
+		map[string]any{
+			"sql": sql,
+			"as":  stringField("Table", "Name the result is loaded as; blank loads it as main", 1),
+			"with": map[string]any{
+				"type": "object", "title": "With", "x-clicky-order": 2, "x-col-span": "full",
+				"description":          "Additional named tables of inline rows to join against",
+				"additionalProperties": rowsField(),
+			},
+		})
+}
+
+func rowsField() map[string]any {
+	return map[string]any{"type": "array", "items": map[string]any{"type": "object"}}
+}
+
 type mergeConfig struct {
 	// SQL is the join/aggregation query run across the loaded tables.
 	SQL string `json:"sql"`
@@ -216,6 +237,22 @@ func (mergeProcessor) Process(ctx context.Context, spec query.ProcessorSpec, in 
 type reconProcessor struct{}
 
 func (reconProcessor) Type() string { return "sqlite.recon" }
+
+func (reconProcessor) ConfigSchema() map[string]any {
+	baseline := rowsField()
+	baseline["title"] = "Baseline"
+	baseline["description"] = "Rows the result is reconciled against"
+	baseline["x-clicky-order"] = 3
+	baseline["x-col-span"] = "full"
+	return configSchema(reconConfig{}, "Reconcile against a baseline",
+		"Marks each row added, removed, changed or unchanged against a baseline, matched by key.",
+		map[string]any{
+			"key":      columnsField("Key", "Columns identifying a row across both sets; exclusive with key CEL", 0),
+			"keyCel":   celField("Key CEL", "Expression deriving a row's identity; exclusive with key", query.ScopeRow, 1),
+			"compare":  columnsField("Compare", "Columns compared for a change; blank compares every non-key column", 2),
+			"baseline": baseline,
+		})
+}
 
 type reconConfig struct {
 	Key      []string    `json:"key"`
