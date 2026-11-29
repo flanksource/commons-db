@@ -468,6 +468,13 @@ func customizeOpenTelemetryPropertiesSchema(properties Schema) {
 	field["enum"] = []string{"flat", "jaeger"}
 	field["x-enum-display"] = "segmented"
 	field["x-enum-labels"] = map[string]string{"flat": "Flat", "jaeger": "Jaeger"}
+	// Spans live in the referenced OpenSearch connection, so that is the one
+	// inspected — even while this connection is unsaved.
+	index := properties["properties"].(Schema)["index"].(Schema)
+	index["x-clicky-lookup"] = Schema{
+		"url": "/api/v1/connection", "filter": "index", "searchParam": "__lookup_q", "multi": false,
+		"scope": Schema{"param": "connection", "from": "properties.connection"},
+	}
 }
 
 func customizeClickHousePropertiesSchema(properties Schema) {

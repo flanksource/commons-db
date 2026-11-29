@@ -84,16 +84,41 @@
     "options": {
       "properties": {
         "dateField": {
-          "title": "date Field",
-          "type": "string"
+          "description": "Field holding the span start time",
+          "title": "Date field",
+          "type": "string",
+          "x-clicky-field-names": true,
+          "x-clicky-order": 11,
+          "x-clicky-section": "source"
         },
         "format": {
-          "title": "Format",
-          "type": "string"
+          "description": "How span documents are shaped. Flat: one OpenTelemetry span per document with dotted fields (trace_id, span_id, @timestamp, attributes.*). Jaeger: Jaeger's span documents (traceID, spanID, startTime in microseconds, tags and process.tags as key/value lists). Empty detects it per document.",
+          "enum": [
+            "flat",
+            "jaeger"
+          ],
+          "title": "Document format",
+          "type": "string",
+          "x-clicky-order": 10,
+          "x-clicky-section": "source",
+          "x-enum-display": "segmented",
+          "x-enum-labels": {
+            "flat": "Flat",
+            "jaeger": "Jaeger"
+          }
         },
         "index": {
+          "description": "Index or index pattern",
           "title": "Index",
           "type": "string"
+        },
+        "operationField": {
+          "description": "Field holding the operation name",
+          "title": "Operation field",
+          "type": "string",
+          "x-clicky-field-names": true,
+          "x-clicky-order": 17,
+          "x-clicky-section": "source"
         },
         "pagingMode": {
           "description": "Override the connection's paging mode for reads above the paging threshold. Leave unset to inherit.",
@@ -110,6 +135,21 @@
           "minimum": 0,
           "title": "Paging threshold",
           "type": "integer"
+        },
+        "parentIdField": {
+          "description": "Field holding the parent span id",
+          "title": "Parent ID field",
+          "type": "string",
+          "x-clicky-field-names": true,
+          "x-clicky-order": 14,
+          "x-clicky-section": "source"
+        },
+        "parentRefType": {
+          "description": "Reference type naming the parent in a Jaeger `references` list (default CHILD_OF)",
+          "title": "Parent reference type",
+          "type": "string",
+          "x-clicky-order": 15,
+          "x-clicky-section": "source"
         },
         "search": {
           "description": "Structured OpenSearch query. Mutually exclusive with the profile query: set one or the other, never both.",
@@ -1052,18 +1092,95 @@
           }
         },
         "selectFields": {
+          "description": "Fields read from each span document; empty reads the whole document",
           "items": {
             "type": "string"
           },
-          "title": "select Fields",
-          "type": "array"
+          "title": "Select fields",
+          "type": "array",
+          "x-clicky-field-names": true
+        },
+        "serviceField": {
+          "description": "Field holding the service name",
+          "title": "Service field",
+          "type": "string",
+          "x-clicky-field-names": true,
+          "x-clicky-order": 16,
+          "x-clicky-section": "source"
         },
         "sourceExcludes": {
+          "description": "Fields left out of each span document, such as large payloads",
           "items": {
             "type": "string"
           },
-          "title": "source Excludes",
-          "type": "array"
+          "title": "Source excludes",
+          "type": "array",
+          "x-clicky-field-names": true
+        },
+        "spanIdField": {
+          "description": "Field holding the span id",
+          "title": "Span ID field",
+          "type": "string",
+          "x-clicky-field-names": true,
+          "x-clicky-order": 13,
+          "x-clicky-section": "source"
+        },
+        "statusFields": {
+          "description": "Fields read, in order, for the span status before the standard ones",
+          "items": {
+            "type": "string"
+          },
+          "title": "Status fields",
+          "type": "array",
+          "x-clicky-field-names": true,
+          "x-clicky-order": 18,
+          "x-clicky-section": "source"
+        },
+        "traceIdField": {
+          "description": "Field holding the trace id",
+          "title": "Trace ID field",
+          "type": "string",
+          "x-clicky-field-names": true,
+          "x-clicky-order": 12,
+          "x-clicky-section": "source"
+        },
+        "unwrap": {
+          "description": "Document fields rewritten before spans are read: a key/value list (such as Jaeger tags) becomes an object keyed by key, and JSON text becomes the value it encodes.",
+          "items": {
+            "properties": {
+              "as": {
+                "enum": [
+                  "key_values",
+                  "json"
+                ],
+                "title": "As",
+                "type": "string",
+                "x-clicky-order": 2,
+                "x-enum-display": "segmented",
+                "x-enum-labels": {
+                  "json": "JSON",
+                  "key_values": "Key/values"
+                }
+              },
+              "field": {
+                "description": "Top-level key, or a dotted path into nested objects",
+                "title": "Field",
+                "type": "string",
+                "x-clicky-field-names": true,
+                "x-clicky-order": 1
+              }
+            },
+            "required": [
+              "field",
+              "as"
+            ],
+            "type": "object"
+          },
+          "title": "Unwrap fields",
+          "type": "array",
+          "x-clicky-order": 19,
+          "x-clicky-preview": "unwrap",
+          "x-clicky-section": "source"
         }
       },
       "title": "Options",

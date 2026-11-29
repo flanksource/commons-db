@@ -215,6 +215,7 @@
               "number",
               "boolean",
               "datetime",
+              "age",
               "duration",
               "bytes",
               "status",
@@ -245,6 +246,8 @@
               "decbytes",
               "Bps",
               "binBps",
+              "ns",
+              "us",
               "ms",
               "s"
             ],
@@ -258,10 +261,12 @@
               "decbytes": "Bytes (SI)",
               "ms": "Milliseconds",
               "none": "Compact count",
+              "ns": "Nanoseconds",
               "percent": "Percent (0-100)",
               "percentunit": "Percent (0-1)",
               "s": "Seconds",
-              "short": "Short number"
+              "short": "Short number",
+              "us": "Microseconds"
             }
           },
           "width": {
@@ -398,11 +403,35 @@
       "x-layout": "table"
     },
     "output": {
+      "description": "Render targets this profile declares. Each is a format the query server can render or export; pick any number.",
       "items": {
-        "type": "string"
+        "enum": [
+          "table",
+          "json",
+          "ndjson",
+          "csv",
+          "yaml",
+          "markdown",
+          "html",
+          "excel",
+          "pdf"
+        ],
+        "type": "string",
+        "x-enum-descriptions": {
+          "csv": "Comma-separated values with a header row",
+          "excel": "Excel workbook (.xlsx)",
+          "html": "Styled HTML table that keeps the profile's column styles",
+          "json": "JSON array with one object per row",
+          "markdown": "Markdown table",
+          "ndjson": "Newline-delimited JSON, one row per line",
+          "pdf": "PDF document; capped at a fixed number of rows",
+          "table": "Aligned text table, as printed in a terminal",
+          "yaml": "YAML list with one mapping per row"
+        }
       },
       "title": "Output",
-      "type": "array"
+      "type": "array",
+      "uniqueItems": true
     },
     "params": {
       "description": "A parameter turns a fixed query into a reusable one: give it a name and it becomes {{.params.\u003cname\u003e}} inside the query, the provider options and the connection.",
@@ -576,6 +605,389 @@
     "processors": {
       "description": "Raw-row steps applied in order before aliases, filters, columns, and styles",
       "items": {
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "cel.batch"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "config": {
+                  "description": "Groups runs of adjacent rows, such as the lines of one stack trace, and collapses each run to one row.",
+                  "properties": {
+                    "boundary": {
+                      "description": "Predicate over row, prev and index that starts a new batch; replaces the timestamp rule",
+                      "title": "Boundary",
+                      "type": "string",
+                      "x-clicky-cel-scope": "boundary",
+                      "x-clicky-component": "cel-editor",
+                      "x-clicky-order": 5,
+                      "x-col-span": "full"
+                    },
+                    "column": {
+                      "description": "Timestamp the default grouping compares; blank uses the first of timestamp, @timestamp, time, firstObserved, startTime on the first row",
+                      "title": "Timestamp column",
+                      "type": "string",
+                      "x-clicky-order": 2
+                    },
+                    "continuation": {
+                      "description": "Predicate over row, prev and index that keeps row in the batch above it, whatever the timestamps say",
+                      "title": "Continuation",
+                      "type": "string",
+                      "x-clicky-cel-scope": "boundary",
+                      "x-clicky-component": "cel-editor",
+                      "x-clicky-order": 6,
+                      "x-col-span": "full"
+                    },
+                    "emit": {
+                      "description": "Replaces set: one CEL expression returning the list of rows the group becomes",
+                      "title": "Emit",
+                      "type": "string",
+                      "x-clicky-cel-scope": "batch",
+                      "x-clicky-component": "cel-editor",
+                      "x-clicky-order": 10,
+                      "x-col-span": "full"
+                    },
+                    "keep": {
+                      "description": "Row the merged row is built from; blank keeps the first",
+                      "enum": [
+                        "first",
+                        "last"
+                      ],
+                      "title": "Keep",
+                      "type": "string",
+                      "x-clicky-order": 7,
+                      "x-enum-display": "segmented",
+                      "x-enum-labels": {
+                        "first": "First",
+                        "last": "Last"
+                      }
+                    },
+                    "max": {
+                      "description": "Rows one batch may absorb; blank caps at 1000",
+                      "minimum": 0,
+                      "title": "Max",
+                      "type": "integer",
+                      "x-clicky-order": 4
+                    },
+                    "order": {
+                      "description": "How the rows arrive; blank means oldest first",
+                      "enum": [
+                        "asc",
+                        "desc"
+                      ],
+                      "title": "Order",
+                      "type": "string",
+                      "x-clicky-order": 1,
+                      "x-enum-display": "segmented",
+                      "x-enum-labels": {
+                        "asc": "Oldest first",
+                        "desc": "Newest first"
+                      }
+                    },
+                    "partition": {
+                      "description": "Rows differing in any of these columns never merge",
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Partition",
+                      "type": "array",
+                      "x-clicky-order": 0
+                    },
+                    "set": {
+                      "additionalProperties": {
+                        "type": "string",
+                        "x-clicky-cel-scope": "batch",
+                        "x-clicky-component": "cel-editor"
+                      },
+                      "description": "Columns assigned on the merged row, each a CEL expression over batch, first, last, count and row; iterate the batch with dyn(batch).map(...)",
+                      "title": "Set",
+                      "type": "object",
+                      "x-clicky-order": 9,
+                      "x-col-span": "full"
+                    },
+                    "when": {
+                      "description": "Merges only the groups this predicate accepts; the rest pass through as they arrived",
+                      "title": "When",
+                      "type": "string",
+                      "x-clicky-cel-scope": "batch",
+                      "x-clicky-component": "cel-editor",
+                      "x-clicky-order": 8,
+                      "x-col-span": "full"
+                    },
+                    "window": {
+                      "description": "Buckets the timestamp before comparing, for example 1s; blank compares exact values",
+                      "title": "Window",
+                      "type": "string",
+                      "x-clicky-order": 3
+                    }
+                  },
+                  "title": "Merge adjacent rows",
+                  "type": "object",
+                  "x-columns": 2
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "cel.dedupe"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "config": {
+                  "description": "Groups rows by key across the whole page, wherever they sit, and collapses each group to one row.",
+                  "properties": {
+                    "emit": {
+                      "description": "Replaces set: one CEL expression returning the list of rows the group becomes",
+                      "title": "Emit",
+                      "type": "string",
+                      "x-clicky-cel-scope": "batch",
+                      "x-clicky-component": "cel-editor",
+                      "x-clicky-order": 5,
+                      "x-col-span": "full"
+                    },
+                    "keep": {
+                      "description": "Row the merged row is built from; blank keeps the first",
+                      "enum": [
+                        "first",
+                        "last"
+                      ],
+                      "title": "Keep",
+                      "type": "string",
+                      "x-clicky-order": 2,
+                      "x-enum-display": "segmented",
+                      "x-enum-labels": {
+                        "first": "First",
+                        "last": "Last"
+                      }
+                    },
+                    "max": {
+                      "description": "Rows one group may absorb before the next row under its key starts a new group",
+                      "minimum": 0,
+                      "title": "Max",
+                      "type": "integer",
+                      "x-clicky-order": 1
+                    },
+                    "partition": {
+                      "description": "Dedup key: rows agreeing on every one of these columns collapse into one group",
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Partition",
+                      "type": "array",
+                      "x-clicky-order": 0
+                    },
+                    "set": {
+                      "additionalProperties": {
+                        "type": "string",
+                        "x-clicky-cel-scope": "batch",
+                        "x-clicky-component": "cel-editor"
+                      },
+                      "description": "Columns assigned on the merged row, each a CEL expression over batch, first, last, count and row; iterate the batch with dyn(batch).map(...)",
+                      "title": "Set",
+                      "type": "object",
+                      "x-clicky-order": 4,
+                      "x-col-span": "full"
+                    },
+                    "when": {
+                      "description": "Merges only the groups this predicate accepts; the rest pass through as they arrived",
+                      "title": "When",
+                      "type": "string",
+                      "x-clicky-cel-scope": "batch",
+                      "x-clicky-component": "cel-editor",
+                      "x-clicky-order": 3,
+                      "x-col-span": "full"
+                    }
+                  },
+                  "required": [
+                    "partition"
+                  ],
+                  "title": "Collapse duplicate rows",
+                  "type": "object",
+                  "x-columns": 2
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "logs.parse"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "config": {
+                  "description": "Parses each row's log body into message, severity, source and host columns, promotes the remaining fields as columns, and rehashes the parsed message for a later dedupe.",
+                  "properties": {
+                    "column": {
+                      "description": "Column carrying the raw log body; blank reads message",
+                      "title": "Column",
+                      "type": "string",
+                      "x-clicky-order": 1
+                    },
+                    "format": {
+                      "description": "Structured format of the log body; blank autodetects",
+                      "enum": [
+                        "autodetect",
+                        "json",
+                        "klogfmt",
+                        "logfmt",
+                        "syslog"
+                      ],
+                      "title": "Format",
+                      "type": "string",
+                      "x-clicky-order": 0,
+                      "x-enum-display": "segmented",
+                      "x-enum-labels": {
+                        "autodetect": "Autodetect",
+                        "json": "JSON",
+                        "klogfmt": "klog",
+                        "logfmt": "logfmt",
+                        "syslog": "Syslog"
+                      }
+                    }
+                  },
+                  "title": "Parse structured logs",
+                  "type": "object",
+                  "x-columns": 2
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "sqlite.merge"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "config": {
+                  "description": "Loads the result into an in-memory SQLite table and replaces it with the rows a SQL query returns.",
+                  "properties": {
+                    "as": {
+                      "description": "Name the result is loaded as; blank loads it as main",
+                      "title": "Table",
+                      "type": "string",
+                      "x-clicky-order": 1
+                    },
+                    "sql": {
+                      "description": "Join or aggregation run across the loaded tables",
+                      "format": "textarea",
+                      "title": "SQL",
+                      "type": "string",
+                      "x-clicky-order": 0,
+                      "x-col-span": "full"
+                    },
+                    "with": {
+                      "additionalProperties": {
+                        "items": {
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "description": "Additional named tables of inline rows to join against",
+                      "title": "With",
+                      "type": "object",
+                      "x-clicky-order": 2,
+                      "x-col-span": "full"
+                    }
+                  },
+                  "title": "SQLite merge",
+                  "type": "object",
+                  "x-columns": 2
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "sqlite.recon"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            "then": {
+              "properties": {
+                "config": {
+                  "description": "Marks each row added, removed, changed or unchanged against a baseline, matched by key.",
+                  "properties": {
+                    "baseline": {
+                      "description": "Rows the result is reconciled against",
+                      "items": {
+                        "type": "object"
+                      },
+                      "title": "Baseline",
+                      "type": "array",
+                      "x-clicky-order": 3,
+                      "x-col-span": "full"
+                    },
+                    "compare": {
+                      "description": "Columns compared for a change; blank compares every non-key column",
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Compare",
+                      "type": "array",
+                      "x-clicky-order": 2
+                    },
+                    "key": {
+                      "description": "Columns identifying a row across both sets; exclusive with key CEL",
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Key",
+                      "type": "array",
+                      "x-clicky-order": 0
+                    },
+                    "keyCel": {
+                      "description": "Expression deriving a row's identity; exclusive with key",
+                      "title": "Key CEL",
+                      "type": "string",
+                      "x-clicky-cel-scope": "row",
+                      "x-clicky-component": "cel-editor",
+                      "x-clicky-order": 1,
+                      "x-col-span": "full"
+                    }
+                  },
+                  "title": "Reconcile against a baseline",
+                  "type": "object",
+                  "x-columns": 2
+                }
+              }
+            }
+          }
+        ],
         "properties": {
           "config": {
             "description": "Processor-specific configuration",

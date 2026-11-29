@@ -81,6 +81,58 @@ var _ = Describe("Profile processors schema", func() {
 		Expect(config["set"]).To(HaveKey("stack_depth"))
 	})
 
+	configBranches := func() []any {
+		items := processors()["items"].(schema.Schema)
+		return items["allOf"].([]any)
+	}
+
+	It("types the config of every registered processor, keyed by its type", func() {
+		var typed []string
+		for _, branch := range configBranches() {
+			condition := branch.(schema.Schema)["if"].(schema.Schema)
+			typed = append(typed, condition["properties"].(schema.Schema)["type"].(schema.Schema)["const"].(string))
+		}
+		Expect(typed).To(Equal(query.RegisteredProcessors()))
+	})
+
+	It("emits the logs.parse settings as a clicky-enriched config schema", func() {
+		var parse any
+		for _, branch := range configBranches() {
+			condition := branch.(schema.Schema)["if"].(schema.Schema)
+			if condition["properties"].(schema.Schema)["type"].(schema.Schema)["const"] == "logs.parse" {
+				parse = branch
+			}
+		}
+
+		Expect(parse).To(Equal(schema.Schema{
+			"if": schema.Schema{
+				"properties": schema.Schema{"type": schema.Schema{"const": "logs.parse"}},
+				"required":   []string{"type"},
+			},
+			"then": schema.Schema{"properties": schema.Schema{"config": map[string]any{
+				"type":        "object",
+				"title":       "Parse structured logs",
+				"description": "Parses each row's log body into message, severity, source and host columns, promotes the remaining fields as columns, and rehashes the parsed message for a later dedupe.",
+				"x-columns":   2,
+				"properties": map[string]any{
+					"format": map[string]any{
+						"type": "string", "title": "Format", "x-clicky-order": 0,
+						"description":    "Structured format of the log body; blank autodetects",
+						"enum":           []string{"autodetect", "json", "klogfmt", "logfmt", "syslog"},
+						"x-enum-display": "segmented",
+						"x-enum-labels": map[string]string{
+							"autodetect": "Autodetect", "json": "JSON", "klogfmt": "klog", "logfmt": "logfmt", "syslog": "Syslog",
+						},
+					},
+					"column": map[string]any{
+						"type": "string", "title": "Column", "x-clicky-order": 1,
+						"description": "Column carrying the raw log body; blank reads message",
+					},
+				},
+			}}},
+		}))
+	})
+
 	It("names every registered preset, so the widget never meets an unknown `use`", func() {
 		presets := processors()["x-clicky-presets"].(schema.Schema)
 
