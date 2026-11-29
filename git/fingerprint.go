@@ -16,56 +16,88 @@ type Fingerprint struct {
 }
 
 // WorktreeFingerprint hashes HEAD, refs and Git's changed paths with their modification times,
-// sizes and modes. It stats dirty files without reading their contents; ignored files are excluded.
+// sizes and modes. It stats dirty files without reading their contents; ignored files are
+// excluded, under the ignore rules ListVisiblePaths applies.
 func WorktreeFingerprint(ctx context.Context, directory string) (Fingerprint, error) {
-	root, err := run(ctx, command{dir: directory, args: []string{"rev-parse", "--show-toplevel"}})
-	if err != nil {
-		if strings.Contains(err.Error(), ErrNotRepository.Error()) {
-			return Fingerprint{}, fmt.Errorf("%w: %w", ErrNotRepository, err)
-		}
-		return Fingerprint{}, fmt.Errorf("find Git repository for %q: %w", directory, err)
-	}
-	root, err = filepath.EvalSymlinks(root)
+	root, err := repositoryRoot(ctx, directory)
 	if err != nil {
 		return Fingerprint{}, err
 	}
-	status, err := runBytes(ctx, command{dir: root, args: []string{"--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "--ignore-submodules=none", "-z"}})
+	env, err := visibilityEnvironment(ctx, root)
 	if err != nil {
 		return Fingerprint{}, err
 	}
-	refs, err := run(ctx, command{dir: root, args: []string{"for-each-ref", "--format=%(objectname) %(refname)"}})
+	status, err := readStatus(ctx, root, env)
 	if err != nil {
 		return Fingerprint{}, err
 	}
-	parts := []string{"worktree-fingerprint-v1", root, string(status), refs}
-	paths, err := fingerprintPaths(status)
+	return fingerprintStatus(ctx, status)
+}
+
+// worktreeStatus is one porcelain v2 status of a repository's whole worktree.
+type worktreeStatus struct {
+	root    string
+	env     []string
+	output  []byte
+	head    string
+	records []statusRecord
+}
+
+// statusRecord is one changed path; original is a rename's or copy's source path.
+type statusRecord struct{ path, original string }
+
+func readStatus(ctx context.Context, root string, env []string) (worktreeStatus, error) {
+	output, err := runBytes(ctx, command{dir: root, env: env, args: []string{"--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=all", "--ignore-submodules=none", "-z"}})
+	if err != nil {
+		return worktreeStatus{}, err
+	}
+	status := worktreeStatus{root: root, env: env, output: output}
+	status.head, status.records, err = parseStatus(output)
+	return status, err
+}
+
+// fingerprintStatus hashes a status with the repository's refs and the metadata of every
+// changed path.
+func fingerprintStatus(ctx context.Context, status worktreeStatus) (Fingerprint, error) {
+	refs, err := run(ctx, command{dir: status.root, args: []string{"for-each-ref", "--format=%(objectname) %(refname)"}})
 	if err != nil {
 		return Fingerprint{}, err
 	}
-	for _, path := range paths {
-		metadata, err := fingerprintFile(ctx, filepath.Join(root, path))
+	parts := []string{"worktree-fingerprint-v1", status.root, string(status.output), refs}
+	for _, record := range status.records {
+		metadata, err := fingerprintFile(ctx, filepath.Join(status.root, record.path))
 		if err != nil {
 			return Fingerprint{}, err
 		}
-		parts = append(parts, path, metadata)
+		parts = append(parts, record.path, metadata)
 	}
 	var encoded strings.Builder
 	for _, part := range parts {
 		fmt.Fprintf(&encoded, "%d:%s", len(part), part)
 	}
 	digest := sha256.Sum256([]byte(encoded.String()))
-	return Fingerprint{Root: root, SHA: hex.EncodeToString(digest[:])}, nil
+	return Fingerprint{Root: status.root, SHA: hex.EncodeToString(digest[:])}, nil
 }
 
-func fingerprintPaths(status []byte) ([]string, error) {
-	var paths []string
+// parseStatus reads HEAD from the branch.oid header, empty before the first commit, and every
+// changed path of a porcelain v2 -z status.
+func parseStatus(status []byte) (string, []statusRecord, error) {
+	var head string
+	var records []statusRecord
 	entries := strings.Split(string(status), "\x00")
 	for i := 0; i < len(entries); i++ {
 		entry := entries[i]
+		if oid, found := strings.CutPrefix(entry, "# branch.oid "); found {
+			if oid != "(initial)" {
+				head = oid
+			}
+			continue
+		}
 		if entry == "" || strings.HasPrefix(entry, "# ") {
 			continue
 		}
 		fields := 0
+		original := ""
 		switch entry[0] {
 		case '1':
 			fields = 9
@@ -73,22 +105,23 @@ func fingerprintPaths(status []byte) ([]string, error) {
 			fields = 10
 			i++
 			if i >= len(entries) || entries[i] == "" {
-				return nil, fmt.Errorf("git rename record has no original path")
+				return "", nil, fmt.Errorf("git rename record has no original path")
 			}
+			original = entries[i]
 		case 'u':
 			fields = 11
 		case '?':
 			fields = 2
 		default:
-			return nil, fmt.Errorf("unexpected Git status record %q", entry)
+			return "", nil, fmt.Errorf("unexpected Git status record %q", entry)
 		}
 		parts := strings.SplitN(entry, " ", fields)
 		if len(parts) != fields || !filepath.IsLocal(parts[fields-1]) {
-			return nil, fmt.Errorf("invalid Git status record %q", entry)
+			return "", nil, fmt.Errorf("invalid Git status record %q", entry)
 		}
-		paths = append(paths, parts[fields-1])
+		records = append(records, statusRecord{path: parts[fields-1], original: original})
 	}
-	return paths, nil
+	return head, records, nil
 }
 
 func fingerprintFile(ctx context.Context, path string) (string, error) {
