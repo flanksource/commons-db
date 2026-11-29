@@ -235,7 +235,7 @@ func (k KindSchema) validateIndexing() error {
 		if !ok {
 			return fmt.Errorf("kind %q time column %q is not one of its columns", k.Kind, k.Options.TimeColumn)
 		}
-		if declared.Type != query.ColumnTypeDateTime {
+		if !declared.Type.IsTime() {
 			return fmt.Errorf("kind %q time column %q is a %s column, not a datetime", k.Kind, k.Options.TimeColumn, declared.Type)
 		}
 	}

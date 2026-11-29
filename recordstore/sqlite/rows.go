@@ -51,7 +51,7 @@ func storedValue(column query.ColumnDef, value any) (any, error) {
 		}
 		return number.Float64()
 	}
-	if column.Type != query.ColumnTypeDateTime || value == nil {
+	if !column.Type.IsTime() || value == nil {
 		return value, nil
 	}
 	switch typed := value.(type) {
