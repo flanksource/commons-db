@@ -54,9 +54,10 @@ var _ = Describe("Local object reads", func() {
 			change(fixture.work())
 			index, err := os.ReadFile(filepath.Join(fixture.work(), ".git", "index"))
 			Expect(err).NotTo(HaveOccurred())
-			tree, err := git.LocalWorktreeTree(ctx, git.LocalWorktreeTreeOptions{Directory: fixture.work(), Keep: keep})
+			trees, err := git.LocalWorktreeTree(ctx, git.LocalWorktreeTreeOptions{Directory: fixture.work(), Keep: keep})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(tree == gitFixture(fixture.work(), "rev-parse", "HEAD^{tree}")).To(Equal(sameAsHead))
+			Expect(trees.Head).To(Equal(gitFixture(fixture.work(), "rev-parse", "HEAD^{tree}")))
+			Expect(trees.Worktree == trees.Head).To(Equal(sameAsHead))
 			Expect(os.ReadFile(filepath.Join(fixture.work(), ".git", "index"))).To(Equal(index), "the checkout's own index is untouched")
 		},
 		Entry("a clean checkout", func(string) {}, nil, true),
