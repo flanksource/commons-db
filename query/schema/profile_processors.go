@@ -33,7 +33,29 @@ func processorSpec() Schema {
 			"use": use, "type": typ,
 			"config": Schema{"type": "object", "title": "Config", "x-clicky-order": 2, "description": "Processor-specific configuration"},
 		},
+		"allOf": processorConfigBranches(),
 	}
+}
+
+// processorConfigBranches types `config` per processor: one if/then per
+// registered type, carrying the schema the processor itself declares.
+func processorConfigBranches() []any {
+	types := query.RegisteredProcessors()
+	branches := make([]any, 0, len(types))
+	for _, typ := range types {
+		processor, err := query.GetProcessor(typ)
+		if err != nil {
+			panic("processor config schema: " + err.Error())
+		}
+		branches = append(branches, Schema{
+			"if": Schema{
+				"properties": Schema{"type": Schema{"const": typ}},
+				"required":   []string{"type"},
+			},
+			"then": Schema{"properties": Schema{"config": processor.ConfigSchema()}},
+		})
+	}
+	return branches
 }
 
 func namedProcessorPresets() Schema {

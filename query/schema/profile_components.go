@@ -142,14 +142,7 @@ func addQueryAPIOptions(typ string, props Schema) {
 		props["limit"] = strProp("Limit", "Maximum number of hits")
 		props["search"] = searchSpecProp()
 	case "opentelemetry":
-		addOpenSearchPagingOptions(props)
-		for _, field := range []string{"format", "index", "dateField"} {
-			props[field] = strProp(titleCase(field), "")
-		}
-		for _, field := range []string{"selectFields", "sourceExcludes"} {
-			props[field] = Schema{"type": "array", "title": titleCase(field), "items": Schema{"type": "string"}}
-		}
-		props["search"] = searchSpecProp()
+		addOpenTelemetryOptions(props)
 	case "jaeger":
 		props["url"] = inlineURLProp("URL", "Inline Jaeger query URL used instead of a saved connection")
 		for _, field := range []string{"service", "operation", "lookback", "start", "end", "limit", "minDuration", "maxDuration", "tags"} {
@@ -234,6 +227,13 @@ func BrowserOptions(typ string) Schema {
 	// the user picked.
 	delete(props, "endpoint")
 	return options
+}
+
+func fieldNamesProp(title, description string) Schema {
+	return Schema{
+		"type": "array", "title": title, "description": description,
+		"items": Schema{"type": "string"}, "x-clicky-field-names": true,
+	}
 }
 
 func inlineURLProp(title, description string) Schema {

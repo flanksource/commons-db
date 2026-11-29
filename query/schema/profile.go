@@ -191,7 +191,7 @@ func profileColumnSchema() Schema {
 				"x-clicky-order": 6,
 				"x-enum-labels": map[string]string{
 					"none": "Compact count", "short": "Short number", "percent": "Percent (0-100)", "percentunit": "Percent (0-1)",
-					"bytes": "Bytes (IEC)", "decbytes": "Bytes (SI)", "Bps": "Bytes/sec", "binBps": "Binary bytes/sec", "ms": "Milliseconds", "s": "Seconds",
+					"bytes": "Bytes (IEC)", "decbytes": "Bytes (SI)", "Bps": "Bytes/sec", "binBps": "Binary bytes/sec", "ns": "Nanoseconds", "us": "Microseconds", "ms": "Milliseconds", "s": "Seconds",
 				},
 			},
 			"width": Schema{"type": "integer", "title": "Width", "description": "Maximum rendered width in characters", "x-clicky-order": 7},
@@ -451,11 +451,27 @@ func ProfileSource() Schema {
 			"trace":     traceSpec(),
 			"replay":    replaySpec(),
 			"reconcile": reconcileSpec(),
-			"output":    Schema{"type": "array", "title": "Output", "items": Schema{"type": "string"}},
+			"output":    profileOutputSchema(),
 			"render":    Schema{"type": "string", "title": "Render", "enum": []string{"table", query.RenderLogs, query.RenderTraces, query.RenderTimeseries}, "description": "Presentation mode: table (default), logs (canonical LogsTable view), traces (OpenTelemetry span rows grouped into traces with a waterfall and span inspector), or timeseries (charts the series projection; the default when series is set)"},
 			"series":    profileSeriesSchema(),
 			"spans":     profileSpansSchema(),
 			"search":    canonicalSearchSchema(),
+		},
+	}
+}
+
+// profileOutputSchema is the output field: a closed list of render targets, each
+// described, so the form offers the supported formats instead of free text.
+func profileOutputSchema() Schema {
+	return Schema{
+		"type":        "array",
+		"title":       "Output",
+		"description": "Render targets this profile declares. Each is a format the query server can render or export; pick any number.",
+		"uniqueItems": true,
+		"items": Schema{
+			"type":                "string",
+			"enum":                query.OutputFormatNames(),
+			"x-enum-descriptions": query.OutputFormatDescriptions(),
 		},
 	}
 }

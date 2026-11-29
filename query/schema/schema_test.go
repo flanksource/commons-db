@@ -787,7 +787,7 @@ var _ = Describe("Profile column editor schema", func() {
 		Expect(props["format"].(schema.Schema)["enum"]).To(Equal([]string{"date", "float", "integer", "duration", "bytes", "currency"}))
 		Expect(props["format"].(schema.Schema)["x-enum-labels"]).To(HaveKey("integer"))
 		Expect(props["unit"].(schema.Schema)["enum"]).To(Equal([]string{
-			"none", "short", "percent", "percentunit", "bytes", "decbytes", "Bps", "binBps", "ms", "s",
+			"none", "short", "percent", "percentunit", "bytes", "decbytes", "Bps", "binBps", "ns", "us", "ms", "s",
 		}))
 	})
 })
