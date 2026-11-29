@@ -60,9 +60,15 @@ type Compiled struct {
 }
 
 // ParamUse is one structural parameter operand and its condition field.
+//
+// Nested and Where are empty as compiled. A provider that translates condition
+// fields from row paths sets them when a field reads one entry of a nested
+// list, so the use names the same selection a filter bound to that path does.
 type ParamUse struct {
-	Name  string
-	Field string
+	Name   string
+	Field  string
+	Nested string
+	Where  map[string]string
 }
 
 // JSON encodes the request body.

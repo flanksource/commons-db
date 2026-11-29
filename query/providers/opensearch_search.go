@@ -84,7 +84,7 @@ func buildOpenSearchRawRequest(req query.ProviderRequest, opts OpenSearchOptions
 	if err != nil {
 		return openSearchRequest{}, err
 	}
-	if err := applyOpenSearchFilters(body, req.Filters, nil); err != nil {
+	if err := applyOpenSearchFilters(body, req.Filters, nil, nil); err != nil {
 		return openSearchRequest{}, err
 	}
 	if len(req.Order) > 0 {
@@ -128,7 +128,14 @@ func compileOpenSearchSearch(
 	if err != nil {
 		return openSearchRequest{}, err
 	}
-	if err := applyOpenSearchFilters(compiled.Body, req.Filters, compiled.ParamUses); err != nil {
+	// Conditions name the keys of the log rows the search is read into, so they
+	// are translated the way the columns are; a raw read hands back documents.
+	if !req.RawRows {
+		if err := translateCompiledFields(&compiled, openSearchLogRowTarget); err != nil {
+			return openSearchRequest{}, err
+		}
+	}
+	if err := applyOpenSearchFilters(compiled.Body, req.Filters, compiled.ParamUses, nil); err != nil {
 		return openSearchRequest{}, err
 	}
 	if len(req.Order) > 0 {
@@ -164,7 +171,20 @@ func openSearchSort(order query.Order) []any {
 		if by.Desc {
 			direction = "desc"
 		}
-		sort = append(sort, map[string]any{by.Column: map[string]any{"order": direction}})
+		settings := map[string]any{"order": direction}
+		if by.Nested != "" {
+			// The entry is pinned the way its filter pins it, so the value sorted on
+			// is that one tag's. A span without the entry sorts last either way,
+			// which is where a cursor's null key is defined to sit.
+			pinned := pinnedEntry(by.Where)
+			filter := map[string]any{"bool": map[string]any{"filter": pinned}}
+			if len(pinned) == 1 {
+				filter = pinned[0].(map[string]any)
+			}
+			settings["missing"] = "_last"
+			settings["nested"] = map[string]any{"path": by.Nested, "filter": filter}
+		}
+		sort = append(sort, map[string]any{by.Column: settings})
 	}
 	return sort
 }

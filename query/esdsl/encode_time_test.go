@@ -69,3 +69,42 @@ var _ = Describe("EncodeTimeBound", func() {
 		Expect(err).To(MatchError(ContainSubstring("no resolved mapping")))
 	})
 })
+
+var _ = Describe("EncodeTimeEdge", func() {
+	const (
+		// 2026-11-22T00:00:00Z and 2026-11-24T00:00:00Z in epoch milliseconds.
+		nov22 = int64(1795305600000)
+		nov24 = int64(1795478400000)
+	)
+	epochMillisDate := TimeFieldMapping{Type: "date", Format: "epoch_millis"}
+	defaultDate := TimeFieldMapping{Type: "date"}
+
+	// A date-only edge names a whole day, so an inclusive upper edge reaches the
+	// end of it and an exclusive lower edge starts after it.
+	DescribeTable("encodes one edge of a time range against the field's mapping",
+		func(mapping TimeFieldMapping, edge TimeEdge, expected any, inclusive bool) {
+			encoded, gotInclusive, err := EncodeTimeEdge(edge, Search{TimeField: "startTimeMillis"}, &mapping)
+			Expect(err).ToNot(HaveOccurred())
+			Expect([]any{encoded, gotInclusive}).To(Equal([]any{expected, inclusive}))
+		},
+		Entry("an inclusive date-only lower edge on an epoch_millis date",
+			epochMillisDate, TimeEdge{Value: "2026-11-22", Inclusive: true}, nov22, true),
+		Entry("an inclusive date-only upper edge becomes the exclusive start of the next day",
+			epochMillisDate, TimeEdge{Value: "2026-11-23", Upper: true, Inclusive: true}, nov24, false),
+		Entry("an exclusive date-only lower edge becomes the inclusive start of the next day",
+			epochMillisDate, TimeEdge{Value: "2026-11-21"}, nov22, true),
+		Entry("an exclusive date-only upper edge stays at the start of its day",
+			epochMillisDate, TimeEdge{Value: "2026-11-24", Upper: true}, nov24, false),
+		Entry("an instant on an epoch_millis date",
+			epochMillisDate, TimeEdge{Value: "2026-11-22T00:00:00Z", Upper: true, Inclusive: true}, nov22, true),
+		Entry("an instant on a default-format date is spelled RFC3339",
+			defaultDate, TimeEdge{Value: "2026-11-22T10:15:00+02:00", Inclusive: true}, "2026-11-22T08:15:00Z", true),
+		Entry("date math on a date field is left for OpenSearch",
+			epochMillisDate, TimeEdge{Value: "now-15m", Inclusive: true}, "now-15m", true),
+	)
+
+	It("refuses a value that is neither a date nor date math", func() {
+		_, _, err := EncodeTimeEdge(TimeEdge{Value: "yesterday", Inclusive: true}, Search{TimeField: "startTimeMillis"}, &epochMillisDate)
+		Expect(err).To(MatchError(ContainSubstring(`timeField "startTimeMillis"`)))
+	})
+})

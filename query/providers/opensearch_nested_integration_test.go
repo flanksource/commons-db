@@ -136,7 +136,7 @@ var _ = Describe("opensearch containers (live)", Ordered, func() {
 		flat, err := providers.FilterOpenSearch(`{"query":{"match_all":{}}}`, []query.ColumnFilterValue{
 			{Field: "otel.key", Kind: query.ColumnFilterKindTerms, Include: []string{"app"}},
 			{Field: "otel.value", Kind: query.ColumnFilterKindTerms, Include: []string{"prod"}},
-		})
+		}, nil)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(openSearchHitIDs(address, index, flat)).To(Equal([]string{"1"}),
 			"this is the wrong answer a plain object array gives, and why its leaves offer no filter")

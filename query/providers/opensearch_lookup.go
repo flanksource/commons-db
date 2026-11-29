@@ -63,6 +63,12 @@ func (openTelemetryProvider) LookupFilterValues(ctx context.Context, req query.P
 	if err != nil {
 		return nil, nil, err
 	}
+	// The binding being listed was resolved from the profile like any filter, so
+	// it is held to the same span format as the filters beside it.
+	looked := query.ProviderRequest{Options: req.Options, Filters: []query.ColumnFilterValue{{Field: lookup.Binding.Field, Nested: lookup.Binding.Nested}}}
+	if err := assertDeclaredSpanFormat(looked, runtime.options); err != nil {
+		return nil, nil, err
+	}
 	if req.Search != nil {
 		return lookupCanonicalFilterValues(ctx, runtime.searcher, openSearchValuesSource{Index: runtime.options.Index, Body: request.body}, lookup, runtime.options.Layout)
 	}

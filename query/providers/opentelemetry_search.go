@@ -36,7 +36,15 @@ func buildOpenTelemetryRequest(
 	if err != nil {
 		return openSearchRequest{}, err
 	}
-	if err := applyOpenSearchFilters(compiled.Body, req.Filters, compiled.ParamUses); err != nil {
+	if !options.SourceFields {
+		if err := assertDeclaredSpanFormat(req, options); err != nil {
+			return openSearchRequest{}, err
+		}
+		if err := translateCompiledFields(&compiled, options.rowPathTarget); err != nil {
+			return openSearchRequest{}, err
+		}
+	}
+	if err := applyOpenSearchFilters(compiled.Body, req.Filters, compiled.ParamUses, nil); err != nil {
 		return openSearchRequest{}, err
 	}
 	if len(req.Order) > 0 {

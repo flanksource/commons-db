@@ -168,14 +168,21 @@ func (opensearchProvider) NaturalOrder(config query.ProviderConfig) (query.Order
 	if err != nil {
 		return nil, err
 	}
-	if opts.Search == nil {
-		return nil, nil
+	return searchNaturalOrder(opts.Search), nil
+}
+
+// searchNaturalOrder is the order a structured search is read in, ending in the
+// tiebreaker; nil when the search names no order. OpenSearch and OpenTelemetry
+// share it because they send the same search body.
+func searchNaturalOrder(search *esdsl.Search) query.Order {
+	if search == nil {
+		return nil
 	}
 
 	var order query.Order
 	switch {
-	case len(opts.Search.Sort) > 0:
-		for _, by := range opts.Search.Sort {
+	case len(search.Sort) > 0:
+		for _, by := range search.Sort {
 			field := strings.TrimSpace(by.Field)
 			// A sort the tiebreaker already covers, or one with no field to
 			// name, would make the derived order invalid rather than total.
@@ -187,20 +194,20 @@ func (opensearchProvider) NaturalOrder(config query.ProviderConfig) (query.Order
 				Desc:   strings.EqualFold(strings.TrimSpace(by.Order), "desc"),
 			})
 		}
-	case strings.TrimSpace(opts.Search.TimeField) != "":
-		order = append(order, query.OrderBy{Column: strings.TrimSpace(opts.Search.TimeField), Desc: true})
+	case strings.TrimSpace(search.TimeField) != "":
+		order = append(order, query.OrderBy{Column: strings.TrimSpace(search.TimeField), Desc: true})
 	default:
 		// Neither a sort nor a time field means nothing here knows what order
 		// this profile is meant to be read in. Paging by document position
 		// alone would page correctly and present rows in an arbitrary sequence,
 		// which is a worse answer than saying there is no order.
-		return nil, nil
+		return nil
 	}
 
 	if len(order) == 0 {
-		return nil, nil
+		return nil
 	}
-	return append(order, query.OrderBy{Column: openSearchTiebreaker, Unique: true}), nil
+	return append(order, query.OrderBy{Column: openSearchTiebreaker, Unique: true})
 }
 
 func (p opensearchProvider) Execute(ctx context.Context, req query.ProviderRequest) ([]query.Row, error) {
