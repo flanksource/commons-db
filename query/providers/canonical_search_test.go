@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/esdsl"
 	. "github.com/onsi/ginkgo/v2"
@@ -34,7 +35,7 @@ var _ = Describe("Portable canonical execution", func() {
 			document["attributes"] = map[string]any{"attempt": 3}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				defer GinkgoRecover()
-				if r.Method == http.MethodHead {
+				if r.Method == http.MethodHead || opensearchtest.ServeNewestIndex(w, r) {
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")

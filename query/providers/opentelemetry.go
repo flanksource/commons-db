@@ -15,6 +15,7 @@ import (
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/esdsl"
 	"github.com/flanksource/commons-db/query/providers/internal/providerkit"
+	opensearchgo "github.com/opensearch-project/opensearch-go/v2"
 )
 
 func init() {
@@ -75,6 +76,7 @@ type OpenTelemetryOptions struct {
 type openTelemetryRuntime struct {
 	threshold int
 	searcher  *opensearch.Searcher
+	sampler   *opensearchgo.Client
 	options   OpenTelemetryOptions
 	paging    openSearchPagingMode
 	// spanLayout is the connection's span_layout property, unparsed.
@@ -227,6 +229,7 @@ func (p openTelemetryProvider) Pages(ctx context.Context, req query.ProviderRequ
 			paging:      runtime.paging,
 			threshold:   runtime.threshold,
 			diagnostics: req.Diagnostics,
+			sampler:     runtime.sampler,
 			build: func(position openSearchPage) (openSearchRequest, error) {
 				return buildOpenTelemetryRequest(req, runtime.options, position, timeFieldMapping)
 			},
@@ -299,7 +302,7 @@ func openTelemetrySearchClient(ctx context.Context, req query.ProviderRequest) (
 	if err != nil {
 		return openTelemetryRuntime{}, err
 	}
-	return openTelemetryRuntime{searcher: runtime.searcher, options: options, paging: policy.mode, threshold: policy.threshold, spanLayout: spanLayout}, nil
+	return openTelemetryRuntime{searcher: runtime.searcher, sampler: runtime.sampler, options: options, paging: policy.mode, threshold: policy.threshold, spanLayout: spanLayout}, nil
 }
 
 // openTelemetryConnections hydrates reference and the OpenSearch connection

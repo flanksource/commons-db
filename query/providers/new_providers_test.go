@@ -9,6 +9,7 @@ import (
 	"time"
 
 	context "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	sqlite "github.com/flanksource/commons-db/internal/gormsqlite"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
@@ -43,6 +44,9 @@ var _ = Describe("opentelemetry provider", func() {
 	It("queries Jaeger spans through its nested OpenSearch connection", func() {
 		var requestBody map[string]any
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if opensearchtest.ServeNewestIndex(w, r) {
+				return
+			}
 			if r.Method == http.MethodHead {
 				w.WriteHeader(http.StatusOK)
 				return
@@ -111,6 +115,9 @@ var _ = Describe("opentelemetry provider", func() {
 	It("lets the specification override a trace-shaped default", func() {
 		var requestBody map[string]any
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if opensearchtest.ServeNewestIndex(w, r) {
+				return
+			}
 			if r.Method == http.MethodHead {
 				w.WriteHeader(http.StatusOK)
 				return
@@ -168,6 +175,9 @@ var _ = Describe("opentelemetry provider", func() {
 	It("ranges a Jaeger startTimeMillis mapped as a date through its own format", func() {
 		var requestBody map[string]any
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if opensearchtest.ServeNewestIndex(w, r) {
+				return
+			}
 			if r.Method == http.MethodHead {
 				w.WriteHeader(http.StatusOK)
 				return
@@ -207,6 +217,9 @@ var _ = Describe("opentelemetry provider", func() {
 	It("counts a param interpolated into the specification as referenced", func() {
 		var requestBody map[string]any
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if opensearchtest.ServeNewestIndex(w, r) {
+				return
+			}
 			if r.Method == http.MethodHead {
 				w.WriteHeader(http.StatusOK)
 				return
@@ -242,6 +255,9 @@ var _ = Describe("opensearch column filtering", func() {
 	It("ORs the included values into one terms clause and excludes them via must_not", func() {
 		var requestBody map[string]any
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if opensearchtest.ServeNewestIndex(w, r) {
+				return
+			}
 			if r.Method == http.MethodHead {
 				w.WriteHeader(http.StatusOK)
 				return
@@ -275,6 +291,9 @@ var _ = Describe("opensearch column filtering", func() {
 	It("looks up distinct values with sibling filters but without the current column", func() {
 		var requestBody map[string]any
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if opensearchtest.ServeNewestIndex(w, r) {
+				return
+			}
 			if r.Method == http.MethodHead {
 				w.WriteHeader(http.StatusOK)
 				return

@@ -8,7 +8,6 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/flanksource/commons-db/query"
-	"github.com/flanksource/commons-db/query/sqlactivity"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -61,7 +60,7 @@ var _ = Describe("auto diagnose", func() {
 		var samples int
 		diagnostics := query.NewDiagnostics(query.DiagnosticOptions{
 			AutoDiagnose:  time.Millisecond,
-			OnSample:      func(sqlactivity.Sample) { samples++ },
+			OnSample:      func(query.ServerSample) { samples++ },
 			OnSampleError: func(err error) { errs <- err },
 		})
 		stop := startAutoDiagnose(context.Background(), pool, query.ServerSession{Engine: "sqlserver", SessionID: 57}, diagnostics)

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	context "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
 	// Register the built-in providers under test.
@@ -40,6 +41,9 @@ func newOpenSearchStub(hits func(call int) string) *openSearchStub {
 	stub := &openSearchStub{}
 	calls := 0
 	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if opensearchtest.ServeNewestIndex(w, r) {
+			return
+		}
 		if r.Method == http.MethodHead {
 			w.WriteHeader(http.StatusOK)
 			return

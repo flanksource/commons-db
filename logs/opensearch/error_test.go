@@ -23,7 +23,7 @@ func TestReadOpenSearchErrorParsesABodyCutAtTheReadLimit(t *testing.T) {
 	if len(body) <= openSearchErrorBodyLimit {
 		t.Fatalf("fixture is %d bytes, want more than the %d byte read limit", len(body), openSearchErrorBodyLimit)
 	}
-	err := readOpenSearchError("search", http.StatusInternalServerError, "500 Internal Server Error", strings.NewReader(body))
+	err := ReadError(ErrorResponse{Operation: "search", StatusCode: http.StatusInternalServerError, Status: "500 Internal Server Error", Body: strings.NewReader(body)})
 
 	parsed, ok := err.(*OpenSearchError)
 	if !ok {
@@ -36,7 +36,7 @@ func TestReadOpenSearchErrorParsesABodyCutAtTheReadLimit(t *testing.T) {
 }
 
 func TestOpenSearchErrorExplainsACircuitBreakerRejection(t *testing.T) {
-	err := readOpenSearchError("search", http.StatusInternalServerError, "500 Internal Server Error", strings.NewReader(oversizedCircuitBreakerBody()))
+	err := ReadError(ErrorResponse{Operation: "search", StatusCode: http.StatusInternalServerError, Status: "500 Internal Server Error", Body: strings.NewReader(oversizedCircuitBreakerBody())})
 
 	want := "opensearch: search failed with status 500 Internal Server Error: " +
 		"the cluster's [parent] memory circuit breaker refused the request, which would have needed 973.2mb against a 972.7mb limit; " +
@@ -49,7 +49,7 @@ func TestOpenSearchErrorExplainsACircuitBreakerRejection(t *testing.T) {
 // The raw body is only ever a last resort for a response that is not JSON at
 // all — a proxy's HTML page, say — and stays bounded.
 func TestReadOpenSearchErrorKeepsANonJSONBodyAsItsReason(t *testing.T) {
-	err := readOpenSearchError("search", http.StatusBadGateway, "502 Bad Gateway", strings.NewReader("<html>bad gateway</html>"))
+	err := ReadError(ErrorResponse{Operation: "search", StatusCode: http.StatusBadGateway, Status: "502 Bad Gateway", Body: strings.NewReader("<html>bad gateway</html>")})
 	if want := "opensearch: search failed with status 502 Bad Gateway: invalid_error_response: <html>bad gateway</html>"; err.Error() != want {
 		t.Fatalf("message = %s, want %s", err.Error(), want)
 	}

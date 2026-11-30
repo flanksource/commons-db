@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"strings"
 )
@@ -28,6 +29,9 @@ type OpenSearchError struct {
 	Reason        string
 	Causes        []OpenSearchErrorCause
 	BodyTruncated bool
+	// Durability is the circuit breaker's TRANSIENT or PERMANENT, when the
+	// response was a circuit_breaking_exception.
+	Durability string
 }
 
 func (e *OpenSearchError) Error() string {
@@ -48,14 +52,15 @@ type openSearchErrorCausePayload struct {
 	Type     string                       `json:"type"`
 	Reason   string                       `json:"reason"`
 	CausedBy *openSearchErrorCausePayload `json:"caused_by"`
+	// Durability is set on a circuit_breaking_exception: TRANSIENT when the
+	// memory is expected to free up on its own, PERMANENT when it is not.
+	Durability string `json:"durability"`
 }
 
 type openSearchErrorEnvelope struct {
 	Error struct {
-		Type         string                        `json:"type"`
-		Reason       string                        `json:"reason"`
+		openSearchErrorCausePayload
 		RootCauses   []openSearchErrorCausePayload `json:"root_cause"`
-		CausedBy     *openSearchErrorCausePayload  `json:"caused_by"`
 		FailedShards []struct {
 			Reason openSearchErrorCausePayload `json:"reason"`
 		} `json:"failed_shards"`
@@ -63,17 +68,31 @@ type openSearchErrorEnvelope struct {
 	Status int `json:"status"`
 }
 
-func readOpenSearchError(operation string, statusCode int, status string, body io.Reader) error {
-	data, err := io.ReadAll(io.LimitReader(body, openSearchErrorBodyLimit+1))
+// ErrorResponse is a non-success OpenSearch response to summarise.
+type ErrorResponse struct {
+	Operation string
+	// Host names the cluster in a circuit-breaker error, which is about the
+	// cluster rather than the request.
+	Host       string
+	StatusCode int
+	Status     string
+	Body       io.Reader
+}
+
+// ReadError summarises a non-success OpenSearch response: an *OpenSearchError,
+// or a *CircuitBreakerError wrapping one when the cluster refused the request
+// with a 429 for lack of heap.
+func ReadError(response ErrorResponse) error {
+	data, err := io.ReadAll(io.LimitReader(response.Body, openSearchErrorBodyLimit+1))
 	if err != nil {
-		return fmt.Errorf("read OpenSearch %s error response: %w", operation, err)
+		return fmt.Errorf("read OpenSearch %s error response: %w", response.Operation, err)
 	}
 	truncated := len(data) > openSearchErrorBodyLimit
 	if truncated {
 		data = data[:openSearchErrorBodyLimit]
 	}
 	parsed := &OpenSearchError{
-		Operation: operation, StatusCode: statusCode, Status: status, BodyTruncated: truncated,
+		Operation: response.Operation, StatusCode: response.StatusCode, Status: response.Status, BodyTruncated: truncated,
 	}
 	envelope, ok := decodeOpenSearchErrorEnvelope(data)
 	if !ok {
@@ -87,6 +106,7 @@ func readOpenSearchError(operation string, statusCode int, status string, body i
 	primary := primaryOpenSearchCause(envelope)
 	parsed.Type = primary.Type
 	parsed.Reason = truncateOpenSearchReason(primary.Reason)
+	parsed.Durability = primary.Durability
 	seen := map[string]bool{primary.Type + "\x00" + primary.Reason: true}
 	for cause := primary.CausedBy; cause != nil; cause = cause.CausedBy {
 		key := cause.Type + "\x00" + cause.Reason
@@ -97,6 +117,9 @@ func readOpenSearchError(operation string, statusCode int, status string, body i
 		parsed.Causes = append(parsed.Causes, OpenSearchErrorCause{
 			Type: cause.Type, Reason: truncateOpenSearchReason(cause.Reason),
 		})
+	}
+	if parsed.StatusCode == http.StatusTooManyRequests && parsed.Type == OpenSearchCircuitBreakerType {
+		return newCircuitBreakerError(response.Host, parsed)
 	}
 	return parsed
 }
@@ -136,6 +159,8 @@ func decodeOpenSearchErrorBody(decoder *json.Decoder, envelope *openSearchErrorE
 			return decoder.Decode(&body.Type)
 		case "reason":
 			return decoder.Decode(&body.Reason)
+		case "durability":
+			return decoder.Decode(&body.Durability)
 		case "caused_by":
 			return decoder.Decode(&body.CausedBy)
 		case "root_cause":
@@ -232,7 +257,7 @@ func primaryOpenSearchCause(envelope openSearchErrorEnvelope) openSearchErrorCau
 	if len(envelope.Error.FailedShards) > 0 {
 		return envelope.Error.FailedShards[0].Reason
 	}
-	return openSearchErrorCausePayload{Type: envelope.Error.Type, Reason: envelope.Error.Reason}
+	return envelope.Error.openSearchErrorCausePayload
 }
 
 // circuitBreakerReason reads the breaker and the two sizes out of a

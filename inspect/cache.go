@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/flanksource/commons/properties"
 )
 
 const DefaultFillTimeout = 15 * time.Second
@@ -35,14 +37,26 @@ const (
 	CacheClassOpenSearchTargets         CacheClass = "opensearch-targets"
 	CacheClassSQLCatalog                CacheClass = "sql-catalog"
 	CacheClassOpenSearchFields          CacheClass = "opensearch-fields"
-	CacheClassOpenSearchDynamicMapping  CacheClass = "opensearch-dynamic-mapping"
 	CacheClassOpenSearchConcreteMapping CacheClass = "opensearch-concrete-mapping"
-	CacheClassCardinality               CacheClass = "column-cardinality"
-	CacheClassFilterValues              CacheClass = "filter-values"
+	// CacheClassOpenSearchLatestIndex is the newest concrete index behind a
+	// wildcard, alias or data stream: the one index mapping inspection reads.
+	CacheClassOpenSearchLatestIndex CacheClass = "opensearch-latest-index"
+	CacheClassCardinality           CacheClass = "column-cardinality"
+	CacheClassFilterValues          CacheClass = "filter-values"
 )
+
+// PropertyOpenSearchInspectTTL is how long a resolved newest index is trusted
+// before it is resolved again, so a new daily index is picked up.
+const PropertyOpenSearchInspectTTL = "opensearch.inspect.ttl"
 
 func Policy(class CacheClass) CachePolicy {
 	switch class {
+	case CacheClassOpenSearchLatestIndex:
+		ttl := properties.Duration(15*time.Minute, PropertyOpenSearchInspectTTL)
+		return CachePolicy{
+			Name: string(class), InitialFreshFor: ttl, MaximumFreshFor: ttl,
+			FillTimeout: DefaultFillTimeout, MaxEntries: 1_024, MaxWeight: 1_024,
+		}
 	case CacheClassOpenSearchTargets:
 		return CachePolicy{
 			Name: string(class), InitialFreshFor: 6 * time.Hour, MaximumFreshFor: 24 * time.Hour,
@@ -54,11 +68,6 @@ func Policy(class CacheClass) CachePolicy {
 			FillTimeout: DefaultFillTimeout, MaxEntries: 256, MaxWeight: 100_000,
 		}
 	case CacheClassOpenSearchFields:
-		return CachePolicy{
-			Name: string(class), InitialFreshFor: 24 * time.Hour, MaximumFreshFor: 7 * 24 * time.Hour,
-			FillTimeout: DefaultFillTimeout, MaxEntries: 1_024, MaxWeight: 250_000,
-		}
-	case CacheClassOpenSearchDynamicMapping:
 		return CachePolicy{
 			Name: string(class), InitialFreshFor: 24 * time.Hour, MaximumFreshFor: 7 * 24 * time.Hour,
 			FillTimeout: DefaultFillTimeout, MaxEntries: 1_024, MaxWeight: 250_000,
@@ -107,6 +116,9 @@ type GetOptions[T any] struct {
 	Key     string
 	Refresh bool
 	Load    func(context.Context) (T, error)
+	// Describe names what the value covers for the observer — the key is a
+	// digest and says nothing a reader can check, e.g. which index was inspected.
+	Describe func(T) string
 }
 
 type MemoOptions[T any] struct {
@@ -256,10 +268,14 @@ func (m *Memo[T]) Get(ctx context.Context, options GetOptions[T]) (Result[T], er
 	// this cache is comparing the two.
 	started := m.now()
 	result, err := m.get(ctx, options)
-	observe(ctx, Observation{
+	observation := Observation{
 		Policy: m.policy.Name, Key: options.Key,
 		Elapsed: m.now().Sub(started), Cache: result.Cache, Err: err,
-	})
+	}
+	if options.Describe != nil && (err == nil || result.Cache.Cached) {
+		observation.Detail = options.Describe(result.Value)
+	}
+	observe(ctx, observation)
 	return result, err
 }
 

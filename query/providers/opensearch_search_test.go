@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"time"
 
 	context "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	"github.com/flanksource/commons-db/query"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -30,13 +32,91 @@ type openSearchCapture struct {
 	fieldCapsBody string
 	openedPITs    int
 	closedPITs    int
+
+	// The fields below are shared with a walk's sampler, which reads the
+	// cluster concurrently with the search; mu guards them.
+	mu sync.Mutex
+	// opaqueIDs is the X-Opaque-Id of every search and scroll page, in order.
+	opaqueIDs []string
+	// samplerPaths are the _tasks, _cluster and _nodes reads a sampler made.
+	samplerPaths []string
+	// scrollPages, when set, serves that many one-hit pages behind a scroll
+	// before an empty one, against a total of scrollPages.
+	scrollPages int
+	// hold, when set, keeps the search request numbered holdAt (0 the first)
+	// waiting until it is closed, so a sampler can watch the walk mid-flight.
+	hold   <-chan struct{}
+	holdAt int
+}
+
+// searchRequest records one search or scroll page, waits out hold when it is
+// the request numbered holdAt, and says which request it was.
+func (c *openSearchCapture) searchRequest(r *http.Request) int {
+	c.mu.Lock()
+	number := len(c.opaqueIDs)
+	c.opaqueIDs = append(c.opaqueIDs, r.Header.Get("X-Opaque-Id"))
+	hold := c.hold
+	c.mu.Unlock()
+	if hold != nil && number == c.holdAt {
+		select {
+		case <-hold:
+		case <-time.After(10 * time.Second):
+			Fail("the walk's sampler never reported a sample while the search was held")
+		}
+	}
+	return number
+}
+
+// serveSampler answers the reads a walk's sampler makes, reporting one running
+// search task carrying the walk's latest X-Opaque-Id. It reports whether r was
+// one of them.
+func (c *openSearchCapture) serveSampler(w http.ResponseWriter, r *http.Request) bool {
+	path := r.URL.Path
+	if path != "/_tasks" && path != "/_cluster/health" && !strings.HasPrefix(path, "/_nodes/") {
+		return false
+	}
+	c.mu.Lock()
+	c.samplerPaths = append(c.samplerPaths, path)
+	opaqueID := ""
+	if len(c.opaqueIDs) > 0 {
+		opaqueID = c.opaqueIDs[len(c.opaqueIDs)-1]
+	}
+	c.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case path == "/_tasks":
+		_, _ = fmt.Fprintf(w, `{"tasks":[{"node":"n1","id":3,"action":"indices:data/read/scroll","running_time_in_nanos":1000000,"headers":{"X-Opaque-Id":%q}}]}`, opaqueID)
+	case path == "/_cluster/health":
+		_, _ = fmt.Fprint(w, `{"cluster_name":"logs-test","status":"green","active_shards_percent_as_number":100}`)
+	default:
+		_, _ = fmt.Fprint(w, `{"nodes":{"n1":{"jvm":{"mem":{"heap_used_percent":40}}}}}`)
+	}
+	return true
+}
+
+// scrollPage serves the numbered page of a scrollPages walk.
+func (c *openSearchCapture) scrollPage(w http.ResponseWriter, number int) {
+	hits := "[]"
+	if number < c.scrollPages {
+		hits = fmt.Sprintf(`[{"_index":"logs","_id":"%d","_source":{"message":"entry-%d"},"sort":[%d]}]`, number, number, number)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = fmt.Fprintf(w, `{"_scroll_id":"scroll-1","hits":{"total":{"value":%d,"relation":"eq"},"hits":%s}}`, c.scrollPages, hits)
 }
 
 // stubOpenSearch answers one search with no hits and captures the request.
 func stubOpenSearch(capture *openSearchCapture) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer GinkgoRecover()
 		if r.Method == http.MethodHead {
 			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if capture.serveSampler(w, r) || opensearchtest.ServeNewestIndex(w, r) {
+			return
+		}
+		if r.URL.Path == "/_search/scroll" && r.Method == http.MethodDelete {
+			_, _ = fmt.Fprint(w, `{"succeeded":true,"num_freed":1}`)
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/_field_caps") {
@@ -78,6 +158,11 @@ func stubOpenSearch(capture *openSearchCapture) *httptest.Server {
 			}
 			capture.openedPITs++
 			_, _ = fmt.Fprint(w, `{"pit_id":"pit-1","creation_time":1}`)
+			return
+		}
+		number := capture.searchRequest(r)
+		if capture.scrollPages > 0 {
+			capture.scrollPage(w, number)
 			return
 		}
 		raw, err := io.ReadAll(r.Body)

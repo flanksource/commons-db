@@ -17,6 +17,7 @@ import (
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/esdsl"
 	"github.com/flanksource/commons-db/query/providers/internal/providerkit"
+	opensearchgo "github.com/opensearch-project/opensearch-go/v2"
 )
 
 func init() {
@@ -119,8 +120,12 @@ const (
 type openSearchRuntime struct {
 	threshold int
 	searcher  *opensearch.Searcher
-	options   OpenSearchOptions
-	paging    openSearchPagingMode
+	// sampler is the client a walk's sampler reads the cluster with: set when
+	// the run wants a server session, on a transport its diagnostics never
+	// record. See openSearchSampler.
+	sampler *opensearchgo.Client
+	options OpenSearchOptions
+	paging  openSearchPagingMode
 }
 
 // PagingModes reports both caller-facing strategies. Offset is served by
@@ -241,6 +246,7 @@ func (p opensearchProvider) Pages(ctx context.Context, req query.ProviderRequest
 			paging:      runtime.paging,
 			threshold:   runtime.threshold,
 			diagnostics: req.Diagnostics,
+			sampler:     runtime.sampler,
 			build: func(position openSearchPage) (openSearchRequest, error) {
 				return buildOpenSearchRequest(req, runtime.options, position, timeFieldMapping)
 			},
@@ -395,11 +401,15 @@ func openSearchClient(ctx context.Context, req query.ProviderRequest) (openSearc
 	if err != nil {
 		return openSearchRuntime{}, err
 	}
+	sampler, err := openSearchSampler(ctx, req, backend, transport)
+	if err != nil {
+		return openSearchRuntime{}, err
+	}
 	opts.Layout, err = resolveSpanLayout(ctx, searcher, opts.Index, req, configuredLayout)
 	if err != nil {
 		return openSearchRuntime{}, err
 	}
-	return openSearchRuntime{searcher: searcher, options: opts, paging: policy.mode, threshold: policy.threshold}, nil
+	return openSearchRuntime{searcher: searcher, sampler: sampler, options: opts, paging: policy.mode, threshold: policy.threshold}, nil
 }
 
 func openSearchClientForConnection(ctx context.Context, conn *models.Connection) (openSearchRuntime, error) {
@@ -421,7 +431,9 @@ func openSearchClientForConnection(ctx context.Context, conn *models.Connection)
 	if err != nil {
 		return openSearchRuntime{}, err
 	}
-	return openSearchRuntime{searcher: searcher, paging: policy.mode, threshold: policy.threshold}, nil
+	// Nothing wraps this searcher's transport in diagnostics, so its own client
+	// is one a sampler can read through without being recorded.
+	return openSearchRuntime{searcher: searcher, sampler: searcher.GetRawClient(), paging: policy.mode, threshold: policy.threshold}, nil
 }
 
 func resolveOpenSearchPagingMode(conn *models.Connection) (openSearchPagingMode, error) {

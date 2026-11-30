@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	opensearchgo "github.com/opensearch-project/opensearch-go/v2"
+
 	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/logs/opensearch"
 	"github.com/flanksource/commons-db/query"
@@ -26,6 +28,14 @@ type openSearchWalk struct {
 	// walk actually issues — the body with every runtime filter and time range
 	// already folded in, which is the query no view of the profile can show.
 	diagnostics *query.ProviderDiagnostics
+
+	// sampler reads the cluster for a walk whose run wants a session, on a
+	// client the diagnostics never record. opaqueID and progress are set by
+	// startSession for such a walk: the X-Opaque-Id every page carries, and how
+	// far it has read.
+	sampler  *opensearchgo.Client
+	opaqueID string
+	progress *openSearchProgress
 
 	// build renders the search body for one position.
 	build func(openSearchPage) (openSearchRequest, error)
@@ -59,9 +69,26 @@ func drainOpenSearch(ctx context.Context, provider query.PagingProvider, req que
 	return result, nil
 }
 
-// run chooses the backend once from the read budget, or resumes the mechanism
-// recorded by the previous page.
+// run walks the index, sampling the cluster beside it when the run wants a
+// server session.
 func (w openSearchWalk) run(
+	ctx context.Context,
+	req query.ProviderRequest,
+	page query.PageRequest,
+	yield func(query.Page, error) bool,
+) {
+	w, stop, err := w.startSession(ctx)
+	if err != nil {
+		yield(query.Page{}, err)
+		return
+	}
+	defer stop()
+	w.walk(ctx, req, page, yield)
+}
+
+// walk chooses the backend once from the read budget, or resumes the mechanism
+// recorded by the previous page.
+func (w openSearchWalk) walk(
 	ctx context.Context,
 	req query.ProviderRequest,
 	page query.PageRequest,
@@ -183,7 +210,7 @@ func (w openSearchWalk) scroll(
 		details := map[string]any{"index": w.index, "limit": built.limitParam(), "paging": "scroll", "scroll": scrollID}
 		w.diagnostics.RecordRequest("", nil, details)
 		started := time.Now()
-		raw, err := w.searcher.ScrollNext(ctx, opensearch.ScrollPageRequest{ID: scrollID})
+		raw, err := w.searcher.ScrollNext(ctx, opensearch.ScrollPageRequest{ID: scrollID, OpaqueID: w.opaqueID})
 		return w.finishScroll(started, raw, built, err)
 	}
 	body, err := built.encode()
@@ -195,7 +222,7 @@ func (w openSearchWalk) scroll(
 	w.diagnostics.RecordRequest(body, nil, details)
 	started := time.Now()
 	raw, err := w.searcher.OpenScroll(ctx, opensearch.ScrollRequest{
-		Request: opensearch.Request{Index: w.index, Query: body, Limit: built.limitParam()},
+		Request: opensearch.Request{Index: w.index, Query: body, Limit: built.limitParam(), OpaqueID: w.opaqueID},
 	})
 	return w.finishScroll(started, raw, built, err)
 }
@@ -223,6 +250,7 @@ func (w openSearchWalk) finishScroll(
 		"index": w.index, "paging": "scroll", "took": raw.Took, "timedOut": raw.TimedOut,
 		"total": raw.Hits.Total.Value, "relation": raw.Hits.Total.Relation,
 	})
+	w.progress.record(raw, len(rows))
 	if len(rows) != len(raw.Hits.Hits) {
 		return openSearchHits{}, fmt.Errorf(
 			"opensearch returned %d hits but mapped to %d rows; their positions no longer line up",
@@ -404,10 +432,11 @@ func (w openSearchWalk) search(ctx context.Context, position openSearchPage) (op
 	w.diagnostics.RecordRequest(body, nil, details)
 	started := time.Now()
 	search := opensearch.Request{
-		Index: index,
-		Query: body,
-		Limit: built.limitParam(),
-		PIT:   position.pit,
+		Index:    index,
+		Query:    body,
+		Limit:    built.limitParam(),
+		PIT:      position.pit,
+		OpaqueID: w.opaqueID,
 	}
 	raw, err := w.searcher.SearchRaw(ctx, search)
 	if err != nil {
@@ -430,6 +459,7 @@ func (w openSearchWalk) search(ctx context.Context, position openSearchPage) (op
 		"index": w.index, "took": raw.Took, "timedOut": raw.TimedOut,
 		"total": raw.Hits.Total.Value, "relation": raw.Hits.Total.Relation,
 	})
+	w.progress.record(raw, len(rows))
 
 	// A cursor is cut from the raw hits by position, so a mapping that dropped
 	// or reordered one would resume the walk somewhere other than where it
