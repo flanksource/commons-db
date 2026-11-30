@@ -1,6 +1,8 @@
 package recordresults_test
 
 import (
+	"context"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -80,12 +82,35 @@ var _ = Describe("declaring views on a result type", func() {
 				view.Params = []query.ParamDef{{Name: "by", Type: query.ParamTypeIdentifier, Required: true}}
 				return view
 			}()}, `param "by" is an identifier`),
+		Entry("a negative page size",
+			[]recordresults.ResultView{func() recordresults.ResultView {
+				view := countView("counts", countQuery)
+				view.PageSize = -1
+				return view
+			}()}, "pageSize must not be negative"),
 		Entry("no title",
 			[]recordresults.ResultView{func() recordresults.ResultView {
 				view := countView("counts", countQuery)
 				view.Title = ""
 				return view
 			}()}, "needs a title"),
+	)
+
+	DescribeTable("compiles a view's declared page size into its profile's page limits",
+		func(declared int, expected query.RowLimits) {
+			registry, _ := newRegistry()
+			view := countView("counts", countQuery)
+			view.PageSize = declared
+			Expect(recordresults.RegisterResultType(registry, recordresults.ResultType[recordresultstest.JobEvent]{
+				Kind: "job_event", Title: "Job events", Views: []recordresults.ResultView{view},
+			})).To(Succeed())
+			profile, err := registry.Get(context.Background(), "trace-results/job_event/counts")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(*profile.Limits).To(Equal(expected))
+		},
+		Entry("zero keeps the result default", 0, query.RowLimits{PageSize: 100, MaxPageSize: 500, MaxExportRows: recordresults.MaxExportRows}),
+		Entry("a larger size raises the max page", 5000, query.RowLimits{PageSize: 100, MaxPageSize: 5000, MaxExportRows: recordresults.MaxExportRows}),
+		Entry("a smaller size lowers the default page with it", 50, query.RowLimits{PageSize: 50, MaxPageSize: 50, MaxExportRows: recordresults.MaxExportRows}),
 	)
 
 	It("refuses a view named after a param the base profile declares", func() {

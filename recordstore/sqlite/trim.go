@@ -36,6 +36,21 @@ func (b *Backend) Trim(ctx context.Context, stream string, before time.Time) (re
 	return meta, err
 }
 
+var _ recordstore.AppendTimes = (*Backend)(nil)
+
+// LastSeqAppendedBefore is the seq a Trim of stream at before removes up to.
+func (b *Backend) LastSeqAppendedBefore(ctx context.Context, stream string, before time.Time) (int64, bool, error) {
+	if err := recordstore.ValidateStream(stream); err != nil {
+		return 0, false, err
+	}
+	var last sql.NullInt64
+	if err := b.database.Reader().QueryRowContext(ctx, `SELECT MAX(last_seq) FROM record_appends WHERE stream_id = ? AND appended_at < ?`,
+		stream, sqlitetable.FormatTime(before)).Scan(&last); err != nil {
+		return 0, false, fmt.Errorf("stream %q: find appends before %s: %w", stream, before, err)
+	}
+	return last.Int64, last.Valid, nil
+}
+
 // trimStreamLocked runs trim over stream's live metadata and table in one
 // transaction and commits the metadata it returns.
 func (b *Backend) trimStreamLocked(ctx context.Context, writer *sql.DB, stream string,

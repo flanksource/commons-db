@@ -42,7 +42,7 @@ func (b *Backend) batchTables(ctx context.Context, batch recordstore.Batch) (map
 		kinds = append(kinds, schema.Kind)
 	}
 	for _, entry := range batch.Entries {
-		if entry.Op == recordstore.BatchAppend && recordstore.ValidateKind(entry.Kind) == nil {
+		if (entry.Op == recordstore.BatchAppend || entry.Op == recordstore.BatchDeleteKeys) && recordstore.ValidateKind(entry.Kind) == nil {
 			kinds = append(kinds, entry.Kind)
 		}
 	}

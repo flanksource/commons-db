@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
@@ -17,8 +18,14 @@ var errReadOnly = errors.New("record result profiles are read-only")
 
 var _ profilestore.VirtualStore = (*Registry)(nil)
 
-// List returns every result profile by name.
-func (r *Registry) List(context.Context) ([]query.Profile, error) {
+// List returns every result profile by name, first declaring every kind the
+// catalog gained since, for a registry serving its catalog's kinds.
+func (r *Registry) List(ctx context.Context) ([]query.Profile, error) {
+	if r.catalogKinds {
+		if err := r.recordCatalogKinds(ctx); err != nil {
+			return nil, err
+		}
+	}
 	r.mu.RLock()
 	names := make([]string, 0, len(r.results))
 	for name := range r.results {
@@ -37,8 +44,15 @@ func (r *Registry) List(context.Context) ([]query.Profile, error) {
 	return items, nil
 }
 
-// Get returns the result profile named name.
-func (r *Registry) Get(_ context.Context, name string) (query.Profile, error) {
+// Get returns the result profile named name. A registry serving its catalog's
+// kinds looks for one it does not serve yet in the catalog first: another
+// process may have recorded it since.
+func (r *Registry) Get(ctx context.Context, name string) (query.Profile, error) {
+	if r.catalogKinds && !r.IsVirtual(name) {
+		if err := r.recordCatalogKinds(ctx); err != nil {
+			return query.Profile{}, err
+		}
+	}
 	return r.current(name)
 }
 
@@ -135,6 +149,12 @@ func (r *Registry) BeforeExecute(ctx context.Context, reads []profilestore.ReadR
 		release := r.index.Lease()
 		err := r.validateTargets(ctx, targets)
 		if err == nil {
+			if r.onQuery != nil {
+				return sync.OnceFunc(func() {
+					release()
+					r.RecordQuery(ctx)
+				}), nil
+			}
 			return release, nil
 		}
 		release()
@@ -143,6 +163,13 @@ func (r *Registry) BeforeExecute(ctx context.Context, reads []profilestore.ReadR
 		}
 	}
 	panic("unreachable")
+}
+
+// RecordQuery observes a validated native read that bypasses BeforeExecute.
+func (r *Registry) RecordQuery(ctx context.Context) {
+	if r.onQuery != nil {
+		r.onQuery(context.WithoutCancel(ctx), r.index.Path())
+	}
 }
 
 type readTarget struct {

@@ -10,6 +10,7 @@
 package recordresults
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -75,6 +76,10 @@ type RegistryOptions struct {
 	// ConnectionName names the index's virtual connection,
 	// connection://<prefix>/<name>.
 	ConnectionName string
+
+	// OnQuery observes a validated result query after its read lease ends.
+	// It receives the absolute path of the SQLite index serving the query.
+	OnQuery func(context.Context, string)
 }
 
 // ResultType declares one kind of record a stream holds, and the profile that
@@ -190,6 +195,7 @@ type Registry struct {
 	indexer    *recordstore.Indexer
 	notifier   *recordstore.Notifier
 	connection models.Connection
+	onQuery    func(context.Context, string)
 
 	// router is the source when it routes per call: each route's streams are
 	// indexed under <route>:<stream>.
@@ -198,6 +204,12 @@ type Registry struct {
 	mu          sync.RWMutex
 	results     map[string]registeredResult
 	enrichments map[string]enrichment
+
+	// recordMu serialises RecordKind, so two sinks recording one kind at once
+	// register it once. catalogKinds makes List and a miss of Get serve every
+	// kind the catalog records (OpenOptions.RecordedKinds).
+	recordMu     sync.Mutex
+	catalogKinds bool
 }
 
 type registeredResult struct {
@@ -245,6 +257,7 @@ func NewRegistry(options RegistryOptions) (*Registry, error) {
 	router, _ := source.(*recordstore.Router)
 	registry := &Registry{
 		prefix: options.Prefix, schemas: options.Schemas, index: options.Index, indexer: indexer, notifier: notifier, router: router,
+		onQuery: options.OnQuery,
 		connection: models.Connection{
 			ID: uuid.New(), Name: options.ConnectionName, Namespace: options.Prefix, Source: "recordstore",
 			Type: models.ConnectionTypeSQLite, URL: options.Index.ReadDSN(), Virtual: true, ReadOnly: true,
@@ -467,6 +480,9 @@ type registration struct {
 	searchColumns []string
 	hierarchy     *HierarchyColumns
 	views         []ResultView
+
+	// recorded marks a kind RecordKind declared rather than a result type.
+	recorded bool
 }
 
 func (r *Registry) register(registration registration) error {

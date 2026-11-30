@@ -64,7 +64,7 @@ func WithRecorder(ctx context.Context, r *Recorder) context.Context {
 
 func inspectionRecord(observation inspection.Observation) InspectionRecord {
 	record := InspectionRecord{
-		Policy: observation.Policy, Key: observation.Key,
+		Policy: observation.Policy, Key: observation.Key, Detail: observation.Detail,
 		ElapsedMS:    float64(observation.Elapsed) / float64(time.Millisecond),
 		Cached:       observation.Cache.Cached,
 		State:        string(observation.Cache.State),

@@ -42,6 +42,7 @@ func (b *Backend) AppendBatch(ctx context.Context, batch recordstore.Batch) (rec
 	switch {
 	case b.derived:
 		return recordstore.BatchResult{}, fmt.Errorf("sqlite record store %s: batch %q: a derived index takes rows only from its Indexer", b.Path(), batch.ID)
+	case batch.NoLedger:
 	case batch.ID == "":
 		return recordstore.BatchResult{}, errors.New("sqlite record store: a batch needs an id")
 	case batch.Producer.Instance == "":
@@ -59,10 +60,12 @@ func (b *Backend) AppendBatch(ctx context.Context, batch recordstore.Batch) (rec
 	var result recordstore.BatchResult
 	err = b.database.Write(func(writer *sql.DB) error {
 		return inTx(ctx, writer, fmt.Sprintf("batch %q", batch.ID), func(tx *sql.Tx) error {
-			recorded, found, err := readBatchOutcome(ctx, tx, batch.ID)
-			if err != nil || found {
-				result = recorded
-				return err
+			if !batch.NoLedger {
+				recorded, found, err := readBatchOutcome(ctx, tx, batch.ID)
+				if err != nil || found {
+					result = recorded
+					return err
+				}
 			}
 			now := b.now()
 			result = recordstore.BatchResult{ID: batch.ID, Entries: make([]recordstore.EntryResult, len(planned))}
@@ -73,6 +76,9 @@ func (b *Backend) AppendBatch(ctx context.Context, batch recordstore.Batch) (rec
 				if batch.Atomic && result.Entries[index].Error != nil {
 					return fmt.Errorf("atomic batch %q entry %d: %w", batch.ID, index, result.Entries[index].Error)
 				}
+			}
+			if batch.NoLedger {
+				return nil
 			}
 			return recordBatchTx(ctx, tx, batch.Producer, result, now)
 		})
@@ -111,6 +117,8 @@ func (b *Backend) planEntry(ctx context.Context, entry recordstore.BatchEntry, t
 			return planned
 		}
 		planned.table, planned.write = table, write
+	case recordstore.BatchDeleteKeys:
+		planned = b.planDeleteKeys(planned, tables)
 	case recordstore.BatchExpire:
 		if err := recordstore.ValidateTTL(entry.TTL); err != nil {
 			planned.err = invalidEntry{err}
@@ -124,6 +132,46 @@ func (b *Backend) planEntry(ctx context.Context, entry recordstore.BatchEntry, t
 		planned.err = invalidEntry{fmt.Errorf("stream %q: unknown batch operation %q", entry.Stream, entry.Op)}
 	}
 	return planned
+}
+
+// planDeleteKeys checks a delete_keys entry names a keyed kind and keys.
+func (b *Backend) planDeleteKeys(planned plannedEntry, tables map[string]batchTable) plannedEntry {
+	entry := planned.entry
+	if err := recordstore.ValidateKind(entry.Kind); err != nil {
+		planned.err = invalidEntry{err}
+		return planned
+	}
+	resolved := tables[entry.Kind]
+	switch {
+	case resolved.err != nil:
+		planned.err = resolved.err
+	case resolved.table.key == "":
+		planned.err = invalidEntry{fmt.Errorf("stream %q: kind %q has no key to delete by", entry.Stream, entry.Kind)}
+	case len(entry.Keys) == 0:
+		planned.err = invalidEntry{fmt.Errorf("stream %q: delete_keys names no keys", entry.Stream)}
+	default:
+		planned.table = resolved.table
+	}
+	return planned
+}
+
+// deleteKeysTx removes the rows the entry's keys name from its stream.
+func (b *Backend) deleteKeysTx(ctx context.Context, tx *sql.Tx, planned plannedEntry, now time.Time) error {
+	entry := planned.entry
+	meta, err := b.openStoredStream(ctx, tx, entry.Stream, now)
+	if err != nil {
+		return err
+	}
+	if meta.Kind != entry.Kind {
+		return invalidEntry{fmt.Errorf("stream %q holds kind %q, not %q", entry.Stream, meta.Kind, entry.Kind)}
+	}
+	removed, err := replaceStoredRows(ctx, tx, planned.table, entry.Stream, entry.Keys)
+	if err != nil {
+		return err
+	}
+	meta.Total -= removed
+	meta.UpdatedAt = now
+	return upsertMeta(ctx, tx, meta)
 }
 
 // lockStreams takes the lock of every stream entries name, in sorted order so
@@ -192,12 +240,17 @@ func (b *Backend) applyEntryTx(ctx context.Context, tx *sql.Tx, planned plannedE
 		if err != nil {
 			return recordstore.EntryResult{}, err
 		}
+		if entry.RefuseSkips && appended.Skipped != 0 {
+			return recordstore.EntryResult{}, invalidEntry{fmt.Errorf("stream %q: %d rows already stored were refused, not skipped", entry.Stream, appended.Skipped)}
+		}
 		if entry.Seal {
 			if err := sealTx(ctx, tx, entry.Stream, now); err != nil {
 				return recordstore.EntryResult{}, err
 			}
 		}
 		return recordstore.EntryResult{Append: &appended}, nil
+	case recordstore.BatchDeleteKeys:
+		return recordstore.EntryResult{}, b.deleteKeysTx(ctx, tx, planned, now)
 	case recordstore.BatchSeal:
 		return recordstore.EntryResult{}, sealTx(ctx, tx, entry.Stream, now)
 	case recordstore.BatchExpire:

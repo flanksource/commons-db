@@ -61,7 +61,7 @@ func (b *Backend) Compact(ctx context.Context) (int, error) {
 		if err != nil {
 			return removed, err
 		}
-		streams, err := b.kindStreams(ctx, kind)
+		streams, err := b.StreamsByKind(ctx, kind)
 		if err != nil {
 			return removed, err
 		}
@@ -100,7 +100,8 @@ func (b *Backend) compactedKinds(ctx context.Context) ([]string, error) {
 	return kinds, rows.Err()
 }
 
-func (b *Backend) kindStreams(ctx context.Context, kind string) ([]string, error) {
+// StreamsByKind lists the streams of a kind in ascending stream ID order.
+func (b *Backend) StreamsByKind(ctx context.Context, kind string) ([]string, error) {
 	rows, err := b.database.Reader().QueryContext(ctx, `SELECT stream_id FROM record_streams WHERE kind = ? ORDER BY stream_id`, kind)
 	if err != nil {
 		return nil, fmt.Errorf("kind %q: list streams: %w", kind, err)

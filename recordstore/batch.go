@@ -23,6 +23,9 @@ const (
 	BatchTrim   BatchOp = "trim"
 	BatchDelete BatchOp = "delete"
 	BatchReopen BatchOp = "reopen"
+
+	// BatchDeleteKeys removes the rows of a keyed stream that its Keys name.
+	BatchDeleteKeys BatchOp = "delete_keys"
 )
 
 // Producer identifies the process that made a batch: Instance is unique per
@@ -55,6 +58,13 @@ type BatchEntry struct {
 	// TTL is an expire's, and Before a trim's.
 	TTL    time.Duration `json:"ttl,omitempty"`
 	Before time.Time     `json:"before,omitzero"`
+
+	// Keys are the row keys a delete_keys entry removes.
+	Keys []string `json:"keys,omitempty"`
+
+	// RefuseSkips fails an append that would skip a row whose key the stream
+	// already holds, rolling the entry back instead of dropping the row.
+	RefuseSkips bool `json:"refuseSkips,omitempty"`
 }
 
 // Batch is the entries a producer writes at once. Schemas, when set, are the
@@ -63,7 +73,10 @@ type BatchEntry struct {
 type Batch struct {
 	// Atomic rolls back all entries when any entry is refused. Failed atomic
 	// batches leave no ledger outcome and may be retried with the same ID.
-	Atomic   bool         `json:"atomic,omitempty"`
+	Atomic bool `json:"atomic,omitempty"`
+	// NoLedger applies the batch without recording it: it needs no ID or
+	// producer, and offers no replay protection.
+	NoLedger bool         `json:"noLedger,omitempty"`
 	ID       string       `json:"id"`
 	Producer Producer     `json:"producer"`
 	Schemas  []KindSchema `json:"-"`
@@ -135,6 +148,13 @@ func (e *BatchError) Unwrap() error { return batchErrorSentinels[e.Code] }
 // what the batch did there, for a process that only reads the store. It sets
 // the batch's producer.
 type Submitter func(ctx context.Context, batch Batch) (BatchResult, error)
+
+// AppendTimes is a backend that knows when rows were appended.
+// LastSeqAppendedBefore is the seq of the last append made before before,
+// false when none was: the seq a Trim at before removes up to.
+type AppendTimes interface {
+	LastSeqAppendedBefore(ctx context.Context, stream string, before time.Time) (int64, bool, error)
+}
 
 // BatchAppender is a backend that applies batches. AppendBatch applies a batch
 // id once: a repeat returns the outcome recorded the first time, so a producer

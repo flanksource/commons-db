@@ -168,6 +168,14 @@ func (n *Notifier) AppendBatch(ctx context.Context, batch Batch) (BatchResult, e
 	return result, nil
 }
 
+func (n *Notifier) LastSeqAppendedBefore(ctx context.Context, stream string, before time.Time) (int64, bool, error) {
+	times, ok := n.backend.(AppendTimes)
+	if !ok {
+		return 0, false, fmt.Errorf("record store does not know append times of %q: %w", stream, ErrUnsupported)
+	}
+	return times.LastSeqAppendedBefore(ctx, stream, before)
+}
+
 func (n *Notifier) BatchOutcome(ctx context.Context, id string) (BatchResult, bool, error) {
 	appender, ok := n.backend.(BatchAppender)
 	if !ok {

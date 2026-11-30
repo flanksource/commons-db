@@ -31,6 +31,8 @@ type SampleResult struct {
 	ProcessorPreview *ProcessorPreview    `json:"processorPreview,omitempty"`
 	Inspection       *InspectionStatus    `json:"inspection,omitempty"`
 	Resolution       SampleResolution     `json:"resolution"`
+	// UnresolvedColumns are the declared columns no mapped row has a value for.
+	UnresolvedColumns []string `json:"unresolvedColumns,omitempty"`
 }
 
 type SampleOptions struct {
@@ -149,18 +151,19 @@ func Sample(ctx context.Context, p Profile, options SampleOptions) (*SampleResul
 		return nil, fmt.Errorf("profile %q: resolve sample metadata: %w", p.Name, err)
 	}
 	return &SampleResult{
-		MappingInputRows: mappingInput,
-		Rows:             rows,
-		Columns:          columns,
-		ResultColumns:    resultColumns,
-		RenderedQuery:    req.Query,
-		Truncated:        page.Truncated,
-		DurationMS:       float64(duration) / float64(time.Millisecond),
-		Pagination:       NewPageInfo(pageRequest, page),
-		Diagnostics:      diagnostics.Snapshot(),
-		ProcessorPreview: processorPreview,
-		Inspection:       inspectionStatus,
-		Resolution:       resolution,
+		MappingInputRows:  mappingInput,
+		Rows:              rows,
+		Columns:           columns,
+		ResultColumns:     resultColumns,
+		RenderedQuery:     req.Query,
+		Truncated:         page.Truncated,
+		DurationMS:        float64(duration) / float64(time.Millisecond),
+		Pagination:        NewPageInfo(pageRequest, page),
+		Diagnostics:       diagnostics.Snapshot(),
+		ProcessorPreview:  processorPreview,
+		Inspection:        inspectionStatus,
+		Resolution:        resolution,
+		UnresolvedColumns: unresolvedColumns(p.Columns, rows),
 	}, nil
 }
 

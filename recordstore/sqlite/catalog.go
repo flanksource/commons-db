@@ -58,7 +58,7 @@ func (b *Backend) createCatalogLocked(ctx context.Context, writer *sql.DB) error
 	var incompatible incompatibleCatalog
 	switch {
 	case err == nil:
-		return tx.Commit()
+		return b.commitCatalog(ctx, tx)
 	case errors.Is(err, errNoCatalog):
 	case errors.As(err, &incompatible) && b.derived:
 		// Everything a derived index holds is read again from its source, so a
@@ -76,6 +76,15 @@ func (b *Backend) createCatalogLocked(ctx context.Context, writer *sql.DB) error
 	for _, statement := range catalogStatements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("sqlite record store %s: create catalog: %w", b.Path(), err)
+		}
+	}
+	return b.commitCatalog(ctx, tx)
+}
+
+func (b *Backend) commitCatalog(ctx context.Context, tx *sql.Tx) error {
+	if b.trackIngestion {
+		if err := createActivity(ctx, tx); err != nil {
+			return fmt.Errorf("sqlite record store %s: create activity catalog: %w", b.Path(), err)
 		}
 	}
 	if err := tx.Commit(); err != nil {

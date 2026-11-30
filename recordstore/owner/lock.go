@@ -62,6 +62,20 @@ func tryLock(configured string) (*flock.Flock, bool, error) {
 	return lock, true, nil
 }
 
+// Active reports whether a process holds the store's ownership lock.
+func Active(path string) (bool, error) {
+	configured, err := absolute(path)
+	if err != nil {
+		return false, err
+	}
+	lock := flock.New(lockPath(configured), flock.SetFlag(os.O_RDONLY))
+	free, err := lock.TryLock()
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return !free && err == nil, errors.Join(err, lock.Close())
+}
+
 // Exclusive holds the store at path for this process, publishing its state so
 // another process refused with a *LockedError can name it, and returns the
 // function that releases it. It is for a store only one process can open at
