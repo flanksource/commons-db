@@ -266,7 +266,7 @@ var _ = Describe("inspection cache policies", func() {
 		},
 		Entry("OpenSearch target names", inspection.CacheClassOpenSearchTargets, 6*time.Hour, 24*time.Hour),
 		Entry("SQL catalogs", inspection.CacheClassSQLCatalog, 24*time.Hour, 7*24*time.Hour),
-		Entry("dynamic mappings", inspection.CacheClassOpenSearchDynamicMapping, 24*time.Hour, 7*24*time.Hour),
+		Entry("newest index behind a target", inspection.CacheClassOpenSearchLatestIndex, 15*time.Minute, 15*time.Minute),
 		Entry("concrete mappings", inspection.CacheClassOpenSearchConcreteMapping, 7*24*time.Hour, 30*24*time.Hour),
 		Entry("cardinality", inspection.CacheClassCardinality, 7*24*time.Hour, 30*24*time.Hour),
 		Entry("filter values", inspection.CacheClassFilterValues, 24*time.Hour, 7*24*time.Hour),

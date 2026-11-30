@@ -15,7 +15,9 @@ func TestInspectorTargetsAndFields(t *testing.T) {
 		case "/_resolve/index/*":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"indices":[{"name":"logs-2","aliases":["logs"],"attributes":[]},{"name":".system","attributes":["hidden"]}],"aliases":[{"name":"logs","indices":["logs-2"]}],"data_streams":[{"name":"traces","backing_indices":[".ds-traces-1"]}]}`))
-		case "/logs/_field_caps":
+		case "/_cat/indices/logs":
+			_, _ = w.Write([]byte(`[{"index":"logs-2","creation.date":"1764460800000"}]`))
+		case "/logs-2/_field_caps":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"fields":{"service.name":{"keyword":{"searchable":true,"aggregatable":true}},"duration":{"long":{"searchable":true,"aggregatable":true},"double":{"searchable":true,"aggregatable":true}}}}`))
 		default:
@@ -42,7 +44,7 @@ func TestInspectorTargetsAndFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fields.Fields) != 2 || !fields.Fields[0].Conflicting || fields.Fields[1].Name != "service.name" {
+	if fields.Inspected != "logs-2" || len(fields.Fields) != 2 || !fields.Fields[0].Conflicting || fields.Fields[1].Name != "service.name" {
 		t.Fatalf("fields = %#v", fields)
 	}
 }
@@ -50,8 +52,12 @@ func TestInspectorTargetsAndFields(t *testing.T) {
 func TestInspectorRequestsOnlyNamedFields(t *testing.T) {
 	var requested string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requested = r.URL.Query().Get("fields")
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/_cat/indices/traces-*" {
+			_, _ = w.Write([]byte(`[{"index":"traces-1","creation.date":"1"}]`))
+			return
+		}
+		requested = r.URL.Query().Get("fields")
 		_, _ = w.Write([]byte(`{"fields":{"startTimeMillis":{"long":{"searchable":true,"aggregatable":true}}}}`))
 	}))
 	defer server.Close()
@@ -82,9 +88,11 @@ func TestInspectorCarriesNamedFieldMappingFormat(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/traces-*/_field_caps":
+		case "/_cat/indices/traces-*":
+			_, _ = w.Write([]byte(`[{"index":"traces-2026","creation.date":"1"}]`))
+		case "/traces-2026/_field_caps":
 			_, _ = w.Write([]byte(`{"fields":{"startTimeMillis":{"date":{"searchable":true,"aggregatable":true}}}}`))
-		case "/traces-*/_mapping/field/startTimeMillis":
+		case "/traces-2026/_mapping/field/startTimeMillis":
 			if r.URL.Query().Get("include_defaults") != "true" {
 				t.Errorf("include_defaults = %q, want true", r.URL.Query().Get("include_defaults"))
 			}

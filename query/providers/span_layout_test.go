@@ -10,6 +10,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	dbcontext "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/otel/span/layout"
 	"github.com/flanksource/commons-db/query/providers"
@@ -29,7 +30,7 @@ var _ = Describe("ResolveSpanLayout", func() {
 		inspected := []string{}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer GinkgoRecover()
-			if r.Method == http.MethodHead {
+			if r.Method == http.MethodHead || opensearchtest.ServeNewestIndex(w, r) {
 				return
 			}
 			Expect(r.URL.Path).To(HaveSuffix("/_field_caps"))
@@ -57,7 +58,7 @@ var _ = Describe("ResolveSpanLayout", func() {
 
 		definition, err := providers.ResolveSpanLayout(ctx, providers.SpanLayoutRequest{Connection: "connection://traces"})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(inspected).To(Equal([]string{"/jaeger-span-*"}))
+		Expect(inspected).To(Equal([]string{"/jaeger-span-" + opensearchtest.NewestIndexSuffix}))
 		Expect(definition.Fields["timestamp"]).To(Equal(layout.Field{Source: "startTimeMillis", Type: "long", Unit: "ms"}))
 		Expect(definition.Flattened).To(ConsistOf(
 			layout.FlattenedAttributes{Prefix: "attributes.", FieldPrefix: "tag.", Separator: "@"},

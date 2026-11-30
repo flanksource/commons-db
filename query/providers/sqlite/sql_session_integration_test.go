@@ -33,8 +33,12 @@ type sessionRecord struct {
 func (r *sessionRecord) diagnostics(autoDiagnose time.Duration) *query.ProviderDiagnostics {
 	return query.NewDiagnostics(query.DiagnosticOptions{
 		Provider: "sql", Walk: true, AutoDiagnose: autoDiagnose,
-		OnSession:     func(s query.ServerSession) { r.mu.Lock(); r.sessions = append(r.sessions, s); r.mu.Unlock() },
-		OnSample:      func(s sqlactivity.Sample) { r.mu.Lock(); r.samples = append(r.samples, s); r.mu.Unlock() },
+		OnSession: func(s query.ServerSession) { r.mu.Lock(); r.sessions = append(r.sessions, s); r.mu.Unlock() },
+		OnSample: func(s query.ServerSample) {
+			r.mu.Lock()
+			r.samples = append(r.samples, s.(sqlactivity.Sample))
+			r.mu.Unlock()
+		},
 		OnSampleError: func(err error) { r.mu.Lock(); r.errors = append(r.errors, err); r.mu.Unlock() },
 	})
 }

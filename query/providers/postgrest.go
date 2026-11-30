@@ -104,11 +104,11 @@ func (postgrestProvider) Execute(ctx context.Context, req query.ProviderRequest)
 	}
 
 	if opts.JSONPath != "" {
-		body, err = applyJSONPath(body, opts.JSONPath)
+		body, err = providerkit.ApplyJSONPath(body, opts.JSONPath)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	return transformHTTPResult(body)
+	return providerkit.RowsFromJSON(body)
 }

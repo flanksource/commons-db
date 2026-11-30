@@ -36,8 +36,13 @@ type Request struct {
 	// PIT pins the search to a point-in-time, so consecutive pages of one walk
 	// read the same view of the index.
 	PIT string `json:"-"`
+
+	// OpaqueID is sent as X-Opaque-Id, which OpenSearch copies onto the task
+	// running the search, so a sampler can find it in _tasks.
+	OpaqueID string `json:"-"`
 }
 
+// ScrollRequest opens a scroll; its Request.OpaqueID tags the opening search.
 type ScrollRequest struct {
 	Request
 	KeepAlive time.Duration
@@ -46,6 +51,8 @@ type ScrollRequest struct {
 type ScrollPageRequest struct {
 	ID        string
 	KeepAlive time.Duration
+	// OpaqueID is sent as X-Opaque-Id on the scroll page; see Request.OpaqueID.
+	OpaqueID string
 }
 
 type TotalHitsInfo struct {

@@ -58,6 +58,32 @@ func New(ctx context.Context, backend Backend, mappingConfig *logs.FieldMappingC
 // behavior with the generic HTTP connection layer; direct log backends retain
 // the legacy username/password configuration through New.
 func NewWithTransport(ctx context.Context, backend Backend, mappingConfig *logs.FieldMappingConfig, base http.RoundTripper) (*Searcher, error) {
+	client, err := NewClient(ctx, backend, base)
+	if err != nil {
+		return nil, err
+	}
+
+	pingResp, err := client.Ping()
+	if err != nil {
+		return nil, ctx.Oops().Wrapf(err, "error pinging the openSearch client")
+	}
+
+	if pingResp.StatusCode != 200 {
+		return nil, ctx.Oops().Errorf("[opensearch] got ping response: %d", pingResp.StatusCode)
+	}
+
+	return &Searcher{
+		client:        client,
+		config:        &backend,
+		mappingConfig: mappingConfig,
+	}, nil
+}
+
+// NewClient builds the OpenSearch client NewWithTransport searches with,
+// without pinging it. A caller that needs a second client to the same backend
+// on a different transport — a sampler kept off a recorded transport — uses it
+// to skip a second round trip.
+func NewClient(ctx context.Context, backend Backend, base http.RoundTripper) (*opensearch.Client, error) {
 	if base == nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		if backend.InsecureTLS {
@@ -97,21 +123,7 @@ func NewWithTransport(ctx context.Context, backend Backend, mappingConfig *logs.
 	if err != nil {
 		return nil, ctx.Oops().Wrapf(err, "error creating the openSearch client")
 	}
-
-	pingResp, err := client.Ping()
-	if err != nil {
-		return nil, ctx.Oops().Wrapf(err, "error pinging the openSearch client")
-	}
-
-	if pingResp.StatusCode != 200 {
-		return nil, ctx.Oops().Errorf("[opensearch] got ping response: %d", pingResp.StatusCode)
-	}
-
-	return &Searcher{
-		client:        client,
-		config:        &backend,
-		mappingConfig: mappingConfig,
-	}, nil
+	return client, nil
 }
 
 func (t *Searcher) Search(ctx context.Context, q Request) (*logs.LogResult, error) {
@@ -144,22 +156,27 @@ func (t *Searcher) SearchRaw(ctx context.Context, q Request) (Response, error) {
 
 	logger.Tracef("searching index %s with query %s", q.Index, q.Query)
 
-	options := []func(*opensearchapi.SearchRequest){
-		t.client.Search.WithContext(ctx),
-		t.client.Search.WithBody(strings.NewReader(q.Query)),
-		t.client.Search.WithSize(limit),
-	}
-	// A point-in-time already names the indices it was opened over, and
-	// OpenSearch rejects a search that names them again.
-	if q.PIT == "" {
-		options = append(options, t.client.Search.WithIndex(q.Index))
-	}
-
-	res, err := t.client.Search(options...)
-	if err != nil {
-		return Response{}, ctx.Oops().Wrapf(err, "error searching")
-	}
-	return decodeSearchResponse(ctx, "search", res)
+	// Built per attempt: the body reader is spent by the first send.
+	return RetryTooManyRequests(ctx, func() (Response, error) {
+		options := []func(*opensearchapi.SearchRequest){
+			t.client.Search.WithContext(ctx),
+			t.client.Search.WithBody(strings.NewReader(q.Query)),
+			t.client.Search.WithSize(limit),
+		}
+		// A point-in-time already names the indices it was opened over, and
+		// OpenSearch rejects a search that names them again.
+		if q.PIT == "" {
+			options = append(options, t.client.Search.WithIndex(q.Index))
+		}
+		if q.OpaqueID != "" {
+			options = append(options, t.client.Search.WithOpaqueID(q.OpaqueID))
+		}
+		res, err := t.client.Search(options...)
+		if err != nil {
+			return Response{}, ctx.Oops().Wrapf(err, "error searching")
+		}
+		return t.decodeSearchResponse(ctx, "search", q.Index, res)
+	})
 }
 
 // OpenScroll starts a scroll-backed snapshot read.
@@ -174,17 +191,23 @@ func (t *Searcher) OpenScroll(ctx context.Context, request ScrollRequest) (Respo
 	if request.KeepAlive <= 0 {
 		request.KeepAlive = DefaultScrollKeepAlive
 	}
-	res, err := t.client.Search(
-		t.client.Search.WithContext(ctx),
-		t.client.Search.WithIndex(request.Index),
-		t.client.Search.WithBody(strings.NewReader(request.Query)),
-		t.client.Search.WithSize(limit),
-		t.client.Search.WithScroll(request.KeepAlive),
-	)
-	if err != nil {
-		return Response{}, ctx.Oops().Wrapf(err, "error opening scroll")
-	}
-	return decodeSearchResponse(ctx, "open scroll", res)
+	return RetryTooManyRequests(ctx, func() (Response, error) {
+		options := []func(*opensearchapi.SearchRequest){
+			t.client.Search.WithContext(ctx),
+			t.client.Search.WithIndex(request.Index),
+			t.client.Search.WithBody(strings.NewReader(request.Query)),
+			t.client.Search.WithSize(limit),
+			t.client.Search.WithScroll(request.KeepAlive),
+		}
+		if request.OpaqueID != "" {
+			options = append(options, t.client.Search.WithOpaqueID(request.OpaqueID))
+		}
+		res, err := t.client.Search(options...)
+		if err != nil {
+			return Response{}, ctx.Oops().Wrapf(err, "error opening scroll")
+		}
+		return t.decodeSearchResponse(ctx, "open scroll", request.Index, res)
+	})
 }
 
 // ScrollNext continues a scroll-backed snapshot read.
@@ -199,15 +222,22 @@ func (t *Searcher) ScrollNext(ctx context.Context, request ScrollPageRequest) (R
 	if err != nil {
 		return Response{}, ctx.Oops().Wrapf(err, "error encoding scroll request")
 	}
-	res, err := t.client.Scroll(
-		t.client.Scroll.WithContext(ctx),
-		t.client.Scroll.WithBody(bytes.NewReader(body)),
-		t.client.Scroll.WithScroll(request.KeepAlive),
-	)
-	if err != nil {
-		return Response{}, ctx.Oops().Wrapf(err, "error continuing scroll")
-	}
-	return decodeSearchResponse(ctx, "continue scroll", res)
+	return RetryTooManyRequests(ctx, func() (Response, error) {
+		options := []func(*opensearchapi.ScrollRequest){
+			t.client.Scroll.WithContext(ctx),
+			t.client.Scroll.WithBody(bytes.NewReader(body)),
+			t.client.Scroll.WithScroll(request.KeepAlive),
+		}
+		if request.OpaqueID != "" {
+			options = append(options, t.client.Scroll.WithOpaqueID(request.OpaqueID))
+		}
+		res, err := t.client.Scroll(options...)
+		if err != nil {
+			return Response{}, ctx.Oops().Wrapf(err, "error continuing scroll")
+		}
+		// A scroll page names no index: its query was checked when it opened.
+		return t.decodeSearchResponse(ctx, "continue scroll", "", res)
+	})
 }
 
 // ClearScroll releases a scroll context.
@@ -228,15 +258,24 @@ func (t *Searcher) ClearScroll(ctx context.Context, scrollID string) error {
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.IsError() {
-		return readOpenSearchError("clear scroll", res.StatusCode, res.Status(), res.Body)
+		return t.readError("clear scroll", res)
 	}
 	return nil
 }
 
-func decodeSearchResponse(ctx context.Context, operation string, res *opensearchapi.Response) (Response, error) {
+func (t *Searcher) readError(operation string, res *opensearchapi.Response) error {
+	return ReadError(ErrorResponse{
+		Operation: operation, Host: ClientHost(t.client),
+		StatusCode: res.StatusCode, Status: res.Status(), Body: res.Body,
+	})
+}
+
+func (t *Searcher) decodeSearchResponse(ctx context.Context, operation, index string, res *opensearchapi.Response) (Response, error) {
 	defer func() { _ = res.Body.Close() }()
 	if res.IsError() {
-		return Response{}, readOpenSearchError(operation, res.StatusCode, res.Status(), res.Body)
+		err := t.readError(operation, res)
+		t.forgetStaleMapping(index, err)
+		return Response{}, err
 	}
 	var response Response
 	if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
@@ -275,7 +314,7 @@ func (t *Searcher) OpenPIT(ctx context.Context, index string, keepAlive time.Dur
 	if res != nil {
 		defer func() { _ = res.Body.Close() }()
 		if res.IsError() {
-			return "", readOpenSearchError("open point-in-time", res.StatusCode, res.Status(), res.Body)
+			return "", t.readError("open point-in-time", res)
 		}
 	}
 	if created == nil || created.PitID == "" {
@@ -303,7 +342,7 @@ func (t *Searcher) ClosePIT(ctx context.Context, pitID string) error {
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.IsError() {
-		return readOpenSearchError("close point-in-time", res.StatusCode, res.Status(), res.Body)
+		return t.readError("close point-in-time", res)
 	}
 	return nil
 }

@@ -23,6 +23,9 @@ type Observation struct {
 	// Policy is the cache class (see CacheClass), and Key the entry within it.
 	Policy string
 	Key    string
+	// Detail is what the entry covers in words (GetOptions.Describe), empty
+	// when the caller did not say.
+	Detail string
 
 	// Elapsed is the wall time this caller waited. A cached read is ~0; a miss
 	// pays the whole fill, which is the number worth looking at.

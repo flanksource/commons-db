@@ -6,12 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"io"
 	"sort"
 	"strings"
+	"time"
 
 	inspection "github.com/flanksource/commons-db/inspect"
 	opensearch "github.com/opensearch-project/opensearch-go/v2"
+	"github.com/opensearch-project/opensearch-go/v2/opensearchapi"
 )
 
 const (
@@ -40,14 +41,12 @@ var (
 	fieldCache = inspection.NewMemo(inspection.MemoOptions[FieldCatalog]{
 		Policy: inspection.Policy(inspection.CacheClassOpenSearchFields),
 		Weight: func(catalog FieldCatalog) int { return len(catalog.Fields) },
-	})
-	dynamicMappingCache = inspection.NewMemo(inspection.MemoOptions[FieldCatalog]{
-		Policy: inspection.Policy(inspection.CacheClassOpenSearchDynamicMapping),
-		Weight: func(catalog FieldCatalog) int { return len(catalog.Fields) },
+		Now:    func() time.Time { return clock() },
 	})
 	concreteMappingCache = inspection.NewMemo(inspection.MemoOptions[FieldCatalog]{
 		Policy: inspection.Policy(inspection.CacheClassOpenSearchConcreteMapping),
 		Weight: func(catalog FieldCatalog) int { return len(catalog.Fields) },
+		Now:    func() time.Time { return clock() },
 	})
 )
 
@@ -133,7 +132,10 @@ const (
 func (f Field) Nested() bool { return f.ContainerType == ContainerNested }
 
 type FieldCatalog struct {
-	Target         Target                    `json:"target"`
+	Target Target `json:"target"`
+	// Inspected is the one concrete index whose mapping was read: the target
+	// itself when it names one, else the newest index behind it.
+	Inspected      string                    `json:"inspected"`
 	Fields         []Field                   `json:"fields"`
 	Truncated      bool                      `json:"truncated,omitempty"`
 	TruncateReason string                    `json:"truncateReason,omitempty"`
@@ -180,18 +182,17 @@ func (i *Inspector) Targets(ctx context.Context, request TargetRequest) (TargetC
 }
 
 func (i *Inspector) loadTargets(ctx context.Context) (TargetCatalog, error) {
-	response, err := i.client.Indices.ResolveIndex(
-		[]string{"*"},
-		i.client.Indices.ResolveIndex.WithContext(ctx),
-		i.client.Indices.ResolveIndex.WithExpandWildcards("open,hidden"),
-	)
+	response, err := i.send(ctx, "resolve opensearch indices", func() (*opensearchapi.Response, error) {
+		return i.client.Indices.ResolveIndex(
+			[]string{"*"},
+			i.client.Indices.ResolveIndex.WithContext(ctx),
+			i.client.Indices.ResolveIndex.WithExpandWildcards("open,hidden"),
+		)
+	})
 	if err != nil {
-		return TargetCatalog{}, fmt.Errorf("resolve opensearch indices: %w", err)
+		return TargetCatalog{}, err
 	}
 	defer func() { _ = response.Body.Close() }()
-	if response.IsError() {
-		return TargetCatalog{}, responseError("resolve opensearch indices", response.Status(), response.Body)
-	}
 	var payload resolveResponse
 	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
 		return TargetCatalog{}, fmt.Errorf("decode opensearch targets: %w", err)
@@ -237,31 +238,39 @@ func (i *Inspector) loadTargets(ctx context.Context) (TargetCatalog, error) {
 	return catalog, nil
 }
 
+// Fields reads the mapping of the one index that answers for request.Target:
+// the target itself when it names a concrete index, else the newest index
+// behind the wildcard, alias or data stream.
 func (i *Inspector) Fields(ctx context.Context, request FieldRequest) (FieldCatalog, error) {
+	if request.Target.Name == "" || !validTargetKind(request.Target.Kind) {
+		return FieldCatalog{}, fmt.Errorf("invalid opensearch target")
+	}
+	inspected, err := i.inspectedIndex(ctx, request.Target, request.Refresh)
+	if err != nil {
+		return FieldCatalog{}, err
+	}
 	if i.cacheKey == "" {
-		return i.loadFields(ctx, request)
+		return i.loadFields(ctx, request, inspected)
 	}
 	names := append([]string(nil), request.Names...)
 	sort.Strings(names)
-	key := cacheKey(i.cacheKey, "fields", struct {
-		Target         Target
+	key := targetCacheKey(i.cacheKey, request.Target, "fields", struct {
+		Inspected      string
 		Names          []string
 		IncludeFormats bool
 		MaxFields      int
-	}{Target: request.Target, Names: names, IncludeFormats: request.IncludeFormats, MaxFields: i.maxFields})
+	}{Inspected: inspected, Names: names, IncludeFormats: request.IncludeFormats, MaxFields: i.maxFields})
 	cache := fieldCache
 	if len(names) > 0 {
-		cache = dynamicMappingCache
-		if request.Target.Kind == "index" && !strings.Contains(request.Target.Name, "*") {
-			cache = concreteMappingCache
-		}
+		cache = concreteMappingCache
 	}
 	result, err := cache.Get(ctx, inspection.GetOptions[FieldCatalog]{
 		Key:     key,
 		Refresh: request.Refresh,
 		Load: func(loadContext context.Context) (FieldCatalog, error) {
-			return i.loadFields(loadContext, request)
+			return i.loadFields(loadContext, request, inspected)
 		},
+		Describe: func(catalog FieldCatalog) string { return "inspected: " + catalog.Inspected },
 	})
 	if err != nil && !result.Cache.Cached {
 		return FieldCatalog{}, err
@@ -270,29 +279,24 @@ func (i *Inspector) Fields(ctx context.Context, request FieldRequest) (FieldCata
 	return result.Value, nil
 }
 
-func (i *Inspector) loadFields(ctx context.Context, request FieldRequest) (FieldCatalog, error) {
-	target := request.Target
-	if target.Name == "" || !validTargetKind(target.Kind) {
-		return FieldCatalog{}, fmt.Errorf("invalid opensearch target")
-	}
+func (i *Inspector) loadFields(ctx context.Context, request FieldRequest, inspected string) (FieldCatalog, error) {
 	fields := request.Names
 	if len(fields) == 0 {
 		fields = []string{"*"}
 	}
-	response, err := i.client.FieldCaps(
-		i.client.FieldCaps.WithContext(ctx),
-		i.client.FieldCaps.WithIndex(target.QueryName()),
-		i.client.FieldCaps.WithFields(fields...),
-		i.client.FieldCaps.WithIgnoreUnavailable(true),
-		i.client.FieldCaps.WithAllowNoIndices(false),
-	)
+	response, err := i.send(ctx, "field caps", func() (*opensearchapi.Response, error) {
+		return i.client.FieldCaps(
+			i.client.FieldCaps.WithContext(ctx),
+			i.client.FieldCaps.WithIndex(inspected),
+			i.client.FieldCaps.WithFields(fields...),
+			i.client.FieldCaps.WithIgnoreUnavailable(true),
+			i.client.FieldCaps.WithAllowNoIndices(false),
+		)
+	})
 	if err != nil {
-		return FieldCatalog{}, fmt.Errorf("inspect opensearch fields: %w", err)
+		return FieldCatalog{}, fmt.Errorf("inspect fields of %s: %w", inspected, err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	if response.IsError() {
-		return FieldCatalog{}, responseError("inspect opensearch fields", response.Status(), response.Body)
-	}
 	var payload struct {
 		Fields map[string]map[string]struct {
 			Searchable   bool `json:"searchable"`
@@ -304,7 +308,7 @@ func (i *Inspector) loadFields(ctx context.Context, request FieldRequest) (Field
 	}
 	formats := map[string]fieldFormat{}
 	if request.IncludeFormats {
-		formats, err = i.fieldFormats(ctx, target, request.Names)
+		formats, err = i.fieldFormats(ctx, inspected, request.Names)
 		if err != nil {
 			return FieldCatalog{}, err
 		}
@@ -326,7 +330,7 @@ func (i *Inspector) loadFields(ctx context.Context, request FieldRequest) (Field
 		}
 		return types
 	})
-	catalog := FieldCatalog{Target: target, Fields: make([]Field, 0, min(len(names), i.maxFields))}
+	catalog := FieldCatalog{Target: request.Target, Inspected: inspected, Fields: make([]Field, 0, min(len(names), i.maxFields))}
 	for _, name := range names {
 		if len(catalog.Fields) >= i.maxFields {
 			catalog.Truncated = true
@@ -365,25 +369,24 @@ type fieldFormat struct {
 	conflicting bool
 }
 
-func (i *Inspector) fieldFormats(ctx context.Context, target Target, names []string) (map[string]fieldFormat, error) {
+func (i *Inspector) fieldFormats(ctx context.Context, inspected string, names []string) (map[string]fieldFormat, error) {
 	if len(names) == 0 {
 		return nil, fmt.Errorf("named fields are required to inspect OpenSearch mapping formats")
 	}
-	response, err := i.client.Indices.GetFieldMapping(
-		names,
-		i.client.Indices.GetFieldMapping.WithContext(ctx),
-		i.client.Indices.GetFieldMapping.WithIndex(target.QueryName()),
-		i.client.Indices.GetFieldMapping.WithIgnoreUnavailable(true),
-		i.client.Indices.GetFieldMapping.WithAllowNoIndices(false),
-		i.client.Indices.GetFieldMapping.WithIncludeDefaults(true),
-	)
+	response, err := i.send(ctx, "field mapping", func() (*opensearchapi.Response, error) {
+		return i.client.Indices.GetFieldMapping(
+			names,
+			i.client.Indices.GetFieldMapping.WithContext(ctx),
+			i.client.Indices.GetFieldMapping.WithIndex(inspected),
+			i.client.Indices.GetFieldMapping.WithIgnoreUnavailable(true),
+			i.client.Indices.GetFieldMapping.WithAllowNoIndices(false),
+			i.client.Indices.GetFieldMapping.WithIncludeDefaults(true),
+		)
+	})
 	if err != nil {
-		return nil, fmt.Errorf("inspect opensearch field mappings: %w", err)
+		return nil, fmt.Errorf("inspect field mappings of %s: %w", inspected, err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	if response.IsError() {
-		return nil, responseError("inspect opensearch field mappings", response.Status(), response.Body)
-	}
 	var payload map[string]struct {
 		Mappings map[string]struct {
 			FullName string `json:"full_name"`
@@ -477,12 +480,3 @@ func validTargetKind(kind string) bool {
 }
 
 func targetKey(kind, name string) string { return kind + ":" + name }
-
-func responseError(operation, status string, body io.Reader) error {
-	data, _ := io.ReadAll(io.LimitReader(body, 4096))
-	message := strings.TrimSpace(string(data))
-	if message == "" {
-		message = status
-	}
-	return fmt.Errorf("%s failed with status %s: %s", operation, status, message)
-}
