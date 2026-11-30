@@ -17,6 +17,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	dbcontext "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/tracing"
@@ -44,6 +45,9 @@ func newSpanIndex(spans ...span) *spanIndex {
 		defer GinkgoRecover()
 		if r.Method == http.MethodHead {
 			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if opensearchtest.ServeNewestIndex(w, r) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

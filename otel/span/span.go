@@ -88,7 +88,8 @@ func Normalize(d map[string]any, o Options) (Span, error) {
 			s.ParentID = parent
 		}
 	}
-	for _, key := range []string{"attributes", "tags"} {
+	// "tag" is Jaeger's tags-as-fields object, its keys with "@" for ".".
+	for _, key := range []string{"attributes", "tags", "tag"} {
 		if err := mergeAttributes(s.Attributes, pick(d, key)); err != nil {
 			return s, fmt.Errorf("%s: %w", key, err)
 		}
@@ -112,7 +113,7 @@ func Normalize(d map[string]any, o Options) (Span, error) {
 	if err := mergeAttributes(s.Attributes, pick(d, "_span_attributes")); err != nil {
 		return s, fmt.Errorf("_span_attributes: %w", err)
 	}
-	for _, key := range []string{"resource.attributes", "process.tags", "_resource"} {
+	for _, key := range []string{"resource.attributes", "process.tags", "process.tag", "_resource"} {
 		if err := mergeAttributes(s.Resource, pick(d, key)); err != nil {
 			return s, fmt.Errorf("%s: %w", key, err)
 		}

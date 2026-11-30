@@ -51,7 +51,7 @@ func NormalizeMapped(document map[string]any, values map[string]any, units map[s
 		candidates := map[string][]string{
 			"traceId": {"trace_id", "traceId", "traceID", "trace.id"}, "spanId": {"span_id", "spanId", "spanID", "span.id"},
 			"parentId":   {"parent_id", "parentId", "parentID", "parentSpanId", "references"},
-			"attributes": {"attributes", "tags", "_span_attributes", "_attributes"}, "resource": {"resource", "resource.attributes", "process.tags", "_resource"},
+			"attributes": {"attributes", "tags", "tag", "_span_attributes", "_attributes"}, "resource": {"resource", "resource.attributes", "process.tags", "process.tag", "_resource"},
 			"service": {"service", "service_name", "serviceName", "process.serviceName"}, "operation": {"operation", "operation_name", "operationName", "name"},
 			"status": {"status", "status.code", "tag.error", "error", "otel.status_code"}, "kind": {"kind", "span.kind", "tag.span@kind"},
 		}

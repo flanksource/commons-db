@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,45 @@ type Tracer struct {
 	Samplers       map[string]sdktrace.Sampler
 	SpanProcessors []sdktrace.SpanProcessor
 	Exporter       sdktrace.SpanExporter
+	// Sampler is the root sampler for spans no entry in Samplers matches; nil samples every span.
+	Sampler sdktrace.Sampler
+}
+
+// TracerFromEnv resolves a Tracer from an explicit collector (e.g. a
+// --otel-collector flag) or the standard OTEL_* environment. ok is false when
+// no collector is configured.
+func TracerFromEnv(service, collector string, getenv func(string) string) (tracer Tracer, ok bool, err error) {
+	if collector == "" {
+		collector = getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+	}
+	if collector == "" {
+		return Tracer{}, false, nil
+	}
+	if name := getenv("OTEL_SERVICE_NAME"); name != "" {
+		service = name
+	}
+	var insecure bool
+	if v := getenv("OTEL_EXPORTER_OTLP_INSECURE"); v != "" {
+		if insecure, err = strconv.ParseBool(v); err != nil {
+			return Tracer{}, false, fmt.Errorf("OTEL_EXPORTER_OTLP_INSECURE=%q: %w", v, err)
+		}
+	}
+	return Tracer{ServiceName: service, CollectorURL: collector, Insecure: insecure}, true, nil
+}
+
+func (tracer Tracer) providerOptions(resources *resource.Resource) []sdktrace.TracerProviderOption {
+	root := tracer.Sampler
+	if root == nil {
+		root = sdktrace.AlwaysSample()
+	}
+	options := []sdktrace.TracerProviderOption{
+		sdktrace.WithSampler(NewCustomSampler(root, tracer.Samplers)),
+		sdktrace.WithResource(resources),
+	}
+	for _, processor := range tracer.SpanProcessors {
+		options = append(options, sdktrace.WithSpanProcessor(processor))
+	}
+	return options
 }
 
 func (tracer Tracer) Sample(name string, perc float64) Tracer {
@@ -82,15 +122,7 @@ func (tracer Tracer) init(newExporter func() (sdktrace.SpanExporter, error), new
 		return nil, fmt.Errorf("create opentelemetry resource: %w", err)
 	}
 
-	options := []sdktrace.TracerProviderOption{
-		sdktrace.WithSampler(NewCustomSampler(sdktrace.AlwaysSample(), tracer.Samplers)),
-		sdktrace.WithBatcher(exporter),
-		sdktrace.WithResource(resources),
-	}
-	for _, processor := range tracer.SpanProcessors {
-		options = append(options, sdktrace.WithSpanProcessor(processor))
-	}
-	provider := sdktrace.NewTracerProvider(options...)
+	provider := sdktrace.NewTracerProvider(append(tracer.providerOptions(resources), sdktrace.WithBatcher(exporter))...)
 	otel.SetTracerProvider(provider)
 
 	// Register the TraceContext propagator globally.
@@ -106,29 +138,30 @@ func (tracer Tracer) init(newExporter func() (sdktrace.SpanExporter, error), new
 	}, nil
 }
 
-// Start installs the global tracer provider and returns a shutdown that
-// flushes buffered spans before closing the exporter.
+// Start installs the global SDK tracer provider and returns a shutdown that
+// flushes buffered spans before closing the exporter. An empty CollectorURL
+// installs the provider without an exporter, so only SpanProcessors see spans.
 func (tracer Tracer) Start(ctx context.Context) (func(context.Context) error, error) {
-	client, err := tracer.client()
-	if err != nil {
-		return nil, err
-	}
-	exporter, err := otlptrace.New(ctx, client)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create opentelemetry exporter: %w", err)
-	}
 	resources, err := resource.New(ctx,
 		resource.WithAttributes(attribute.String("service.name", tracer.ServiceName)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("could not set opentelemetry resources: %w", err)
 	}
+	options := tracer.providerOptions(resources)
+	if tracer.CollectorURL != "" {
+		client, err := tracer.client()
+		if err != nil {
+			return nil, err
+		}
+		exporter, err := otlptrace.New(ctx, client)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create opentelemetry exporter: %w", err)
+		}
+		options = append(options, sdktrace.WithBatcher(exporter))
+	}
 
-	provider := sdktrace.NewTracerProvider(
-		sdktrace.WithSampler(NewCustomSampler(sdktrace.AlwaysSample(), tracer.Samplers)),
-		sdktrace.WithBatcher(exporter),
-		sdktrace.WithResource(resources),
-	)
+	provider := sdktrace.NewTracerProvider(options...)
 	otel.SetTracerProvider(provider)
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 	return provider.Shutdown, nil
