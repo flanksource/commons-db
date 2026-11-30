@@ -1,4 +1,4 @@
-package report
+package facet
 
 import (
 	"archive/tar"
@@ -21,8 +21,8 @@ var archiveSkip = map[string]bool{
 	"dist":         true,
 }
 
-// BuildArchive tars and gzips a template directory for the facet server.
-func BuildArchive(srcDir string) ([]byte, error) {
+// buildArchive tars and gzips a template directory for the facet server.
+func buildArchive(srcDir string) ([]byte, error) {
 	if strings.TrimSpace(srcDir) == "" {
 		return nil, fmt.Errorf("template directory is required")
 	}

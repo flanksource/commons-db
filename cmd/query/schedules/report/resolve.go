@@ -6,6 +6,7 @@ import (
 	"time"
 
 	dbcontext "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/facet"
 	"github.com/flanksource/commons-db/models"
 )
 
@@ -28,10 +29,10 @@ type Options struct {
 // ResolveServer picks the facet render service, preferring what the report asks
 // for and falling back to the facet.url and facet.connection properties. A zero
 // Server means none is configured and the local binary is used.
-func ResolveServer(ctx dbcontext.Context, options Options) (Server, error) {
+func ResolveServer(ctx dbcontext.Context, options Options) (facet.Server, error) {
 	server, err := resolveServer(ctx, options)
 	if err != nil {
-		return Server{}, err
+		return facet.Server{}, err
 	}
 	server.Timeout = options.Timeout
 	if server.TimestampURL == "" {
@@ -40,13 +41,13 @@ func ResolveServer(ctx dbcontext.Context, options Options) (Server, error) {
 	return server, nil
 }
 
-func resolveServer(ctx dbcontext.Context, options Options) (Server, error) {
+func resolveServer(ctx dbcontext.Context, options Options) (facet.Server, error) {
 	if options.URL != "" || options.Connection != "" {
-		server := Server{TimestampURL: options.TimestampURL}
+		server := facet.Server{TimestampURL: options.TimestampURL}
 		if options.Connection != "" {
 			resolved, err := resolveConnection(ctx, options.Connection)
 			if err != nil {
-				return Server{}, err
+				return facet.Server{}, err
 			}
 			server = resolved
 		}
@@ -59,15 +60,15 @@ func resolveServer(ctx dbcontext.Context, options Options) (Server, error) {
 	}
 
 	if url := ctx.Properties().String(PropertyURL, ""); url != "" {
-		return Server{BaseURL: url, TimestampURL: options.TimestampURL}, nil
+		return facet.Server{BaseURL: url, TimestampURL: options.TimestampURL}, nil
 	}
 	if name := ctx.Properties().String(PropertyConnection, ""); name != "" {
 		return resolveConnection(ctx, name)
 	}
-	return Server{TimestampURL: options.TimestampURL}, nil
+	return facet.Server{TimestampURL: options.TimestampURL}, nil
 }
 
-func resolveConnection(ctx dbcontext.Context, name string) (Server, error) {
+func resolveConnection(ctx dbcontext.Context, name string) (facet.Server, error) {
 	namespace := ""
 	if parts := strings.SplitN(name, "/", 2); len(parts) == 2 {
 		namespace, name = parts[0], parts[1]
@@ -75,17 +76,17 @@ func resolveConnection(ctx dbcontext.Context, name string) (Server, error) {
 
 	connection, err := ctx.GetConnection(name, namespace)
 	if err != nil {
-		return Server{}, fmt.Errorf("facet connection %q: %w", name, err)
+		return facet.Server{}, fmt.Errorf("facet connection %q: %w", name, err)
 	}
 	if connection == nil {
-		return Server{}, fmt.Errorf("facet connection %q not found", name)
+		return facet.Server{}, fmt.Errorf("facet connection %q not found", name)
 	}
 	if connection.Type != models.ConnectionTypeFacet {
-		return Server{}, fmt.Errorf("connection %q is type %q, expected %q",
+		return facet.Server{}, fmt.Errorf("connection %q is type %q, expected %q",
 			name, connection.Type, models.ConnectionTypeFacet)
 	}
 
-	return Server{
+	return facet.Server{
 		BaseURL:      connection.URL,
 		Token:        connection.Password,
 		TimestampURL: connection.Properties["timestampUrl"],

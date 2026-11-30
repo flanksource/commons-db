@@ -1,8 +1,7 @@
-package report_test
+package facet_test
 
 import (
 	"archive/tar"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -13,38 +12,30 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/flanksource/commons-db/cmd/query/schedules/report"
+	"github.com/flanksource/commons-db/facet"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
-// renderRequest is what the facet server received, unpacked.
-type renderRequest struct {
-	format    string
-	entryFile string
-	timeout   float64
-	data      map[string]any
-	archive   map[string]string
-	apiKey    string
+// recordedRender is what the facet server received, unpacked.
+type recordedRender struct {
+	options map[string]any
+	data    map[string]any
+	archive map[string]string
+	apiKey  string
 }
 
 // facetServer stands in for `facet serve`, recording the request and answering
 // the way the real one does: HTML in the body, everything else as a pointer to
 // a stored result that has to be fetched separately.
-func facetServer(format string, rendered []byte) (*httptest.Server, *renderRequest) {
-	recorded := &renderRequest{}
+func facetServer(format string, rendered []byte) (*httptest.Server, *recordedRender) {
+	recorded := &recordedRender{}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("POST /render", func(w http.ResponseWriter, r *http.Request) {
 		recorded.apiKey = r.Header.Get("X-API-Key")
 		Expect(r.ParseMultipartForm(1 << 20)).To(Succeed())
-
-		var options map[string]any
-		Expect(json.Unmarshal([]byte(r.FormValue("options")), &options)).To(Succeed())
-		recorded.format, _ = options["format"].(string)
-		recorded.entryFile, _ = options["entryFile"].(string)
-		recorded.timeout, _ = options["timeout"].(float64)
-
+		Expect(json.Unmarshal([]byte(r.FormValue("options")), &recorded.options)).To(Succeed())
 		Expect(json.Unmarshal([]byte(r.FormValue("data")), &recorded.data)).To(Succeed())
 
 		file, _, err := r.FormFile("archive")
@@ -100,28 +91,35 @@ func templateDir() string {
 	return dir
 }
 
-var _ = Describe("Rendering through the facet API", func() {
+var _ = Describe("RenderHTTP", func() {
 	var srcDir string
 
 	BeforeEach(func() { srcDir = templateDir() })
 
-	It("sends the archive, data and options, and reads HTML straight from the body", func() {
+	It("sends the archive, data and merged options, and reads HTML straight from the body", func() {
 		server, recorded := facetServer("html", []byte("<html>report</html>"))
 		defer server.Close()
 
-		rendered, err := report.RenderHTTP(context.Background(),
-			report.Server{BaseURL: server.URL, Token: "secret"},
-			map[string]any{"title": "Nightly"},
-			"html", srcDir, "Report.tsx", report.RenderOptions{Timeout: 90 * time.Second})
+		rendered, err := facet.RenderHTTP(context.Background(),
+			facet.Server{BaseURL: server.URL, Token: "secret", TimestampURL: "https://tsa.example"},
+			facet.Request{
+				SrcDir: srcDir, Entry: "Report.tsx", Format: "html",
+				Data:    map[string]any{"title": "Nightly"},
+				Options: map[string]any{"fontSize": 12},
+				Timeout: 90 * time.Second,
+			})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(string(rendered)).To(Equal("<html>report</html>"))
 
 		Expect(recorded.apiKey).To(Equal("secret"))
-		Expect(recorded.format).To(Equal("html"))
-		Expect(recorded.entryFile).To(Equal("Report.tsx"))
-		Expect(recorded.timeout).To(BeEquivalentTo(90_000), "timeout is sent in milliseconds")
+		Expect(recorded.options).To(Equal(map[string]any{
+			"format":       "html",
+			"entryFile":    "Report.tsx",
+			"timeout":      float64(90_000),
+			"timestampUrl": "https://tsa.example",
+			"fontSize":     float64(12),
+		}))
 		Expect(recorded.data).To(HaveKeyWithValue("title", "Nightly"))
-
 		Expect(recorded.archive).To(HaveKey("package.json"))
 		Expect(recorded.archive).To(HaveKey("Report.tsx"))
 		Expect(recorded.archive).ToNot(HaveKey("node_modules/react/index.js"),
@@ -130,16 +128,16 @@ var _ = Describe("Rendering through the facet API", func() {
 
 	// A PDF comes back as {"url": ...}; reading the first response as bytes
 	// would hand the caller a JSON pointer and call it a PDF.
-	It("follows the result url for a PDF", func() {
+	It("follows the result url for a PDF, timing out per the server when the request sets none", func() {
 		server, recorded := facetServer("pdf", []byte("%PDF-1.7 body"))
 		defer server.Close()
 
-		rendered, err := report.RenderHTTP(context.Background(),
-			report.Server{BaseURL: server.URL},
-			map[string]any{}, "pdf", srcDir, "Report.tsx", report.RenderOptions{})
+		rendered, err := facet.RenderHTTP(context.Background(),
+			facet.Server{BaseURL: server.URL, Timeout: 5 * time.Second},
+			facet.Request{SrcDir: srcDir, Entry: "Report.tsx", Format: "pdf", Data: map[string]any{}})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(string(rendered)).To(HavePrefix("%PDF-"))
-		Expect(recorded.format).To(Equal("pdf"))
+		Expect(recorded.options).To(HaveKeyWithValue("timeout", float64(5_000)))
 	})
 
 	It("reports the server's own error rather than a bare status", func() {
@@ -149,8 +147,8 @@ var _ = Describe("Rendering through the facet API", func() {
 		}))
 		defer server.Close()
 
-		_, err := report.RenderHTTP(context.Background(), report.Server{BaseURL: server.URL},
-			map[string]any{}, "pdf", srcDir, "Report.tsx", report.RenderOptions{})
+		_, err := facet.RenderHTTP(context.Background(), facet.Server{BaseURL: server.URL},
+			facet.Request{SrcDir: srcDir, Entry: "Report.tsx", Format: "pdf"})
 		Expect(err).To(MatchError(ContainSubstring("422")))
 		Expect(err).To(MatchError(ContainSubstring("missing export")))
 	})
@@ -161,21 +159,27 @@ var _ = Describe("Rendering through the facet API", func() {
 		}))
 		defer server.Close()
 
-		_, err := report.RenderHTTP(context.Background(), report.Server{BaseURL: server.URL},
-			map[string]any{}, "pdf", srcDir, "Report.tsx", report.RenderOptions{})
+		_, err := facet.RenderHTTP(context.Background(), facet.Server{BaseURL: server.URL},
+			facet.Request{SrcDir: srcDir, Entry: "Report.tsx", Format: "pdf"})
 		Expect(err).To(MatchError(ContainSubstring("no result url")))
 	})
-})
 
-var _ = Describe("BuildArchive", func() {
-	It("refuses a directory that is not there", func() {
-		_, err := report.BuildArchive(filepath.Join(GinkgoT().TempDir(), "absent"))
-		Expect(err).To(HaveOccurred())
-	})
-
-	It("produces a readable gzip tar", func() {
-		archive, err := report.BuildArchive(templateDir())
-		Expect(err).ToNot(HaveOccurred())
-		Expect(unpack(bytes.NewReader(archive))).To(HaveKey("package.json"))
-	})
+	DescribeTable("rejects a request the server cannot honour before sending it",
+		func(server facet.Server, mutate func(*facet.Request), message string) {
+			req := facet.Request{SrcDir: srcDir, Entry: "Report.tsx", Format: "pdf"}
+			mutate(&req)
+			_, err := facet.RenderHTTP(context.Background(), server, req)
+			Expect(err).To(MatchError(ContainSubstring(message)))
+		},
+		Entry("named runtime", facet.Server{BaseURL: "http://127.0.0.1:1"},
+			func(r *facet.Request) { r.Runtime = "report@1.2.0" }, "runtime"),
+		Entry("unknown format", facet.Server{BaseURL: "http://127.0.0.1:1"},
+			func(r *facet.Request) { r.Format = "docx" }, `format "docx"`),
+		Entry("option overriding a reserved field", facet.Server{BaseURL: "http://127.0.0.1:1"},
+			func(r *facet.Request) { r.Options = map[string]any{"entryFile": "Other.tsx"} }, "entryFile"),
+		Entry("no server", facet.Server{},
+			func(r *facet.Request) {}, "base url"),
+		Entry("missing template directory", facet.Server{BaseURL: "http://127.0.0.1:1"},
+			func(r *facet.Request) { r.SrcDir = filepath.Join(r.SrcDir, "absent") }, "absent"),
+	)
 })
