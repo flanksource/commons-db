@@ -1,0 +1,89 @@
+{
+  "$id": "exec.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "options": {
+      "properties": {
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Arguments",
+          "type": "array"
+        },
+        "command": {
+          "description": "Executable to run, resolved on PATH. It is never run through a shell",
+          "title": "Command",
+          "type": "string"
+        },
+        "dir": {
+          "description": "Defaults to a fresh temporary directory",
+          "title": "Working directory",
+          "type": "string"
+        },
+        "env": {
+          "description": "Variables set for the command",
+          "items": {
+            "properties": {
+              "name": {
+                "title": "Name",
+                "type": "string"
+              },
+              "value": {
+                "title": "Value",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "title": "Environment",
+          "type": "array"
+        },
+        "format": {
+          "default": "auto",
+          "description": "json reads exactly one value, ndjson one object per line, auto one or more values",
+          "enum": [
+            "auto",
+            "json",
+            "ndjson"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "jsonpath": {
+          "description": "Extract rows from a wrapped JSON value",
+          "title": "JSONPath",
+          "type": "string"
+        },
+        "passthroughEnv": {
+          "description": "Host variables handed to the command; the rest of the host environment is withheld",
+          "items": {
+            "type": "string"
+          },
+          "title": "Passthrough environment",
+          "type": "array"
+        },
+        "timeout": {
+          "description": "Go duration after which the command is killed, for example 30s",
+          "title": "Timeout",
+          "type": "string"
+        }
+      },
+      "title": "Options",
+      "type": "object"
+    },
+    "type": {
+      "const": "exec",
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type"
+  ],
+  "title": "Query provider: exec",
+  "type": "object"
+}
