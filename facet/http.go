@@ -1,11 +1,4 @@
-// Package report renders tabular results to HTML or PDF through facet.
-//
-// facet is a TSX/React to Chromium print pipeline with no Go SDK, so a caller
-// either POSTs to a `facet serve` instance or execs the CLI. The HTTP API is
-// preferred whenever a facet URL or connection is configured: the server keeps a
-// warm Chromium worker pool, which is the difference between a ~1.4s render and
-// a ~11s one, and keeps ~1GB of Chromium out of this process.
-package report
+package facet
 
 import (
 	"bytes"
@@ -24,57 +17,37 @@ import (
 // cut off by its own client.
 const clientTimeoutGrace = 30 * time.Second
 
-// Server is a facet render service. The zero value means none is configured and
-// rendering falls back to the local binary.
-type Server struct {
-	BaseURL      string
-	Token        string
-	TimestampURL string
-
-	// Timeout bounds the render. Zero leaves it bounded by the facet server.
-	Timeout time.Duration
-}
-
-func (s Server) Configured() bool { return s.BaseURL != "" }
-
-// RenderOptions carry the per-render knobs the archive does not.
-type RenderOptions struct {
-	TimestampURL string
-	Timeout      time.Duration
-}
-
-// RenderHTTP renders data through a facet server. srcDir is the template
-// directory; it is archived and sent with the request, so the server needs no
-// prior knowledge of the template.
-func RenderHTTP(
-	ctx context.Context,
-	server Server,
-	data any,
-	format, srcDir, entryFile string,
-	options RenderOptions,
-) ([]byte, error) {
-	archive, err := BuildArchive(srcDir)
-	if err != nil {
-		return nil, fmt.Errorf("build report archive: %w", err)
+// RenderHTTP renders through a facet server. The template directory is archived
+// and sent with the request, so the server needs no prior knowledge of it.
+// Request.Timeout wins over Server.Timeout.
+func RenderHTTP(ctx context.Context, server Server, req Request) ([]byte, error) {
+	if err := req.validate(); err != nil {
+		return nil, err
+	}
+	if server.BaseURL == "" {
+		return nil, fmt.Errorf("facet: server base url is required")
+	}
+	if req.Runtime != "" {
+		return nil, fmt.Errorf("facet: runtime %q cannot be selected over HTTP; the server has no named runtimes", req.Runtime)
+	}
+	if req.Timeout <= 0 {
+		req.Timeout = server.Timeout
 	}
 
-	body, contentType, err := renderRequest(archive, data, format, entryFile, options)
+	options, err := serverOptions(server, req)
+	if err != nil {
+		return nil, err
+	}
+	archive, err := buildArchive(req.SrcDir)
+	if err != nil {
+		return nil, fmt.Errorf("build template archive: %w", err)
+	}
+	body, contentType, err := renderRequest(archive, req.Data, options)
 	if err != nil {
 		return nil, err
 	}
 
-	client := commonshttp.NewClient().BaseURL(server.BaseURL)
-	if options.Timeout > 0 {
-		client = client.Timeout(options.Timeout + clientTimeoutGrace)
-	} else {
-		// The facet server bounds the render itself, so the client must not
-		// give up first — its own default is two minutes.
-		client = client.Timeout(0)
-	}
-	if server.Token != "" {
-		client = client.Header("X-API-Key", server.Token)
-	}
-
+	client := httpClient(server, req.Timeout)
 	response, err := client.R(ctx).Header("Content-Type", contentType).Post("/render", body)
 	if err != nil {
 		return nil, fmt.Errorf("facet render request failed: %w", err)
@@ -86,10 +59,45 @@ func RenderHTTP(
 
 	// HTML comes back as the body; every binary format comes back as a pointer
 	// to a stored result that has to be fetched separately.
-	if format == "html" {
+	if req.Format == "html" {
 		return io.ReadAll(response.Body)
 	}
 	return fetchResult(ctx, client, response)
+}
+
+func httpClient(server Server, timeout time.Duration) *commonshttp.Client {
+	client := commonshttp.NewClient().BaseURL(server.BaseURL)
+	if timeout > 0 {
+		client = client.Timeout(timeout + clientTimeoutGrace)
+	} else {
+		// The facet server bounds the render itself, so the client must not
+		// give up first — its own default is two minutes.
+		client = client.Timeout(0)
+	}
+	if server.Token != "" {
+		client = client.Header("X-API-Key", server.Token)
+	}
+	return client
+}
+
+// serverOptions builds the options JSON object: the fields this package owns,
+// merged with the caller's Options, which may not override them.
+func serverOptions(server Server, req Request) (map[string]any, error) {
+	options := map[string]any{"format": req.Format, "entryFile": req.Entry}
+	if server.TimestampURL != "" {
+		options["timestampUrl"] = server.TimestampURL
+	}
+	if req.Timeout > 0 {
+		options["timeout"] = req.Timeout.Milliseconds()
+	}
+	for key, value := range req.Options {
+		switch key {
+		case "format", "entryFile", "timestampUrl", "timeout":
+			return nil, fmt.Errorf("facet: option %q is set from the request and server, not Options", key)
+		}
+		options[key] = value
+	}
+	return options, nil
 }
 
 func fetchResult(ctx context.Context, client *commonshttp.Client, response *commonshttp.Response) ([]byte, error) {
@@ -114,34 +122,19 @@ func fetchResult(ctx context.Context, client *commonshttp.Client, response *comm
 }
 
 // renderRequest builds the multipart body facet's /render endpoint expects:
-// the template archive, the data the template is called with, and the options
-// naming the format and entry file.
-func renderRequest(
-	archive []byte,
-	data any,
-	format, entryFile string,
-	options RenderOptions,
-) (io.Reader, string, error) {
+// the template archive, the data the template is called with, and the options.
+func renderRequest(archive []byte, data any, options map[string]any) (io.Reader, string, error) {
 	encoded, err := json.Marshal(data)
 	if err != nil {
-		return nil, "", fmt.Errorf("marshal report data: %w", err)
+		return nil, "", fmt.Errorf("marshal render data: %w", err)
 	}
-
-	renderOptions := map[string]any{"format": format, "entryFile": entryFile}
-	if options.TimestampURL != "" {
-		renderOptions["timestampUrl"] = options.TimestampURL
-	}
-	if options.Timeout > 0 {
-		renderOptions["timeout"] = options.Timeout.Milliseconds()
-	}
-	encodedOptions, err := json.Marshal(renderOptions)
+	encodedOptions, err := json.Marshal(options)
 	if err != nil {
 		return nil, "", fmt.Errorf("marshal render options: %w", err)
 	}
 
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-
 	field, err := writer.CreateFormFile("archive", "report.tar.gz")
 	if err != nil {
 		return nil, "", fmt.Errorf("create archive field: %w", err)

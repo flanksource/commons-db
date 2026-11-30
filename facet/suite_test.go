@@ -1,4 +1,4 @@
-package report_test
+package facet_test
 
 import (
 	"testing"
@@ -7,7 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-func TestReport(t *testing.T) {
+func TestFacet(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "Report Suite")
+	RunSpecs(t, "Facet Suite")
 }
