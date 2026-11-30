@@ -368,6 +368,41 @@ var _ = Describe("sqlite backend batches", func() {
 		Expect(errors.Is(err, recordstore.ErrNotFound)).To(BeTrue())
 	})
 
+	It("applies a no-ledger batch without an id, deletes rows by key, and rolls back an append that would skip a row", func() {
+		keyed := func(from, to int) recordstore.BatchEntry {
+			return recordstore.BatchEntry{Op: recordstore.BatchAppend, Stream: "keyed-1", Kind: recordstoretest.KeyedKind, Rows: recordstoretest.SampleRows(from, to)}
+		}
+		apply(recordstore.Batch{NoLedger: true, Entries: []recordstore.BatchEntry{keyed(1, 3)}})
+		Expect(countWhere(`SELECT COUNT(*) FROM record_spool_batches`)).To(BeZero())
+
+		apply(recordstore.Batch{NoLedger: true, Entries: []recordstore.BatchEntry{
+			{Op: recordstore.BatchDeleteKeys, Stream: "keyed-1", Kind: recordstoretest.KeyedKind, Keys: []string{"row-001", "row-003"}},
+		}})
+		Expect(names("keyed-1")).To(Equal([]string{"row-002"}))
+		Expect(meta("keyed-1").Total).To(Equal(int64(1)))
+
+		refuse := keyed(2, 3)
+		refuse.RefuseSkips = true
+		_, err := backend.AppendBatch(ctx, recordstore.Batch{NoLedger: true, Atomic: true, Entries: []recordstore.BatchEntry{refuse}})
+		Expect(err).To(HaveOccurred())
+		Expect(names("keyed-1")).To(Equal([]string{"row-002"}), "the refused append is rolled back whole")
+		Expect(meta("keyed-1").Total).To(Equal(int64(1)))
+	})
+
+	It("reports the seq of the last append made before a time", func() {
+		apply(recordstore.Batch{ID: "b-1", Producer: producer, Entries: []recordstore.BatchEntry{appendEntry("run-1", recordstoretest.SampleRows(1, 2)...)}})
+		first := clock.Now()
+		clock.Advance(time.Minute)
+		apply(recordstore.Batch{ID: "b-2", Producer: producer, Entries: []recordstore.BatchEntry{appendEntry("run-1", recordstoretest.SampleRows(3, 3)...)}})
+
+		seq, found, err := backend.LastSeqAppendedBefore(ctx, "run-1", first.Add(time.Second))
+		Expect(err).ToNot(HaveOccurred())
+		Expect([]any{seq, found}).To(Equal([]any{int64(2), true}))
+		_, found, err = backend.LastSeqAppendedBefore(ctx, "run-1", first.Add(-time.Second))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(found).To(BeFalse())
+	})
+
 	It("refuses a batch in a derived index, which only an Indexer fills", func() {
 		index := openSQLite(filepath.Join(GinkgoT().TempDir(), "index.sqlite"), clock, recordstoretest.Schema, true)
 		DeferCleanup(index.Close)

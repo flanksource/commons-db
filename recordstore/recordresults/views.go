@@ -40,6 +40,12 @@ type ResultView struct {
 
 	// Order must end in a unique column, which is what pages it.
 	Order query.Order `yaml:"order"`
+
+	// PageSize is the rows per page a whole read of the view should take: it
+	// becomes the profile's Limits.MaxPageSize. A view re-runs its statement for
+	// every page, so a view whose statement is costly raises it. Zero keeps the
+	// default result page size; negative is refused.
+	PageSize int `yaml:"pageSize,omitempty"`
 }
 
 // RegisteredResultView is one view of a registered result type.
@@ -118,6 +124,8 @@ func indexViews(views []ResultView, baseOnly []string) (map[string]ResultView, e
 			return nil, fmt.Errorf("view name %q is reserved: every view statement declares it", view.Name)
 		case folded[strings.ToLower(view.Name)]:
 			return nil, fmt.Errorf("view name %q is declared twice; SQLite names ignore case", view.Name)
+		case view.PageSize < 0:
+			return nil, fmt.Errorf("view %q pageSize must not be negative, got %d", view.Name, view.PageSize)
 		case view.Title == "":
 			return nil, fmt.Errorf("view %q needs a title", view.Name)
 		case strings.TrimSpace(view.Query) == "":
@@ -242,9 +250,18 @@ func compileView(base query.Profile, window string, view ResultView, uses []Resu
 		Params:   append(resultParams("", ""), view.Params...),
 		Columns:  slices.Clone(view.Columns),
 		Order:    slices.Clone(view.Order),
-		Limits:   resultLimits(),
+		Limits:   viewLimits(view),
 		Output:   resultOutputs(),
 	}
+}
+
+func viewLimits(view ResultView) *query.RowLimits {
+	limits := resultLimits()
+	if view.PageSize > 0 {
+		limits.MaxPageSize = view.PageSize
+		limits.PageSize = min(limits.PageSize, view.PageSize)
+	}
+	return limits
 }
 
 // leadingWith reads past the whitespace and comments a statement opens with.

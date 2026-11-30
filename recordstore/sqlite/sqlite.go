@@ -51,6 +51,9 @@ type Options struct {
 	// change is an error, because those rows exist nowhere else.
 	Derived bool
 
+	// TrackIngestion persists counts of committed rows in minute buckets.
+	TrackIngestion bool
+
 	// Now is the clock streams are stamped and expired by. Nil is time.Now.
 	Now func() time.Time
 
@@ -75,12 +78,13 @@ type Options struct {
 
 // Backend is a recordstore.Backend over a SQLite file.
 type Backend struct {
-	database *sqlitedb.DB
-	schema   recordstore.SchemaResolver
-	ttl      time.Duration
-	derived  bool
-	now      func() time.Time
-	locks    recordstore.StreamLocks
+	database       *sqlitedb.DB
+	schema         recordstore.SchemaResolver
+	ttl            time.Duration
+	derived        bool
+	trackIngestion bool
+	now            func() time.Time
+	locks          recordstore.StreamLocks
 
 	// stopSweeper cancels the sweeper goroutine and swept reports it gone.
 	// lifecycle guards them against a Promote racing Close.
@@ -134,6 +138,7 @@ func Open(options Options) (*Backend, error) {
 	backend := &Backend{
 		database: database, schema: options.Schema, ttl: options.TTL, derived: options.Derived,
 		now: now, tables: map[string]kindTable{}, sweepInterval: options.SweepInterval, submit: options.Submit,
+		trackIngestion: options.TrackIngestion && !options.Derived,
 	}
 	if options.ReadOnly {
 		backend.readOnly.Store(true)
@@ -320,6 +325,11 @@ func (b *Backend) appendTx(ctx context.Context, tx *sql.Tx, table kindTable, str
 	meta.HighSeq, meta.UpdatedAt = result.Window.To, now
 	if err := upsertMeta(ctx, tx, meta); err != nil {
 		return recordstore.AppendResult{}, err
+	}
+	if b.trackIngestion && len(stored) > 0 {
+		if err := recordActivity(ctx, tx, now, int64(len(stored))); err != nil {
+			return recordstore.AppendResult{}, fmt.Errorf("record ingestion for stream %q: %w", stream, err)
+		}
 	}
 	return result, nil
 }

@@ -47,6 +47,25 @@ var _ = Describe("Exclusive", func() {
 })
 
 var _ = Describe("state", func() {
+	It("observes an existing ownership lock without creating a store", func() {
+		path := filepath.Join(GinkgoT().TempDir(), "records.sqlite")
+		active, err := owner.Active(path)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(active).To(BeFalse())
+		Expect(path + ".lock").NotTo(BeAnExistingFile())
+
+		release, err := owner.Exclusive(path, "test-build")
+		Expect(err).NotTo(HaveOccurred())
+		active, err = owner.Active(path)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(active).To(BeTrue())
+		Expect(release()).To(Succeed())
+
+		active, err = owner.Active(path)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(active).To(BeFalse())
+	})
+
 	It("reports a path nobody holds as having no state", func() {
 		_, found, err := owner.ReadState(filepath.Join(GinkgoT().TempDir(), "records.sqlite"))
 		Expect(err).ToNot(HaveOccurred())

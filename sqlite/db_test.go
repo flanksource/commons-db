@@ -67,6 +67,21 @@ var _ = Describe("SQLite database", func() {
 		Expect(external.QueryRow(`SELECT COUNT(*) FROM events`).Scan(new(int))).To(Succeed())
 	})
 
+	It("sizes read connections with the read cache and mmap pragmas", func() {
+		database := openTestDB(nil)
+		external, err := sql.Open("sqlite", ReadOnlyDSN(database.Path()))
+		Expect(err).ToNot(HaveOccurred())
+		DeferCleanup(external.Close)
+
+		for name, reader := range map[string]*sql.DB{"pool": database.Reader(), "dsn": external} {
+			var cacheSize, mmapSize int64
+			Expect(reader.QueryRow(`PRAGMA cache_size`).Scan(&cacheSize)).To(Succeed(), name)
+			Expect(reader.QueryRow(`PRAGMA mmap_size`).Scan(&mmapSize)).To(Succeed(), name)
+			Expect(cacheSize).To(Equal(int64(-readCacheSizeKiB)), name)
+			Expect(mmapSize).To(Equal(int64(readMmapSizeBytes)), name)
+		}
+	})
+
 	It("rejects a blank path", func() {
 		_, err := Open(Options{})
 		Expect(err).To(MatchError(ContainSubstring("database path is required")))

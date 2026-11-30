@@ -24,6 +24,15 @@ import (
 const (
 	asyncWriteBufferInterval = 100 * time.Millisecond
 	asyncWriteQueueCapacity  = 256
+
+	// readCacheSizeKiB is the per-connection page cache of a read connection.
+	// A pool holds up to 10 connections and callers keep ~20 stores open, so the
+	// lazily allocated worst case is 10 x 20 x 16 MiB = 3.2 GiB; typical use
+	// touches a few connections per store.
+	readCacheSizeKiB = 16 * 1024
+	// readMmapSizeBytes maps database files up to 1 GiB into read connections,
+	// served from the shared OS page cache rather than per-connection memory.
+	readMmapSizeBytes = 1 << 30
 )
 
 var (
@@ -358,7 +367,8 @@ func (d *DB) ReadDSN() string { return ReadOnlyDSN(d.path) }
 // ReadOnlyDSN is a query-only DSN for the SQLite file at path, for a reader
 // that must never write it, such as one partition of a merged read.
 func ReadOnlyDSN(path string) string {
-	return FileURI(path) + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
+	return fmt.Sprintf("%s?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=cache_size(-%d)&_pragma=mmap_size(%d)",
+		FileURI(path), readCacheSizeKiB, readMmapSizeBytes)
 }
 
 // FileURI is the SQLite file: URI for path. A relative path stays relative to

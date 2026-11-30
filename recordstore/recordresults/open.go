@@ -63,9 +63,20 @@ type OpenOptions struct {
 	// Register declares the result types the registry serves.
 	Register func(*Registry) error
 
+	// RecordedKinds also serves every kind a RecordSink recorded into the
+	// store, read from the sqlite file's catalog as Open finds it and again as
+	// List or Get look for a kind it does not serve yet, so a reopened store,
+	// or one another process records into, serves them all. It needs a local
+	// sqlite store, and refuses a catalog kind a result type declared that
+	// Register does not.
+	RecordedKinds bool
+
 	// Build names this build in the state published beside a store this
 	// process holds, so another process refused it can say who holds it.
 	Build string
+
+	TrackIngestion bool
+	OnQuery        func(context.Context, string)
 }
 
 // Results is an open result store: the backend captures append to, and the
@@ -116,6 +127,8 @@ func (o OpenOptions) validate() error {
 		return fmt.Errorf("result store: a positive stream ttl is required, got %s", settings.TTL)
 	case o.Register == nil:
 		return errors.New("result store: Register must declare the result types it serves")
+	case o.RecordedKinds && (o.Source != nil || settings.Backend != recordstore.BackendSQLite):
+		return errors.New("result store: RecordedKinds reads a local sqlite store's catalog; open one with no Source")
 	case o.Source != nil:
 		return nil
 	case settings.Backend == recordstore.BackendKV:
@@ -151,6 +164,7 @@ func (r *Results) open(options OpenOptions) error {
 	r.closers = append(r.closers, closerFunc(notifier.StopWatching))
 	registry, err := NewRegistry(RegistryOptions{
 		Prefix: options.Prefix, Schemas: schemas, Index: index, Source: notifier, ConnectionName: options.ConnectionName,
+		OnQuery: options.OnQuery,
 	})
 	if err != nil {
 		return err
@@ -158,6 +172,12 @@ func (r *Results) open(options OpenOptions) error {
 	r.closers = append(r.closers, registry)
 	if err := options.Register(registry); err != nil {
 		return fmt.Errorf("result store: register result types: %w", err)
+	}
+	if options.RecordedKinds {
+		registry.catalogKinds = true
+		if err := registry.recordCatalogKinds(context.Background()); err != nil {
+			return fmt.Errorf("result store: serve recorded kinds: %w", err)
+		}
 	}
 	r.Backend, r.Registry = notifier, registry
 	r.index, r.same = index, recordstore.Backend(source) == recordstore.Backend(index)
@@ -208,13 +228,17 @@ func (r *Results) DeleteStream(ctx context.Context, stream, kind string) error {
 // derived index is their owner; one indexing a source privately is a reader.
 func (r *Results) Role() owner.Role { return r.role() }
 
+// RecordsPath returns the configured SQLite path for a local results store.
+func RecordsPath(dir string) string { return filepath.Join(dir, recordsFile) }
+
 // openFiles opens the source and the index the options call for.
 func (r *Results) openFiles(options OpenOptions, schemas *recordstore.Schemas) (recordstore.Backend, *sqlite.Backend, error) {
 	settings := options.Settings
 	r.role = func() owner.Role { return owner.RoleOwner }
 	if options.Source == nil && settings.Backend == recordstore.BackendSQLite {
 		shared, err := OpenSharedSQLite(context.Background(), sqlite.Options{
-			Path: filepath.Join(settings.Dir, recordsFile), Schema: schemas.Kind, TTL: settings.TTL, SweepInterval: sweepInterval,
+			Path: RecordsPath(settings.Dir), Schema: schemas.Kind, TTL: settings.TTL, SweepInterval: sweepInterval,
+			TrackIngestion: options.TrackIngestion,
 		}, options.Build)
 		if err != nil {
 			return nil, nil, fmt.Errorf("result store: %w", err)

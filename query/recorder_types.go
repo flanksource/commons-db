@@ -139,6 +139,9 @@ type InspectionRecord struct {
 	// without disclosing what was in them.
 	Policy string `json:"policy"`
 	Key    string `json:"key"`
+	// Detail says what the entry covers, e.g. "inspected: jaeger-span-2026-11-30"
+	// for an OpenSearch mapping read through its newest index.
+	Detail string `json:"detail,omitempty"`
 
 	// ElapsedMS is what this caller waited: ~0 for a hit, the whole fill for a
 	// miss. That difference is the reason this record exists.

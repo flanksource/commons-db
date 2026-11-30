@@ -46,6 +46,9 @@ type Sample struct {
 	SQLServerProgress
 }
 
+// SampleEngine names the engine the sample was read from.
+func (s Sample) SampleEngine() string { return s.Engine }
+
 // Derive fills what follows from the server time and the row's own times:
 // elapsed (when the engine does not report it), transaction age and blocked.
 func (s *Sample) Derive(at time.Time) {
