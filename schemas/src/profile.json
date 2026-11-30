@@ -1382,6 +1382,21 @@
           "then": {
             "$ref": "profiles/cloudwatchmetrics.json"
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "exec"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "$ref": "profiles/exec.json"
+          }
         }
       ],
       "properties": {
@@ -1488,7 +1503,8 @@
             "bigquery",
             "k8s",
             "azureloganalytics",
-            "cloudwatchmetrics"
+            "cloudwatchmetrics",
+            "exec"
           ],
           "title": "Type",
           "type": "string",
@@ -1499,6 +1515,7 @@
             "clickhouse": "clickhouse",
             "cloudwatch": "aws",
             "cloudwatchmetrics": "aws",
+            "exec": "terminal",
             "gcpcloudlogging": "google-cloud",
             "http": "globe",
             "jaeger": "activity",

@@ -1,0 +1,196 @@
+package exec_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/flanksource/commons/properties"
+
+	"github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/query"
+	execprovider "github.com/flanksource/commons-db/query/providers/exec"
+	"github.com/flanksource/commons-db/types"
+)
+
+func TestExec(t *testing.T) {
+	RegisterFailHandler(Fail)
+	RunSpecs(t, "Query Exec Provider Suite")
+}
+
+const (
+	arrayOutput  = `[{"name":"dev","db":"a"},{"name":"qa","db":"b"}]`
+	ndjsonOutput = "{\"name\":\"dev\"}\n{\"name\":\"qa\"}\n"
+	nestedOutput = `{"data":{"contexts":[{"name":"dev"},{"name":"qa"}]}}`
+	objectOutput = `{"name":"dev"}`
+	secretEnv    = "COMMONS_DB_EXEC_TEST_PASSTHROUGH"
+	envValue     = "twelve-chars"
+)
+
+func run(options map[string]any) ([]query.Row, error) {
+	result, err := query.Execute(context.New(), query.Profile{
+		Name:     "exec-test",
+		Provider: query.ProviderConfig{Type: "exec", Options: options},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result.Rows, nil
+}
+
+func printf(output string, extra map[string]any) map[string]any {
+	options := map[string]any{"command": "printf", "args": []string{output}}
+	for key, value := range extra {
+		options[key] = value
+	}
+	return options
+}
+
+var _ = Describe("exec provider opt-in", func() {
+	BeforeEach(func() {
+		properties.Unset(execprovider.EnabledProperty)
+		DeferCleanup(properties.Unset, execprovider.EnabledProperty)
+	})
+
+	It("refuses to run a command until the host opts in", func() {
+		marker := filepath.Join(GinkgoT().TempDir(), "ran")
+		_, err := run(map[string]any{"command": "touch", "args": []string{marker}})
+		Expect(err).To(MatchError(ContainSubstring(execprovider.EnabledProperty)))
+		Expect(marker).ToNot(BeAnExistingFile())
+	})
+
+	It("runs once Enable opts the host in", func() {
+		execprovider.Enable()
+		rows, err := run(printf(objectOutput, nil))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveLen(1))
+	})
+
+	It("keeps an explicit opt-out over Enable", func() {
+		properties.Set(execprovider.EnabledProperty, "false")
+		execprovider.Enable()
+		_, err := run(printf(objectOutput, nil))
+		Expect(err).To(MatchError(ContainSubstring(execprovider.EnabledProperty)))
+	})
+})
+
+var _ = Describe("exec provider", func() {
+	BeforeEach(func() {
+		properties.Set(execprovider.EnabledProperty, "true")
+		DeferCleanup(properties.Unset, execprovider.EnabledProperty)
+	})
+
+	DescribeTable("parses stdout into rows",
+		func(options map[string]any, names []string) {
+			rows, err := run(options)
+			Expect(err).ToNot(HaveOccurred())
+			var got []any
+			for _, row := range rows {
+				got = append(got, row["name"])
+			}
+			Expect(got).To(HaveExactElements(toAny(names)...))
+		},
+		Entry("a json array is one row per object", printf(arrayOutput, nil), []string{"dev", "qa"}),
+		Entry("a single json object is one row", printf(objectOutput, map[string]any{"format": "json"}), []string{"dev"}),
+		Entry("ndjson is one row per line", printf(ndjsonOutput, map[string]any{"format": "ndjson"}), []string{"dev", "qa"}),
+		Entry("auto reads ndjson", printf(ndjsonOutput, nil), []string{"dev", "qa"}),
+		Entry("auto reads a single array", printf(arrayOutput, map[string]any{"format": "auto"}), []string{"dev", "qa"}),
+		Entry("jsonpath selects a nested array", printf(nestedOutput, map[string]any{"jsonpath": "$.data.contexts"}), []string{"dev", "qa"}),
+	)
+
+	It("keeps every field of an object as a row key", func() {
+		rows, err := run(printf(arrayOutput, nil))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(Equal([]query.Row{{"name": "dev", "db": "a"}, {"name": "qa", "db": "b"}}))
+	})
+
+	DescribeTable("fails loud",
+		func(options map[string]any, message string) {
+			_, err := run(options)
+			Expect(err).To(MatchError(ContainSubstring(message)))
+		},
+		Entry("a non-zero exit names the command and the exit code", map[string]any{"command": "false"}, `"false"`),
+		Entry("a failing command's stderr is reported", map[string]any{"command": "ls", "args": []string{"/commons-db-no-such-path"}}, "commons-db-no-such-path"),
+		Entry("a missing command", map[string]any{"command": "commons-db-no-such-command"}, "commons-db-no-such-command"),
+		Entry("invalid json names the command", printf("not json", nil), `"printf"`),
+		Entry("two values where json wants one", printf(ndjsonOutput, map[string]any{"format": "json"}), "exactly one"),
+		Entry("an ndjson line that is an array", printf("[{\"name\":\"dev\"}]\n", map[string]any{"format": "ndjson"}), "ndjson"),
+		Entry("a jsonpath that matches nothing", printf(objectOutput, map[string]any{"jsonpath": "$.missing"}), "matched no data"),
+		Entry("a timeout shorter than the command", map[string]any{"command": "sleep", "args": []string{"5"}, "timeout": "100ms"}, "deadline exceeded"),
+		Entry("a working directory that does not exist", printf(objectOutput, map[string]any{"dir": "/commons-db-no-such-dir"}), "commons-db-no-such-dir"),
+		Entry("a missing command option", map[string]any{}, "command is required"),
+	)
+
+	Describe("environment", func() {
+		AfterEach(func() { _ = os.Unsetenv(secretEnv) })
+
+		It("does not hand the host environment to the command", func() {
+			Expect(os.Setenv(secretEnv, envValue)).To(Succeed())
+			rows, err := run(envLength(secretEnv, nil))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(rows).To(Equal([]query.Row{{"length": float64(0)}}))
+		})
+
+		It("passes through only the named host variables", func() {
+			Expect(os.Setenv(secretEnv, envValue)).To(Succeed())
+			rows, err := run(envLength(secretEnv, map[string]any{"passthroughEnv": []string{secretEnv}}))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(rows).To(Equal([]query.Row{{"length": float64(len(envValue))}}))
+		})
+
+		It("sets declared variables", func() {
+			declared := map[string]any{"env": []map[string]any{{"name": "FROM_PROFILE", "value": envValue}}}
+			rows, err := run(envLength("FROM_PROFILE", declared))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(rows).To(Equal([]query.Row{{"length": float64(len(envValue))}}))
+		})
+
+		It("refuses stdout the shell runner redacted rather than returning corrupted rows", func() {
+			declared := map[string]any{"command": "printenv", "args": []string{"FROM_PROFILE"}, "env": []map[string]any{{"name": "FROM_PROFILE", "value": objectOutput}}}
+			_, err := run(declared)
+			Expect(err).To(MatchError(ContainSubstring("redacted")))
+		})
+	})
+
+	DescribeTable("Validate refuses what the provider would refuse",
+		func(options execprovider.ExecOptions, message string) {
+			Expect(options.Validate()).To(MatchError(ContainSubstring(message)))
+		},
+		Entry("no command", execprovider.ExecOptions{}, "command is required"),
+		Entry("an unknown format", execprovider.ExecOptions{Command: "x", Format: "yaml"}, `unsupported exec format "yaml"`),
+		Entry("a timeout that is no duration", execprovider.ExecOptions{Command: "x", Timeout: "soon"}, "invalid exec timeout"),
+		Entry("a timeout that never waits", execprovider.ExecOptions{Command: "x", Timeout: "0s"}, "must be positive"),
+	)
+
+	It("accepts a command with the default format", func() {
+		Expect(execprovider.ExecOptions{Command: "x", Env: []types.EnvVar{{Name: "A", ValueStatic: "b"}}}.Validate()).To(Succeed())
+	})
+
+	It("refuses invalid options before running anything", func() {
+		_, err := run(map[string]any{"command": "touch", "args": []string{"commons-db-exec-must-not-exist"}, "format": "yaml"})
+		Expect(err).To(MatchError(ContainSubstring("unsupported exec format")))
+		Expect("commons-db-exec-must-not-exist").ToNot(BeAnExistingFile())
+	})
+})
+
+// envLength prints the length of a variable as JSON, so a value is observed
+// without appearing in stdout, where the shell runner would redact it.
+func envLength(name string, extra map[string]any) map[string]any {
+	program := `BEGIN { printf "{\"length\":%d}", length(ENVIRON["` + name + `"]) }`
+	options := map[string]any{"command": "awk", "args": []string{program}}
+	for key, value := range extra {
+		options[key] = value
+	}
+	return options
+}
+
+func toAny(values []string) []any {
+	out := make([]any, len(values))
+	for i, value := range values {
+		out[i] = value
+	}
+	return out
+}

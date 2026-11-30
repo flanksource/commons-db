@@ -18,7 +18,7 @@ function deferredResponse() {
   return { promise, resolve };
 }
 
-function tracePage(ids: string[], next?: string) {
+function tracePage(ids: string[], next?: string, serverTiming?: string) {
   const rows = ids.map((spanId) => ({
     cells: { _trace: { kind: "code", language: "json", source: JSON.stringify({
       traceId, spanId, startedAt: "2026-01-01T00:00:00Z", service: "api",
@@ -26,7 +26,10 @@ function tracePage(ids: string[], next?: string) {
     }) } },
   }));
   return Response.json({ kind: "table", rows }, {
-    headers: next ? { "X-Has-More": "true", "X-Next-Cursor": next } : {},
+    headers: {
+      ...(next ? { "X-Has-More": "true", "X-Next-Cursor": next } : {}),
+      ...(serverTiming ? { "Server-Timing": serverTiming } : {}),
+    },
   });
 }
 
@@ -78,6 +81,25 @@ describe("useOpenTrace", () => {
     await render(`${listing}?since=now-1h`, {});
     expect(trace?.error).toMatch(/X-Max-Page-Size/);
     expect(fetchPage).not.toHaveBeenCalled();
+  });
+
+  it("reports the server time of every request that loaded the trace, summed", async () => {
+    const fetchPage = vi.fn((url: string) => {
+      const cursor = new URL(url, "https://example.com").searchParams.get("cursor");
+      if (new URL(url, "https://example.com").searchParams.has("filter.service"))
+        return Promise.resolve(tracePage(["second"], undefined, "total;dur=5"));
+      return Promise.resolve(cursor
+        ? tracePage(["second"], undefined, "total;dur=30, provider;dur=25")
+        : tracePage(["first"], "page-2", "total;dur=100, provider;dur=90"));
+    });
+    vi.stubGlobal("fetch", fetchPage);
+
+    await render(`${listing}?filter.service=api`);
+    await until(() => expect(trace?.loading).toBe(false));
+    expect(trace?.serverTiming).toEqual([
+      { name: "total", duration: 135, counters: {} },
+      { name: "provider", duration: 115, counters: {} },
+    ]);
   });
 
   it("does not apply a late response from a previous filter", async () => {

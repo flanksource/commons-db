@@ -1,6 +1,6 @@
 import type { ExecutionResponse } from "@flanksource/clicky-ui";
-import type { OtelOpenTrace } from "@flanksource/clicky-ui/data";
-import { profileSpans } from "@flanksource/clicky-ui/data";
+import type { OtelOpenTrace, ServerTimingMetric } from "@flanksource/clicky-ui/data";
+import { parseServerTiming, profileSpans, sumServerTiming } from "@flanksource/clicky-ui/data";
 import { skipToken, useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { clickyLogsRows } from "./logsProfiles";
 
@@ -69,7 +69,7 @@ export function pageUrl(url: string, cursor?: string): string {
 }
 
 /** `truncated`: the source cut this page and offers nothing after it, so the walk ends short. */
-type TracePage = { spans: Span[]; next?: string; total?: number; truncated: boolean };
+type TracePage = { spans: Span[]; next?: string; total?: number; truncated: boolean; timing: ServerTimingMetric[] };
 
 async function fetchTracePage(url: string, signal: AbortSignal): Promise<TracePage> {
   const response = await fetch(url, { headers: { Accept: "application/json+clicky" }, signal });
@@ -92,11 +92,12 @@ async function fetchTracePage(url: string, signal: AbortSignal): Promise<TracePa
     ...(next ? { next } : {}),
     ...(count && response.headers.get("X-Total-Relation") === "eq" ? { total: Number(count) } : {}),
     truncated: !next && response.headers.get("X-Truncated") === "true",
+    timing: parseServerTiming(response.headers.get("Server-Timing")),
   };
 }
 
-type TraceSpans = { spans: Span[]; next?: string; total?: number; warning?: string };
-const emptyTraceSpans: TraceSpans = { spans: [] };
+type TraceSpans = { spans: Span[]; next?: string; total?: number; warning?: string; timing: ServerTimingMetric[] };
+const emptyTraceSpans: TraceSpans = { spans: [], timing: [] };
 const traceQueryOptions = { gcTime: 0, staleTime: "static", retry: false, networkMode: "always" } as const;
 
 const failure = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -118,6 +119,7 @@ async function loadTraceSpans(
     const total = page.total ?? state.total;
     state = {
       spans,
+      timing: sumServerTiming([state.timing, page.timing]),
       ...(cursor ? { next: cursor } : {}),
       ...(total !== undefined ? { total } : {}),
       ...(page.truncated
@@ -133,16 +135,18 @@ async function loadMatchingSpans(url: string, signal: AbortSignal) {
   const ids = new Set<string>();
   let cursor: string | undefined;
   let truncated = false;
+  let timing: ServerTimingMetric[] = [];
   do {
     const page = await fetchTracePage(pageUrl(url, cursor), signal);
     signal.throwIfAborted();
+    timing = sumServerTiming([timing, page.timing]);
     for (const span of page.spans) ids.add(span.spanId);
     if (ids.size > TRACE_MATCH_LIMIT)
       throw new Error(`More than ${TRACE_MATCH_LIMIT} spans of this trace match the filters; narrow them`);
     truncated = page.truncated;
     cursor = page.next;
   } while (cursor);
-  return { ids, truncated };
+  return { ids, truncated, timing };
 }
 
 /**
@@ -205,7 +209,9 @@ function openTraceResult(
       ? "Filter matches are incomplete; some matching spans may be hidden."
       : undefined;
   const warning = [spanWarning, matchesWarning].filter(Boolean).join("\n");
+  const serverTiming = sumServerTiming([spans.timing, matchesQuery.data?.timing ?? []]);
   return {
+    ...(serverTiming.length ? { serverTiming } : {}),
     spans: spans.spans,
     ...(spans.total !== undefined ? { total: spans.total } : {}),
     loading: spansQuery.isFetching || matchesQuery.isFetching,
