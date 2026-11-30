@@ -3,7 +3,6 @@ package tracequery
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	dbcontext "github.com/flanksource/commons-db/context"
@@ -42,6 +41,9 @@ func (s Service) Search(ctx context.Context, r Request) (SearchResult, error) {
 	if err != nil {
 		return SearchResult{}, err
 	}
+	if s.Summaries != nil && s.Read == nil {
+		return SearchResult{}, fmt.Errorf("summaries need a host Read to load spans by ID")
+	}
 	if s.Read == nil {
 		queryContext, c, err := s.connection(ctx, r.Source)
 		if err != nil {
@@ -49,23 +51,12 @@ func (s Service) Search(ctx context.Context, r Request) (SearchResult, error) {
 		}
 		return SearchOpenSearch(queryContext, r, c)
 	}
-	spans, err := s.Read(ctx, r, nil)
+	if s.Summaries != nil {
+		return s.searchHostSummaries(ctx, r)
+	}
+	spans, err := s.ReadSpans(ctx, r, ReadOptions{Traces: true})
 	if err != nil {
 		return SearchResult{}, err
-	}
-	ids := []string{}
-	for _, span := range spans {
-		if inWindow(span, r) && !slices.Contains(ids, span.TraceID) {
-			ids = append(ids, span.TraceID)
-		}
-	}
-	if len(ids) > 0 {
-		full := r
-		full.From, full.Until = "", ""
-		spans, err = s.Read(ctx, full, ids)
-		if err != nil {
-			return SearchResult{}, err
-		}
 	}
 	return Search(spans, r)
 }
@@ -79,22 +70,11 @@ func (s Service) Trace(ctx context.Context, r Request, id string) (Detail, error
 	}
 	r.TraceID = id
 	r.From, r.Until = "", ""
-	spans, err := s.load(ctx, r, []string{id})
+	spans, err := s.ReadSpans(ctx, r, ReadOptions{IDs: []string{id}, OTLP: true})
 	if err != nil {
 		return Detail{}, err
 	}
 	return Trace(spans, id)
-}
-
-func (s Service) load(ctx context.Context, r Request, ids []string) ([]Span, error) {
-	if s.Read != nil {
-		return s.Read(ctx, r, ids)
-	}
-	queryContext, c, err := s.connection(ctx, r.Source)
-	if err != nil {
-		return nil, err
-	}
-	return ReadOpenSearch(queryContext, r, c, ids)
 }
 
 func (s Service) connection(ctx context.Context, source string) (dbcontext.Context, *models.Connection, error) {
@@ -124,9 +104,23 @@ func (s Service) connection(ctx context.Context, source string) (dbcontext.Conte
 	return queryContext, c, nil
 }
 
-// ReadSpans reads the spans selected by a host without assembling a search.
-func (s Service) ReadSpans(ctx context.Context, r Request, ids []string) ([]Span, error) {
-	return s.load(ctx, r, ids)
+// ReadSpans reads the spans o selects, without assembling a search. Without a
+// host Read, only o.IDs reads are supported.
+func (s Service) ReadSpans(ctx context.Context, r Request, o ReadOptions) ([]Span, error) {
+	if err := o.validate(); err != nil {
+		return nil, err
+	}
+	if s.Read != nil {
+		return s.Read(ctx, r, o)
+	}
+	if o.Traces {
+		return nil, fmt.Errorf("reading whole traces by window requires a host Read")
+	}
+	queryContext, c, err := s.connection(ctx, r.Source)
+	if err != nil {
+		return nil, err
+	}
+	return ReadOpenSearch(queryContext, r, c, o.IDs)
 }
 
 func (r Request) window(now time.Time) (Request, error) {

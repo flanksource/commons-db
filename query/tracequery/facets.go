@@ -2,7 +2,6 @@ package tracequery
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 )
 
@@ -22,23 +21,10 @@ func newFacets() *facets {
 	return &facets{byOperation: map[string][]Summary{}, byAttribute: map[string]int{}}
 }
 
-func (f *facets) add(summary Summary, root Span) {
-	f.byOperation[summary.Operation] = append(f.byOperation[summary.Operation], summary)
-	seen := map[string]bool{}
-	for _, values := range []map[string]any{root.Attributes, root.Resource} {
-		for key, value := range values {
-			switch value.(type) {
-			case string, bool, int, int32, int64, uint64, float32, float64:
-			default:
-				continue
-			}
-			text := fmt.Sprint(value)
-			if len(text) > maxAttributeValueLength || seen[key] {
-				continue
-			}
-			seen[key] = true
-			f.byAttribute[key+"="+text]++
-		}
+func (f *facets) add(trace TraceSummary) {
+	f.byOperation[trace.Operation] = append(f.byOperation[trace.Operation], trace.Summary())
+	for key, text := range trace.RootAttributes {
+		f.byAttribute[key+"="+text]++
 	}
 }
 

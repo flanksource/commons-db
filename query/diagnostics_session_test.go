@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/flanksource/commons-db/query"
+	"github.com/flanksource/commons-db/query/searchactivity"
 	"github.com/flanksource/commons-db/query/sqlactivity"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -28,7 +29,7 @@ var _ = Describe("ProviderDiagnostics server session", func() {
 		const recorded = query.DiagnosticSampleLimit + 7
 		var seen int
 		diagnostics := query.NewDiagnostics(query.DiagnosticOptions{
-			Provider: "sql", OnSample: func(sqlactivity.Sample) { seen++ },
+			Provider: "sql", OnSample: func(query.ServerSample) { seen++ },
 		})
 		for i := range recorded {
 			diagnostics.RecordSample(sqlactivity.Sample{SessionID: 4121, RequestID: int64(i)})
@@ -38,9 +39,20 @@ var _ = Describe("ProviderDiagnostics server session", func() {
 		details := diagnostics.Snapshot().Response.Details
 		Expect(seen).To(Equal(recorded))
 		Expect(details).To(HaveKeyWithValue("samplesDropped", 7))
-		samples := details["samples"].([]sqlactivity.Sample)
+		samples := details["samples"].([]query.ServerSample)
 		Expect(samples).To(HaveLen(query.DiagnosticSampleLimit))
-		Expect([]int64{samples[0].RequestID, samples[len(samples)-1].RequestID}).To(Equal([]int64{7, recorded - 1}))
+		Expect([]int64{samples[0].(sqlactivity.Sample).RequestID, samples[len(samples)-1].(sqlactivity.Sample).RequestID}).To(Equal([]int64{7, recorded - 1}))
+	})
+
+	It("hands samples of every engine to OnSample in the order they were taken", func() {
+		var seen []string
+		diagnostics := query.NewDiagnostics(query.DiagnosticOptions{
+			OnSample: func(sample query.ServerSample) { seen = append(seen, sample.SampleEngine()) },
+		})
+		diagnostics.RecordSample(sqlactivity.Sample{Engine: sqlactivity.EnginePostgres})
+		diagnostics.RecordSample(searchactivity.Sample{Engine: searchactivity.EngineOpenSearch, State: searchactivity.StateBetweenPages})
+
+		Expect(seen).To(Equal([]string{sqlactivity.EnginePostgres, searchactivity.EngineOpenSearch}))
 	})
 
 	It("records a sample error and hands it to OnSampleError", func() {
@@ -61,7 +73,7 @@ var _ = Describe("ProviderDiagnostics server session", func() {
 		},
 		Entry("nothing asked", query.DiagnosticOptions{Provider: "sql"}, false),
 		Entry("OnSession", query.DiagnosticOptions{OnSession: func(query.ServerSession) {}}, true),
-		Entry("OnSample", query.DiagnosticOptions{OnSample: func(sqlactivity.Sample) {}}, true),
+		Entry("OnSample", query.DiagnosticOptions{OnSample: func(query.ServerSample) {}}, true),
 		Entry("AutoDiagnose", query.DiagnosticOptions{AutoDiagnose: time.Second}, true),
 		Entry("AutoDiagnose from the start", query.DiagnosticOptions{AutoDiagnose: -1}, true),
 	)

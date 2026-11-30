@@ -31,6 +31,7 @@ var providerTypeIcons = map[string]string{
 	"gcpcloudlogging":   "google-cloud",
 	"k8s":               "kubernetes",
 	"azureloganalytics": "azure",
+	"exec":              "terminal",
 }
 
 // ProfileComponents returns one standalone provider-form component per
@@ -38,6 +39,13 @@ var providerTypeIcons = map[string]string{
 func ProfileComponents() map[string]Schema {
 	components := make(map[string]Schema, len(providerTypes))
 	for _, typ := range providerTypes {
+		properties := Schema{
+			"type":    Schema{"type": "string", "title": "Type", "const": typ},
+			"options": providerOptions(typ),
+		}
+		if _, connects := providerConnectionTypes[typ]; connects {
+			properties["connection"] = connectionProp(typ, providerConnectionScope)
+		}
 		components[typ] = Schema{
 			"$schema": Draft,
 			"$id":     typ + ".json",
@@ -46,11 +54,7 @@ func ProfileComponents() map[string]Schema {
 			"required": []string{
 				"type",
 			},
-			"properties": Schema{
-				"type":       Schema{"type": "string", "title": "Type", "const": typ},
-				"connection": connectionProp(typ, providerConnectionScope),
-				"options":    providerOptions(typ),
-			},
+			"properties": properties,
 		}
 	}
 	return components
@@ -78,8 +82,36 @@ func providerOptions(typ string) Schema {
 		addQueryAPIOptions(typ, props)
 	case "cloudwatch", "gcpcloudlogging", "bigquery", "k8s", "azureloganalytics":
 		addCloudLogOptions(typ, props)
+	case "exec":
+		addExecOptions(props)
 	}
 	return Schema{"type": "object", "title": "Options", "properties": props}
+}
+
+func addExecOptions(props Schema) {
+	props["command"] = strProp("Command", "Executable to run, resolved on PATH. It is never run through a shell")
+	props["args"] = Schema{"type": "array", "title": "Arguments", "items": Schema{"type": "string"}}
+	props["env"] = Schema{
+		"type": "array", "title": "Environment",
+		"description": "Variables set for the command",
+		"items": Schema{"type": "object", "required": []string{"name"}, "properties": Schema{
+			"name":  strProp("Name", ""),
+			"value": strProp("Value", ""),
+		}},
+	}
+	props["passthroughEnv"] = Schema{
+		"type": "array", "title": "Passthrough environment",
+		"description": "Host variables handed to the command; the rest of the host environment is withheld",
+		"items":       Schema{"type": "string"},
+	}
+	props["dir"] = strProp("Working directory", "Defaults to a fresh temporary directory")
+	props["format"] = Schema{
+		"type": "string", "title": "Format", "default": "auto",
+		"description": "json reads exactly one value, ndjson one object per line, auto one or more values",
+		"enum":        []string{"auto", "json", "ndjson"},
+	}
+	props["jsonpath"] = strProp("JSONPath", "Extract rows from a wrapped JSON value")
+	props["timeout"] = strProp("Timeout", "Go duration after which the command is killed, for example 30s")
 }
 
 func addDatabaseOptions(typ string, props Schema) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/flanksource/commons-db/connection/crd"
 	"github.com/flanksource/commons-db/connection/store"
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/types"
 	. "github.com/onsi/ginkgo/v2"
@@ -42,8 +43,12 @@ func mappingOf(shapes ...map[string]string) map[string]string {
 
 // serveMapping answers the inspection requests a trace read makes from
 // mapping: the _field_caps of every field or the named ones, and a named
-// field's mapping. It reports whether r was one of them.
+// field's mapping, after the newest index they are read from. It reports
+// whether r was one of them.
 func serveMapping(w http.ResponseWriter, r *http.Request, mapping map[string]string) bool {
+	if opensearchtest.ServeNewestIndex(w, r) {
+		return true
+	}
 	if strings.HasSuffix(r.URL.Path, "/_field_caps") {
 		names := strings.Split(r.URL.Query().Get("fields"), ",")
 		if names[0] == "*" {
@@ -285,7 +290,7 @@ var _ = Describe("OpenSearch trace pushdown", func() {
 		request := window
 		request.From, request.Until = "", ""
 		request.Attributes = Modes{plan + "=X": Include}
-		_, err := jaegerService(index, nil).ReadSpans(context.Background(), request, []string{"trace-a"})
+		_, err := jaegerService(index, nil).ReadSpans(context.Background(), request, ReadOptions{IDs: []string{"trace-a"}})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(toJSON(index.queries)).To(MatchJSON(`[{"terms":{"traceID":["trace-a"]}}]`))
 	})

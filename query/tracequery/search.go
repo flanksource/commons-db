@@ -82,40 +82,8 @@ func groups(spans []Span) (map[string][]Span, error) {
 	return result, nil
 }
 
-// summarize is a trace's summary and its root span: the parentless one, or the earliest.
-func summarize(spans []Span) (Summary, Span) {
-	first := spans[0]
-	start, end := first.StartedAt, first.StartedAt
-	root := first
-	services := map[string]bool{}
-	errors := 0
-	for _, span := range spans {
-		if span.StartedAt.Before(start) {
-			start = span.StartedAt
-		}
-		if finish := span.StartedAt.Add(time.Duration(span.DurationMs * float64(time.Millisecond))); finish.After(end) {
-			end = finish
-		}
-		if span.ParentID == "" && root.ParentID != "" {
-			root = span
-		} else if (span.ParentID == "" || root.ParentID != "") && span.StartedAt.Before(root.StartedAt) {
-			root = span
-		}
-		services[span.Service] = true
-		if isError(span.Status) {
-			errors++
-		}
-	}
-	result := Summary{TraceID: first.TraceID, Service: root.Service, Operation: root.Operation, StartedAt: start, DurationMs: float64(end.Sub(start)) / float64(time.Millisecond), SpanCount: len(spans), Errors: errors, Services: []string{}}
-	for service := range services {
-		result.Services = append(result.Services, service)
-	}
-	slices.Sort(result.Services)
-	return result, root
-}
-
-// inWindow reports whether span starts in the request's window and trace.
-func inWindow(span Span, r Request) bool {
+// InWindow reports whether span starts in the request's window and trace.
+func InWindow(span Span, r Request) bool {
 	if r.From != "" {
 		from, _ := time.Parse(time.RFC3339Nano, r.From)
 		if span.StartedAt.Before(from) {
@@ -131,42 +99,75 @@ func inWindow(span Span, r Request) bool {
 	return r.TraceID == "" || r.TraceID == span.TraceID
 }
 
-// passes reports whether a trace passes every filter but the root operation
-// and span-count ones, which the root operation counts leave out.
-func (r Request) passes(summary Summary, spans []Span, min, max float64) bool {
+// passes reports whether a trace passes every filter but the root operation,
+// span-count and any-span attribute ones, which the root operation counts leave
+// out or need the trace's spans.
+func (r Request) passes(summary Summary, min, max float64) bool {
 	return summary.DurationMs >= min && (r.MaxDuration == "" || summary.DurationMs <= max) &&
 		r.Services.pass(func(service string) bool { return slices.Contains(summary.Services, service) }) &&
-		r.Statuses.pass(func(status string) bool { return (status == "error") == (summary.Errors > 0) }) &&
-		r.Attributes.passAttributes(spans)
+		r.Statuses.pass(func(status string) bool { return (status == "error") == (summary.Errors > 0) })
 }
 
 // Search filters whole traces with a span in the window: by their duration,
 // services, status, any span's attributes, root operation and span count.
 func Search(spans []Span, r Request) (SearchResult, error) {
-	result := SearchResult{Traces: []Summary{}, Services: []string{}, RootOperations: []OperationStats{}, Attributes: []AttributeCount{}}
 	if err := r.validate(); err != nil {
-		return result, err
+		return emptyResult(), err
 	}
 	grouped, err := groups(spans)
 	if err != nil {
+		return emptyResult(), err
+	}
+	summaries := []TraceSummary{}
+	for _, trace := range grouped {
+		if slices.ContainsFunc(trace, func(span Span) bool { return InWindow(span, r) }) {
+			summaries = append(summaries, MergeSummary(TraceSummary{}, trace...))
+		}
+	}
+	return searchSummaries(summaries, r, func(ids []string) (map[string][]Span, error) {
+		result := map[string][]Span{}
+		for _, id := range ids {
+			result[id] = grouped[id]
+		}
+		return result, nil
+	})
+}
+
+func emptyResult() SearchResult {
+	return SearchResult{Traces: []Summary{}, Services: []string{}, RootOperations: []OperationStats{}, Attributes: []AttributeCount{}}
+}
+
+// spanLoader returns the spans of the traces ids, keyed by trace ID.
+type spanLoader func(ids []string) (map[string][]Span, error)
+
+// searchSummaries is a search over the summaries of the traces with a span in
+// r's window, shared by the in-memory and the summary-backed search. It loads
+// spans only for the any-span attribute filter.
+func searchSummaries(summaries []TraceSummary, r Request, load spanLoader) (SearchResult, error) {
+	result := emptyResult()
+	if err := r.validate(); err != nil {
 		return result, err
 	}
 	minMs, _ := duration(r.MinDuration)
 	maxMs, _ := duration(r.MaxDuration)
 	services := map[string]bool{}
-	facets := newFacets()
-	for _, trace := range grouped {
-		if !slices.ContainsFunc(trace, func(span Span) bool { return inWindow(span, r) }) {
-			continue
-		}
-		summary, root := summarize(trace)
-		for _, service := range summary.Services {
+	candidates := []TraceSummary{}
+	for _, trace := range summaries {
+		for _, service := range trace.Services {
 			services[service] = true
 		}
-		if !r.passes(summary, trace, minMs, maxMs) {
-			continue
+		if r.passes(trace.Summary(), minMs, maxMs) {
+			candidates = append(candidates, trace)
 		}
-		facets.add(summary, root)
+	}
+	candidates, err := r.filterAttributes(candidates, load)
+	if err != nil {
+		return result, err
+	}
+	facets := newFacets()
+	for _, trace := range candidates {
+		summary := trace.Summary()
+		facets.add(trace)
 		if summary.SpanCount >= r.MinSpans && r.Operations.pass(func(operation string) bool { return operation == summary.Operation }) {
 			result.Traces = append(result.Traces, summary)
 		}
@@ -234,8 +235,7 @@ func Trace(spans []Span, id string) (Detail, error) {
 			finished[id] = true
 		}
 	}
-	summary, _ := summarize(selected)
-	result := Detail{Summary: summary, Spans: selected, MissingParents: []string{}}
+	result := Detail{Summary: MergeSummary(TraceSummary{}, selected...).Summary(), Spans: selected, MissingParents: []string{}}
 	for id := range missing {
 		result.MissingParents = append(result.MissingParents, id)
 	}

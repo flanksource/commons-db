@@ -41,7 +41,7 @@ var providerTypes = []string{
 	"sql", "postgres", "mysql", "sqlserver", "clickhouse", "sqlite",
 	"http", "prometheus", "postgrest", "loki", "opensearch", "jaeger",
 	"opentelemetry", "cloudwatch", "gcpcloudlogging", "bigquery", "k8s",
-	"azureloganalytics", "cloudwatchmetrics",
+	"azureloganalytics", "cloudwatchmetrics", "exec",
 }
 
 // providerConnectionTypes maps each profile provider type to the connection
@@ -63,7 +63,7 @@ var providerConnectionTypes = map[string][]string{
 	"prometheus":    {models.ConnectionTypePrometheus},
 	"loki":          {models.ConnectionTypeLoki},
 	"opensearch":    {models.ConnectionTypeOpenSearch, models.ConnectionTypeElasticSearch},
-	"opentelemetry": {models.ConnectionTypeOpenTelemetry},
+	"opentelemetry": {models.ConnectionTypeOpenTelemetry, models.ConnectionTypeOpenSearch},
 	"jaeger":        {models.ConnectionTypeJaeger},
 
 	"cloudwatch":        {models.ConnectionTypeAWS},
