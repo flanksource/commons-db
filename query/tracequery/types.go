@@ -3,6 +3,7 @@ package tracequery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/flanksource/commons-db/connection/store"
@@ -55,6 +56,9 @@ type Summary struct {
 	SpanCount  int       `json:"spanCount"`
 	Errors     int       `json:"errors"`
 	Services   []string  `json:"services"`
+	// Session is the AI conversation the trace belongs to (gen_ai.conversation.id), so one
+	// session's agent runs can be grouped; empty for traces outside one.
+	Session string `json:"session,omitempty"`
 }
 type SearchResult struct {
 	Traces []Summary `json:"traces"`
@@ -97,6 +101,31 @@ type Service struct {
 	// for a host whose connections Connections does not hold.
 	Resolve func(context.Context, string) (dbcontext.Context, *models.Connection, error)
 	// Read replaces the connection read with a host's own spans, which a search
-	// then filters in memory.
-	Read func(context.Context, Request, []string) ([]Span, error)
+	// then filters in memory. Exactly one of o.Traces or o.IDs is set per call.
+	// With o.Traces it returns every span of every trace that has a span
+	// starting in r's window, across all of the host's stores; completeness
+	// across stores is the host's job. With o.IDs it returns exactly those
+	// traces' spans and ignores the window. o.OTLP asks for each span's native
+	// OTLP request, which only trace detail uses.
+	Read func(ctx context.Context, r Request, o ReadOptions) ([]Span, error)
+	// Summaries, when set, makes a search run over one summary per trace instead
+	// of reading every span: it returns the summary of every trace, whole across
+	// all of the host's stores, with a span starting in r's window (InWindow's
+	// meaning, not start/end overlap). Read is then called only with o.IDs, to
+	// check the any-span attribute filter against the traces that pass the rest.
+	Summaries func(ctx context.Context, r Request) ([]TraceSummary, error)
+}
+
+// ReadOptions selects the spans a host's Read returns.
+type ReadOptions struct {
+	Traces bool
+	IDs    []string
+	OTLP   bool
+}
+
+func (o ReadOptions) validate() error {
+	if o.Traces == (len(o.IDs) > 0) {
+		return fmt.Errorf("read options must set exactly one of Traces or IDs")
+	}
+	return nil
 }

@@ -30,7 +30,7 @@ var _ = Describe("trace HTTP handler", func() {
 	It("searches at its root and opens a trace below it, for its fixed source", func() {
 		at := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 		sources := []string{}
-		service := Service{Read: func(_ context.Context, r Request, _ []string) ([]Span, error) {
+		service := Service{Read: func(_ context.Context, r Request, _ ReadOptions) ([]Span, error) {
 			sources = append(sources, r.Source)
 			return []Span{
 				{TraceID: "trace-a", SpanID: "root", StartedAt: at, DurationMs: 5, Service: "checkout", Operation: "root", Status: "ok"},

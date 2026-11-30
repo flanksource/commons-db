@@ -108,7 +108,7 @@ func SearchOpenSearch(queryContext dbcontext.Context, r Request, c *models.Conne
 	if err != nil {
 		return SearchResult{}, err
 	}
-	window = slices.DeleteFunc(window, func(span Span) bool { return !inWindow(span, r) })
+	window = slices.DeleteFunc(window, func(span Span) bool { return !InWindow(span, r) })
 	ids := traceIDs(window)
 	candidates, err := source.narrow(pushdown(r, source.definition), ids)
 	if err != nil {

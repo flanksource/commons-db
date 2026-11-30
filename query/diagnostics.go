@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/flanksource/commons-db/context"
-	"github.com/flanksource/commons-db/query/sqlactivity"
+	"github.com/flanksource/commons-db/query/searchactivity"
 )
 
 const DiagnosticPreviewLimit = 256 << 10
@@ -93,14 +93,15 @@ type ProviderDiagnostics struct {
 	// The server session a statement ran on and the activity samples taken of
 	// it, written into the details by applySessionDetails. See
 	// diagnostics_session.go.
-	autoDiagnose   time.Duration
-	onSession      func(ServerSession)
-	onSample       func(sqlactivity.Sample)
-	onSampleError  func(error)
-	session        *ServerSession
-	samples        []sqlactivity.Sample
-	samplesDropped int
-	sampleError    string
+	autoDiagnose     time.Duration
+	onSession        func(ServerSession)
+	onSample         func(ServerSample)
+	onSampleError    func(error)
+	onSearchComplete func(searchactivity.Completion)
+	session          *ServerSession
+	samples          []ServerSample
+	samplesDropped   int
+	sampleError      string
 }
 
 type ProviderDiagnosticRequest struct {
@@ -164,25 +165,30 @@ type DiagnosticOptions struct {
 	// view shows the statement and its arguments while it runs.
 	OnRequest func(ProviderDiagnosticRequest)
 	// AutoDiagnose, when positive, samples the server session of a statement
-	// that has run this long, every few seconds until it ends, on a second
-	// connection; when negative it samples from the start, zero never. Each sample goes to OnSample; a sampling failure goes to
-	// OnSampleError and stops sampling without failing the statement.
+	// (or the search task of an OpenSearch walk) that has run this long, every
+	// few seconds until it ends, on a second connection; when negative it
+	// samples from the start, zero never. Each sample goes to OnSample; a
+	// sampling failure goes to OnSampleError and stops sampling without failing
+	// the statement.
 	AutoDiagnose  time.Duration
 	OnSession     func(ServerSession)
-	OnSample      func(sqlactivity.Sample)
+	OnSample      func(ServerSample)
 	OnSampleError func(error)
+	// OnSearchComplete receives the final counters after the search walk stops sampling.
+	OnSearchComplete func(searchactivity.Completion)
 }
 
 func NewDiagnostics(options DiagnosticOptions) *ProviderDiagnostics {
 	return &ProviderDiagnostics{
-		Provider:      options.Provider,
-		walk:          options.Walk,
-		detail:        options.Detail,
-		onRequest:     options.OnRequest,
-		autoDiagnose:  options.AutoDiagnose,
-		onSession:     options.OnSession,
-		onSample:      options.OnSample,
-		onSampleError: options.OnSampleError,
+		Provider:         options.Provider,
+		walk:             options.Walk,
+		detail:           options.Detail,
+		onRequest:        options.OnRequest,
+		autoDiagnose:     options.AutoDiagnose,
+		onSession:        options.OnSession,
+		onSample:         options.OnSample,
+		onSampleError:    options.OnSampleError,
+		onSearchComplete: options.OnSearchComplete,
 		Request: ProviderDiagnosticRequest{
 			Query:   options.Query,
 			Options: sanitizeDiagnosticMap(options.Options),

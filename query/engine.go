@@ -68,6 +68,13 @@ type Result struct {
 	// query ran as a program rather than as a pageable query (see BatchResult).
 	// Rows then holds the last result set with columns.
 	Batches []BatchResult `json:"batches,omitempty" yaml:"batches,omitempty"`
+
+	// Recorded reports that the execution recorded its rows into the row sink
+	// WithRowSink attached, the result having reached the sink's threshold:
+	// Rows is then empty, and RowCount and Columns are what the sink holds.
+	Recorded bool     `json:"recorded,omitempty" yaml:"recorded,omitempty"`
+	RowCount int64    `json:"rowCount,omitempty" yaml:"rowCount,omitempty"`
+	Columns  []string `json:"columns,omitempty" yaml:"columns,omitempty"`
 }
 
 // Execute runs a Profile end-to-end: resolve the supplied params, render the
@@ -131,13 +138,29 @@ func executeResolved(ctx context.Context, p Profile, resolved map[string]any, fi
 		return nil, profileError(p, err)
 	}
 
-	drained, err := drainPages(ctx, p, req)
-	operation.Finish(len(drained.Rows), err)
+	// The sink is this execution's alone: a profile the provider reads in turn
+	// (a nested profile, a context sub-query) must not write into it.
+	attached := rowSinkFrom(ctx)
+	ctx = WithRowSink(ctx, nil, RowSinkOptions{})
+	sinking := attached != nil && attached.options.Threshold != NeverRecord
+	var drained drainedPages
+	if sinking {
+		drained, err = drainToSink(ctx, p, req, attached)
+	} else {
+		drained, err = drainPages(ctx, p, req)
+	}
+	operation.Finish(max(len(drained.Rows), int(drained.RowCount)), err)
 	if err != nil {
 		return nil, err
 	}
 
-	result := &Result{Profile: p.Name, Rows: drained.Rows, Truncated: drained.Truncated, Batches: drained.Batches}
+	result := &Result{Profile: p.Name, Rows: drained.Rows, Truncated: drained.Truncated, Batches: drained.Batches, Styles: drained.Styles}
+	if drained.Recorded {
+		result.Recorded, result.RowCount, result.Columns = true, drained.RowCount, drained.Columns
+		if result.Columns == nil {
+			result.Columns = recordedColumns(p, nil)
+		}
+	}
 	if len(req.MetricMetadata.Sources) > 0 || len(req.MetricMetadata.Notices) > 0 {
 		result.Metrics = req.MetricMetadata
 	}
@@ -153,13 +176,16 @@ func executeResolved(ctx context.Context, p Profile, resolved map[string]any, fi
 		result.Context[name] = subRows
 	}
 
-	result, err = applyProcessors(ctx, p.Processors, result)
-	if err != nil {
-		return nil, profileError(p, err)
-	}
-	result.Rows, result.Styles, err = applyRowTransforms(ctx, p, result.Rows)
-	if err != nil {
-		return nil, profileError(p, err)
+	// A sink's pages already ran through the processors and row transforms.
+	if !sinking {
+		result, err = applyProcessors(ctx, p.Processors, result)
+		if err != nil {
+			return nil, profileError(p, err)
+		}
+		result.Rows, result.Styles, err = applyRowTransforms(ctx, p, result.Rows)
+		if err != nil {
+			return nil, profileError(p, err)
+		}
 	}
 	if p.Top != nil {
 		var cut bool
@@ -234,6 +260,14 @@ type drainedPages struct {
 	Rows      []Row
 	Truncated bool
 	Batches   []BatchResult
+	// Styles are the kept rows' styles, set only by a walk that already ran
+	// the row transforms (drainToSink).
+	Styles []map[string]string
+	// Recorded reports that drainToSink recorded the rows into its sink, which
+	// leaves Rows empty; RowCount and Columns are then what it recorded.
+	Recorded bool
+	RowCount int64
+	Columns  []string
 }
 
 // compareRowValues orders numbers numerically and everything else by its

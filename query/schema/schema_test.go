@@ -483,7 +483,21 @@ var _ = Describe("Profile schema", func() {
 		Expect(provider["x-discriminator"]).To(Equal("type"))
 		typeProp := provider["properties"].(schema.Schema)["type"].(schema.Schema)
 		Expect(typeProp["x-enum-display"]).To(Equal("combobox"))
-		Expect(typeProp["x-enum-icons"].(map[string]string)).To(HaveLen(19))
+		Expect(typeProp["x-enum-icons"].(map[string]string)).To(HaveLen(20))
+	})
+
+	It("describes the exec provider as connection-less", func() {
+		exec := schema.ProfileComponents()["exec"]
+		props := exec["properties"].(schema.Schema)
+		Expect(props).ToNot(HaveKey("connection"))
+		options := props["options"].(schema.Schema)["properties"].(schema.Schema)
+		for _, key := range []string{"command", "args", "env", "passthroughEnv", "dir", "format", "jsonpath", "timeout"} {
+			Expect(options).To(HaveKey(key))
+		}
+		Expect(options["format"].(schema.Schema)["enum"]).To(Equal([]string{"auto", "json", "ndjson"}))
+		Expect(schema.ProviderTypeIcon("exec")).To(Equal("terminal"))
+		_, mapped := schema.ProviderConnectionTypes("exec")
+		Expect(mapped).To(BeFalse())
 	})
 
 	It("keeps Kubernetes targets out of provider options", func() {
@@ -531,14 +545,14 @@ var _ = Describe("Profile schema", func() {
 	})
 
 	It("bundles every provider component and enriches inline URLs", func() {
-		Expect(schema.ProfileComponents()).To(HaveLen(19))
+		Expect(schema.ProfileComponents()).To(HaveLen(20))
 		source := schema.ProfileSource()
 		provider := source["properties"].(schema.Schema)["provider"].(schema.Schema)
 		firstSourceBranch := provider["allOf"].([]any)[0].(schema.Schema)
 		Expect(firstSourceBranch["then"].(schema.Schema)["$ref"]).To(HavePrefix("profiles/"))
 
 		bundled := schema.Profile()
-		Expect(bundled["$defs"].(schema.Schema)).To(HaveLen(19))
+		Expect(bundled["$defs"].(schema.Schema)).To(HaveLen(20))
 		http := bundled["$defs"].(schema.Schema)["http"].(schema.Schema)
 		options := http["properties"].(schema.Schema)["options"].(schema.Schema)
 		url := options["properties"].(schema.Schema)["url"].(schema.Schema)

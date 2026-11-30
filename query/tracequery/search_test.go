@@ -31,6 +31,22 @@ var _ = Describe("trace search", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Total).To(BeZero(), "charge runs in a trace but is not its root")
 	})
+	It("names the AI session a trace belongs to from any span's gen_ai.conversation.id, preferring the root's", func() {
+		const session, toolSession = "session-1", "session-tool"
+		spans = append(spans,
+			Span{TraceID: "trace-c", SpanID: "agent", Service: "gavel", Operation: "invoke_agent review", StartedAt: at.Add(2 * time.Second), DurationMs: 50, Status: "ok", Attributes: map[string]any{"gen_ai.conversation.id": session}},
+			Span{TraceID: "trace-c", SpanID: "tool", ParentID: "agent", Service: "gavel", Operation: "execute_tool Grep", StartedAt: at.Add(2*time.Second + time.Millisecond), DurationMs: 5, Status: "ok", Attributes: map[string]any{"gen_ai.conversation.id": toolSession}},
+			Span{TraceID: "trace-d", SpanID: "http", Service: "api", Operation: "POST /chat", StartedAt: at.Add(3 * time.Second), DurationMs: 50, Status: "ok"},
+			Span{TraceID: "trace-d", SpanID: "chat", ParentID: "http", Service: "api", Operation: "chat example-model", StartedAt: at.Add(3*time.Second + time.Millisecond), DurationMs: 40, Status: "ok", Attributes: map[string]any{"gen_ai.conversation.id": toolSession}},
+		)
+		result, err := Search(spans, Request{})
+		Expect(err).NotTo(HaveOccurred())
+		sessions := map[string]string{}
+		for _, trace := range result.Traces {
+			sessions[trace.TraceID] = trace.Session
+		}
+		Expect(sessions).To(Equal(map[string]string{"trace-a": "", "trace-b": "", "trace-c": session, "trace-d": toolSession}))
+	})
 	DescribeTable("includes are any-of, excludes reject, and attribute includes are any-of per key and all-of across keys",
 		func(request Request, want []string) {
 			result, err := Search(spans, request)

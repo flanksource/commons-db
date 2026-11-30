@@ -5,12 +5,27 @@ import (
 	"slices"
 	"time"
 
-	"github.com/flanksource/commons-db/query/sqlactivity"
+	"github.com/flanksource/commons-db/query/searchactivity"
 )
 
 // DiagnosticSampleLimit is how many server activity samples a recorder keeps;
 // older ones are counted as samplesDropped.
 const DiagnosticSampleLimit = 100
+
+// ServerSample is one server-side activity sample of a running statement:
+// sqlactivity.Sample for a SQL session, searchactivity.Sample for an
+// OpenSearch search. SampleEngine names the engine the sample describes, which
+// is what a consumer switches on to read the rest.
+type ServerSample interface {
+	SampleEngine() string
+}
+
+// RecordSearchCompletion delivers the final counters of an OpenSearch walk.
+func (d *ProviderDiagnostics) RecordSearchCompletion(completion searchactivity.Completion) {
+	if d != nil && d.onSearchComplete != nil {
+		d.onSearchComplete(completion)
+	}
+}
 
 // ServerSession is the server session a statement ran on, read on the pinned
 // connection before the statement: the SQL Server SPID, Postgres backend pid or
@@ -32,7 +47,7 @@ func (d *ProviderDiagnostics) WantsSession() bool {
 	if d == nil {
 		return false
 	}
-	return d.onSession != nil || d.onSample != nil || d.autoDiagnose != 0
+	return d.onSession != nil || d.onSample != nil || d.onSearchComplete != nil || d.autoDiagnose != 0
 }
 
 // AutoDiagnoseAfter is how long a statement runs before its session is
@@ -63,7 +78,7 @@ func (d *ProviderDiagnostics) RecordSession(session ServerSession) {
 // RecordSample hands a server activity sample of the running statement to
 // OnSample and keeps the last DiagnosticSampleLimit in
 // Response.Details["samples"].
-func (d *ProviderDiagnostics) RecordSample(sample sqlactivity.Sample) {
+func (d *ProviderDiagnostics) RecordSample(sample ServerSample) {
 	if d == nil {
 		return
 	}
