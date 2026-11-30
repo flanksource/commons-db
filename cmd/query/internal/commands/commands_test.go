@@ -114,6 +114,9 @@ var _ = Describe("New", Ordered, func() {
 			logs, _, err := root.Find([]string{"profiles", "profile-logs-" + connection})
 			Expect(err).NotTo(HaveOccurred(), "build %d", attempt)
 			Expect(logs.Name()).To(Equal("profile-logs-"+connection), "build %d", attempt)
+			alias, _, err := root.Find([]string{"logs-" + connection})
+			Expect(err).NotTo(HaveOccurred(), "build %d", attempt)
+			Expect(alias.Name()).To(Equal("logs-"+connection), "build %d", attempt)
 		}
 	})
 

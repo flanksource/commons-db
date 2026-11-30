@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	opensearchinspect "github.com/flanksource/commons-db/inspect/opensearch"
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
 )
@@ -266,6 +267,9 @@ func openSearchBackend(t *testing.T, fieldCaps string) (*httptest.Server, *map[s
 	t.Helper()
 	searched := map[string]any{}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if opensearchtest.ServeNewestIndex(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/":
@@ -366,6 +370,9 @@ func TestBrowserQueryRefusesAFilterOnAnUnmappedOpenSearchField(t *testing.T) {
 func TestBrowserQueryEncodesATimeFilterOnAnEpochMillisDateField(t *testing.T) {
 	var searches []map[string]any
 	openSearch := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if opensearchtest.ServeNewestIndex(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/":

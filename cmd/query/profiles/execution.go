@@ -187,7 +187,7 @@ func (h *execHandler) resolveExecution(w http.ResponseWriter, r *http.Request, n
 		}
 		p = overridden
 	}
-	if p.Provider.Type == "opentelemetry" && p.Provider.Connection == "" {
+	if requiresCallerConnection(p) {
 		h.writeConnectionRequired(w, name, resolved.ConnectionProfile)
 		return executionRequest{}, false
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	dbcontext "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	sqlite "github.com/flanksource/commons-db/internal/gormsqlite"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query/tracequery"
@@ -24,7 +25,7 @@ var _ = Describe("OpenSearch trace browser integration", func() {
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer GinkgoRecover()
 			w.Header().Set("Content-Type", "application/json")
-			if r.Method == http.MethodHead {
+			if r.Method == http.MethodHead || opensearchtest.ServeNewestIndex(w, r) {
 				return
 			}
 			if strings.HasSuffix(r.URL.Path, "/_field_caps") {

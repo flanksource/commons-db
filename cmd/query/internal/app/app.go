@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/flanksource/clicky/task"
@@ -73,16 +74,19 @@ func New(options Options) (*App, error) {
 	// connection's profiles, and the logs profiles need its connections.
 	var connectionService *connections.Service
 	var catalog *connectionCatalog
-	connectionLogs := connectionLogProfiles{list: func(types string) ([]*models.Connection, error) {
+	listConnections := func(options connections.ListOptions) ([]*models.Connection, error) {
 		// With no database configured there are no stored connections, only the
-		// folder and virtual ones the catalog holds.
+		// folder and virtual ones the catalog holds — unfiltered by type.
 		if !runtime.DatabaseEnabled() {
 			return catalog.ListConnections()
 		}
 		if connectionService == nil {
 			return nil, fmt.Errorf("the connection service is not open yet")
 		}
-		return connectionService.List(connections.ListOptions{Type: types})
+		return connectionService.List(options)
+	}
+	connectionLogs := connectionLogProfiles{list: func(types string) ([]*models.Connection, error) {
+		return listConnections(connections.ListOptions{Type: types})
 	}}
 	profileStore := func() (profilestore.Store, error) {
 		base, err := runtime.ProfileStore()
@@ -129,6 +133,9 @@ func New(options Options) (*App, error) {
 			connections.AddConnectionsOpenAPI, profiles.AddSessionsOpenAPI, sessions.AddTracesOpenAPI(tracePlugins.current),
 		},
 		BeforeExecute: tracePlugins.beforeExecute,
+		ListConnections: func(types []string) ([]*models.Connection, error) {
+			return listConnections(connections.ListOptions{Types: strings.Join(types, ",")})
+		},
 	})
 	if err != nil {
 		return nil, err

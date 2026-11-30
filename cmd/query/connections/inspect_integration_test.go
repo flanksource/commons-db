@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 
 	dbcontext "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	dutyKubernetes "github.com/flanksource/commons-db/kubernetes"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
@@ -29,6 +30,9 @@ func openSearchInspectionStub() *httptest.Server {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodHead {
 			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if opensearchtest.ServeNewestIndex(w, r) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

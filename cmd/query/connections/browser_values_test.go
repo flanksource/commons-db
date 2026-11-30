@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	"github.com/flanksource/commons-db/models"
 )
 
@@ -73,6 +74,9 @@ func TestServeValuesScopesToTheSuppliedSearch(t *testing.T) {
 func TestServeValuesEncodesNumericTimestampFields(t *testing.T) {
 	searched := map[string]any{}
 	openSearch := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if opensearchtest.ServeNewestIndex(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/" {
 			w.WriteHeader(http.StatusOK)
