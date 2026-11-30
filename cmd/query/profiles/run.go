@@ -24,6 +24,8 @@ type RunFlags struct {
 	Filters []string `flag:"filter" help:"Column filter as column=selection, the filter.<column> grammar: a,!b or >=now-1h (repeatable)"`
 	Sort    string   `flag:"sort" help:"Column to order by ahead of the profile's own order"`
 	Order   string   `flag:"order" help:"Direction of --sort: asc or desc"`
+
+	Connection string `flag:"connection" help:"Run against this connection instead of the profile's: connection://<namespace>/<name> or a connection id"`
 }
 
 func (RunFlags) ClickyActionFlags() {}
@@ -61,21 +63,32 @@ func (s *Service) Run(ctx context.Context, name string, options RunFlags) (*RunR
 	if err != nil {
 		return nil, err
 	}
+	queryCtx := s.queryContext(ctx, store)
+	profile := resolved.Profile
+	if options.Connection != "" {
+		if profile, err = OverrideConnection(queryCtx, profile, options.Connection); err != nil {
+			return nil, err
+		}
+	}
+	if requiresCallerConnection(profile) {
+		return nil, fmt.Errorf("profile %q names no %s connection; pass --connection connection://<namespace>/<name> or a connection id",
+			profile.Name, profile.Provider.Type)
+	}
 	params, err := parseRunInput(options)
 	if err != nil {
 		return nil, err
 	}
-	request, err := runExportRequest(resolved.Profile, options)
+	request, err := runExportRequest(profile, options)
 	if err != nil {
 		return nil, err
 	}
-	release, err := s.prepareRead(ctx, resolved.Profile, params)
+	release, err := s.prepareRead(ctx, profile, params)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 
-	response, err := exportRows(s.queryContext(ctx, store), resolved.Profile, params, request)
+	response, err := exportRows(queryCtx, profile, params, request)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +99,7 @@ func (s *Service) Run(ctx context.Context, name string, options RunFlags) (*RunR
 
 	return &RunResult{
 		Metrics:    response.metrics,
-		Profile:    resolved.Profile.Name,
+		Profile:    profile.Name,
 		Rows:       rows,
 		Limit:      request.limit,
 		Offset:     request.offset,
@@ -94,7 +107,7 @@ func (s *Service) Run(ctx context.Context, name string, options RunFlags) (*RunR
 		HasMore:    response.hasMore,
 		NextCursor: response.next,
 		Truncated:  response.truncated || overflowed,
-		columns:    resolved.Profile.Columns,
+		columns:    profile.Columns,
 	}, nil
 }
 

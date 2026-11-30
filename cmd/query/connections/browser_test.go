@@ -13,6 +13,7 @@ import (
 
 	"github.com/flanksource/commons-db/cmd/query/devtools"
 	dbcontext "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	sqlinspect "github.com/flanksource/commons-db/inspect/sql"
 	sqlite "github.com/flanksource/commons-db/internal/gormsqlite"
 	dutyKubernetes "github.com/flanksource/commons-db/kubernetes"
@@ -214,6 +215,9 @@ func TestConnectionBrowserSeparatesMissingFromUnresolvableConnections(t *testing
 
 func TestConnectionBrowserOpenSearchInspection(t *testing.T) {
 	openSearch := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if opensearchtest.ServeNewestIndex(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/":

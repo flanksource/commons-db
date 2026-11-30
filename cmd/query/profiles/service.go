@@ -13,6 +13,7 @@ import (
 	"github.com/flanksource/clicky/entity"
 	"github.com/flanksource/clicky/rpc"
 	dbcontext "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/profilestore"
 	"github.com/flanksource/commons-db/query/schema"
@@ -50,6 +51,10 @@ type Options struct {
 	OpenAPIExtensions []OpenAPIExtension
 	// BeforeExecute, when set, runs before every read of a profile's data.
 	BeforeExecute profilestore.BeforeExecuteFunc
+	// ListConnections lists the stored and file connections of the given types:
+	// what an interactive `query <profile>` offers when the profile leaves its
+	// connection to the caller.
+	ListConnections func(types []string) ([]*models.Connection, error)
 }
 
 type Service struct {
@@ -59,8 +64,11 @@ type Service struct {
 	snapshots         SnapshotService
 	openAPIExtensions []OpenAPIExtension
 	beforeExecute     profilestore.BeforeExecuteFunc
+	listConnections   func(types []string) ([]*models.Connection, error)
 	mu                sync.Mutex
-	registered        map[string]struct{}
+	// registered is every profile RegisterDynamic put in the entity registry,
+	// keyed by slug — what ExposeCommands aliases at the CLI root.
+	registered map[string]query.Profile
 }
 
 func New(options Options) (*Service, error) {
@@ -77,8 +85,9 @@ func New(options Options) (*Service, error) {
 		store: options.Store, context: options.Context, decodeBody: options.DecodeBody,
 		snapshots:         options.Snapshots,
 		beforeExecute:     options.BeforeExecute,
+		listConnections:   options.ListConnections,
 		openAPIExtensions: append([]OpenAPIExtension(nil), options.OpenAPIExtensions...),
-		registered:        map[string]struct{}{},
+		registered:        map[string]query.Profile{},
 	}, nil
 }
 
@@ -383,7 +392,8 @@ func (s *Service) Delete(ctx context.Context, name string) error {
 
 // RegisterDynamic registers one clicky dynamic entity per stored profile, which
 // is what puts each profile in the generated CLI: GenerateCLI walks the entity
-// registry, so a profile absent from it has no `query profile-<slug>` command.
+// registry, so a profile absent from it has no `query profiles profile-<slug>`
+// command — nor the `query <slug>` alias ExposeCommands adds at the root.
 //
 // The registry is a startup snapshot and cannot be otherwise — GenerateCLI has
 // already run by the time a profile is created. That is what RegisterFamily is
@@ -421,7 +431,7 @@ func (s *Service) RegisterDynamic(ctx context.Context) error {
 			return fmt.Errorf("build param filters for profile %q: %w", name, err)
 		}
 		inputBindings := append(paramBindings, runtimeBindings...)
-		if !s.markRegistered(name) {
+		if !s.markRegistered(resolved.Profile) {
 			continue
 		}
 		filters := make([]entity.NamedFilter, 0, len(bindings)+len(inputBindings))
@@ -470,14 +480,14 @@ func (s *Service) RegisterDynamic(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) markRegistered(name string) bool {
+func (s *Service) markRegistered(profile query.Profile) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	slug := slugify(name)
+	slug := slugify(profile.Name)
 	if _, ok := s.registered[slug]; ok {
 		return false
 	}
-	s.registered[slug] = struct{}{}
+	s.registered[slug] = profile
 	return true
 }
 

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	dbcontext "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	"github.com/flanksource/commons-db/otel/span/layout"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/esdsl"
@@ -25,7 +26,7 @@ var _ = Describe("Canonical query translation endpoint", func() {
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				defer GinkgoRecover()
-				if r.Method == http.MethodHead {
+				if r.Method == http.MethodHead || opensearchtest.ServeNewestIndex(w, r) {
 					return
 				}
 				if strings.Contains(r.URL.Path, "/_mapping/field/") {

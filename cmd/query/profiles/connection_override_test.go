@@ -9,6 +9,7 @@ import (
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
+	"github.com/flanksource/commons-db/query/profilestore"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -19,6 +20,7 @@ var _ = Describe("the per-run __connection override", func() {
 		"connection://OS":                      {Name: "OS", Namespace: "opensearch", Type: models.ConnectionTypeOpenSearch},
 		"connection://es":                      {Name: "es", Type: models.ConnectionTypeElasticSearch},
 		"connection://gavel":                   {Name: "gavel", Type: models.ConnectionTypePostgres},
+		"connection://traces":                  {Name: "traces", Type: models.ConnectionTypeOpenTelemetry},
 		"3f2b1c9e-0000-4000-8000-000000000001": {Name: "by-id", Type: models.ConnectionTypeOpenSearch},
 	}
 	ctx := dbcontext.New().WithConnectionResolver(func(_ dbcontext.Context, reference string) (*models.Connection, error) {
@@ -100,6 +102,61 @@ var _ = Describe("the per-run __connection override", func() {
 
 		It("does not hand the override to the profile as a template param", func() {
 			Expect(IsReservedParam("__connection")).To(BeTrue())
+		})
+	})
+
+	// `profiles run` and the `query <profile>` CLI read through Run, so a profile
+	// that leaves its connection to the caller needs --connection there too.
+	Describe("on a run", func() {
+		spans := query.Profile{Name: "spans", Provider: query.ProviderConfig{Type: "opentelemetry"}}
+
+		run := func(options RunFlags) error {
+			store, err := NewFileStore(GinkgoT().TempDir())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(store.Save(context.Background(), spans)).To(Succeed())
+			service, err := New(Options{
+				Store:      func() (profilestore.Store, error) { return store, nil },
+				Context:    func() dbcontext.Context { return ctx },
+				DecodeBody: func(_ context.Context, body map[string]any) (map[string]any, error) { return body, nil },
+			})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = service.Run(context.Background(), spans.Name, options)
+			return err
+		}
+
+		It("asks for --connection when the profile names none", func() {
+			Expect(run(RunFlags{})).To(MatchError(
+				`profile "spans" names no opentelemetry connection; pass --connection connection://<namespace>/<name> or a connection id`))
+		})
+
+		It("validates the chosen connection as the HTTP override does", func() {
+			err := run(RunFlags{Connection: "connection://gavel"})
+			Expect(err).To(BeAssignableToTypeOf(&ConnectionOverrideError{}))
+			Expect(err.(*ConnectionOverrideError).Code).To(Equal("connection_type_mismatch"))
+		})
+	})
+
+	// The opentelemetry provider reads spans straight from an OpenSearch
+	// connection, or from the one an opentelemetry connection nests; an
+	// Elasticsearch connection it would hand to the opentelemetry wrapper, which
+	// cannot read it.
+	Describe("for an opentelemetry profile", func() {
+		spans := query.Profile{Name: "spans", Provider: query.ProviderConfig{Type: "opentelemetry"}}
+
+		DescribeTable("takes the connections its provider reads spans from",
+			func(reference string) {
+				got, err := OverrideConnection(ctx, spans, reference)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(got.Provider.Connection).To(Equal(reference))
+			},
+			Entry("an opentelemetry connection", "connection://traces"),
+			Entry("an OpenSearch connection holding the spans itself", "connection://opensearch/OS"),
+		)
+
+		It("refuses an Elasticsearch connection", func() {
+			_, err := OverrideConnection(ctx, spans, "connection://es")
+			Expect(err).To(MatchError(ContainSubstring(
+				`has type "elasticsearch"; provider "opentelemetry" needs one of [opentelemetry opensearch]`)))
 		})
 	})
 })

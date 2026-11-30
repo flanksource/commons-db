@@ -13,6 +13,7 @@ import (
 	"time"
 
 	dbcontext "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	sqlite "github.com/flanksource/commons-db/internal/gormsqlite"
 	"github.com/flanksource/commons-db/models"
 	"github.com/google/uuid"
@@ -53,6 +54,9 @@ func postBrowser(t *testing.T, handler *connectionBrowserHandler, path, body str
 func compileBackend(t *testing.T, field, fieldType string) *httptest.Server {
 	t.Helper()
 	return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if opensearchtest.ServeNewestIndex(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/" {
 			w.WriteHeader(http.StatusOK)
@@ -276,6 +280,9 @@ func TestServeCompileRejectsConnectionWithoutDSL(t *testing.T) {
 func TestExecuteOpenSearchCompilesOptionsSearch(t *testing.T) {
 	var received string
 	openSearch := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if opensearchtest.ServeNewestIndex(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/" {
 			w.WriteHeader(http.StatusOK)
