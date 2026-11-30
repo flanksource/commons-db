@@ -24,6 +24,16 @@ var _ = Describe("Normalize", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(s).To(Equal(Span{TraceID: "trace-a", SpanID: "child", ParentID: "root", StartedAt: time.Date(2026, 11, 2, 10, 0, 0, 100000, time.UTC), DurationMs: 0.25, Service: "checkout", Operation: "SELECT", Status: "error", Attributes: map[string]any{"error": true}, Resource: map[string]any{"service.name": "checkout"}}))
 	})
+	It("reads Jaeger tags-as-fields from nested tag and process.tag objects", func() {
+		row := map[string]any{"traceID": "trace-a", "spanID": "span-a", "startTimeMillis": float64(1793613600000), "duration": float64(250), "operationName": "jms.createscheme.out",
+			"process": map[string]any{"serviceName": "uat-zim-api", "tag": map[string]any{"host@name": "api-0"}},
+			"tags":    []any{},
+			"tag":     map[string]any{"system@unique@id": "3D985782-B5D4-473B-BE74-52A0B1C2D3E4", "response@status_code": float64(202), "scheme@id": "G0000012"}}
+		s, err := Normalize(row, Options{Format: "jaeger"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(s.Attributes).To(Equal(map[string]any{"system.unique.id": "3D985782-B5D4-473B-BE74-52A0B1C2D3E4", "response.status_code": float64(202), "scheme.id": "G0000012"}))
+		Expect(s.Resource).To(Equal(map[string]any{"host.name": "api-0", "service.name": "uat-zim-api"}))
+	})
 	DescribeTable("rejects invalid input", func(row map[string]any) { _, err := Normalize(row, Options{}); Expect(err).To(HaveOccurred()) },
 		Entry("missing identity", map[string]any{}),
 		Entry("ambiguous duration", map[string]any{"trace_id": "t", "span_id": "s", "timestamp": "2026-11-02T10:00:00Z", "duration": 42}),
