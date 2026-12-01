@@ -1,6 +1,7 @@
 package opensearch
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -31,7 +32,9 @@ func (e *OpenSearchError) UnmappedField() bool {
 // target on one connection, so a search that finds the mapping stale can drop
 // all of them without knowing which index was inspected or which fields asked.
 func InspectionTargetPrefix(identity, target string) string {
-	return fmt.Sprintf("opensearch-target:%x/", sha256.Sum256([]byte(identity+"\x00"+target)))
+	digest := hmac.New(sha256.New, inspectionFingerprintKey)
+	_, _ = digest.Write([]byte(identity + "\x00" + target))
+	return fmt.Sprintf("opensearch-target:%x/", digest.Sum(nil))
 }
 
 // forgetStaleMapping drops what was inspected about index when err says the
