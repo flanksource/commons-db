@@ -292,8 +292,8 @@ github.com/flanksource/is-healthy v1.0.93 h1:hpXkPfMXG+zawNs0HTjc/3ZIjrW7obAPDR/
 github.com/flanksource/is-healthy v1.0.93/go.mod h1:Ee0lzss7zeLlfYOcr4r3eOUJqTD3fjVnxT5cv79UVF8=
 github.com/flanksource/sandbox-runtime v1.0.2 h1:dEaVyUpeaCAn3GOiWcNDrPguaey1Gx9eTsPAc27W3Eg=
 github.com/flanksource/sandbox-runtime v1.0.2/go.mod h1:x5Ywc1MrP3lTgmj0VUCeFJzrDZ3mBhBV4Gdc/ioV76M=
-github.com/flanksource/sqlglot-go v1.6.2 h1:AEj4cdRB42flPbBkxWeoBBx8y1ODyI8r8yl/OthPj7s=
-github.com/flanksource/sqlglot-go v1.6.2/go.mod h1:oPl24cgmSRaSHLTXTkhIqBrTdo4U6OnkYskOWSCf1Z4=
+github.com/flanksource/sqlglot-go v1.6.3 h1:QjPWn8HTouFzAkY4PrAP03r8w0tBx6pqVIHOdGhsqpM=
+github.com/flanksource/sqlglot-go v1.6.3/go.mod h1:oPl24cgmSRaSHLTXTkhIqBrTdo4U6OnkYskOWSCf1Z4=
 github.com/frankban/quicktest v1.14.6 h1:7Xjx+VpznH+oBnejlPUj8oUpdxnVs4f8XU8WnHkI4W8=
 github.com/frankban/quicktest v1.14.6/go.mod h1:4ptaffx2x8+WTWXmUCuVU6aPUX1/Mz7zb5vbUoiM6w0=
 github.com/fsnotify/fsnotify v1.10.1 h1:b0/UzAf9yR5rhf3RPm9gf3ehBPpf0oZKIjtpKrx59Ho=
