@@ -19,9 +19,9 @@ type MaintainOptions struct {
 	Owners []string
 }
 
-// Maintain expires, in every mirror under Root, the commit pins no read has
-// used for PinTTL, then runs git's gc task, each mirror under its exclusive
-// lock. A pin's last use is its pin file's mtime, refreshed by every read
+// Maintain removes, in every mirror under Root whose worktrees are idle, the
+// lock files a killed git left, expires the commit pins no read has used for
+// PinTTL, then runs git's gc task, each mirror under its exclusive lock. A pin's last use is its pin file's mtime, refreshed by every read
 // (the ref itself points at the commit, whose date says nothing of use); a
 // pin ref without a pin file has not been read since pin files existed and
 // expires. A Tree keeps no pin fresh while open, so PinTTL must exceed the
@@ -97,11 +97,31 @@ func maintainMirror(ctx context.Context, paths mirrorPaths, cutoff time.Time) (e
 		return err
 	}
 	defer func() { err = errors.Join(err, lock.Unlock()) }()
+	if err := removeStaleLocks(paths); err != nil {
+		return err
+	}
 	if err := expirePins(ctx, paths, cutoff); err != nil {
 		return err
 	}
 	_, err = run(ctx, command{dir: paths.git, args: []string{"maintenance", "run", "--task=gc", "--quiet"}})
 	return err
+}
+
+// removeStaleLocks deletes the lock files a killed git left in the mirror, which would fail its
+// garbage collection and every later write, when no git can hold them: the caller holds the
+// mirror's lock exclusively, so no fetch, pin or read runs, and no worktree is leased, so no
+// worktree commit, branch or tag writes the mirror's refs. A mirror with a leased worktree keeps
+// its locks until a later Maintain finds it idle.
+func removeStaleLocks(paths mirrorPaths) (err error) {
+	leases, err := lockIdleWorktrees(filepath.Join(paths.dir, "worktrees"))
+	if errors.Is(err, ErrCacheBusy) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlockWorktrees(leases)) }()
+	return RemoveLocks(paths.git)
 }
 
 func expirePins(ctx context.Context, paths mirrorPaths, cutoff time.Time) error {
