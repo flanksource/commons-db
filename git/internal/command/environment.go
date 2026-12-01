@@ -16,7 +16,10 @@ func Environment(config ...Config) []string {
 			env = append(env, entry)
 		}
 	}
-	config = append([]Config{{"core.hooksPath", os.DevNull}, {"commit.gpgSign", "false"}, {"tag.gpgSign", "false"}}, config...)
+	// A git that writes starts no automatic maintenance (gc.auto before git 2.29, maintenance.auto
+	// after): a repository is maintained only when a caller runs it, under its lock, as Maintain does.
+	config = append([]Config{{"core.hooksPath", os.DevNull}, {"commit.gpgSign", "false"}, {"tag.gpgSign", "false"},
+		{"gc.auto", "0"}, {"maintenance.auto", "false"}}, config...)
 	env = append(env, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_COUNT="+strconv.Itoa(len(config)))
 	for index, pair := range config {
 		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", index, pair.Key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", index, pair.Value))
