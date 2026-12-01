@@ -214,6 +214,9 @@ func (b *Backend) Promote(ctx context.Context) error {
 	b.tables = map[string]kindTable{}
 	b.tablesMu.Unlock()
 	b.readOnly.Store(false)
+	if err := b.optimize(ctx); err != nil {
+		return fmt.Errorf("promote: %w", err)
+	}
 	b.startSweeper(b.sweepInterval)
 	return nil
 }

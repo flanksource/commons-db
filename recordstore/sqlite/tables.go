@@ -48,23 +48,25 @@ func (b *Backend) Table(kind string) (sqlitetable.Table, error) {
 func (b *Backend) kindTable(kind string) (kindTable, error) {
 	b.tablesMu.Lock()
 	defer b.tablesMu.Unlock()
-	if table, ok := b.tables[kind]; ok {
-		if !table.schema.Options.Dynamic {
-			return table, nil
-		}
-		// A dynamic kind's table may have gained columns through another
-		// process, or another append here; a longer catalog is adopted again.
-		recorded, err := b.catalogColumns(context.Background(), kind)
-		if err != nil {
-			return kindTable{}, err
-		}
-		if recorded <= len(table.Columns) {
-			return table, nil
-		}
+	cached, ok := b.tables[kind]
+	if ok && !cached.schema.Options.Dynamic {
+		return cached, nil
 	}
 	schema, err := recordstore.ResolveKind(b.schema, kind)
 	if err != nil {
 		return kindTable{}, fmt.Errorf("kind %q: %w", kind, err)
+	}
+	if ok && len(schema.Columns) == len(cached.schema.Columns) {
+		// A dynamic kind's table may have gained columns through another
+		// process, or another append here; a longer catalog is adopted again,
+		// as is a schema that declares more columns (Schemas.AddColumns).
+		recorded, err := b.catalogColumns(context.Background(), kind)
+		if err != nil {
+			return kindTable{}, err
+		}
+		if recorded <= len(cached.Columns) {
+			return cached, nil
+		}
 	}
 	table, err := newKindTable(schema)
 	if err != nil {

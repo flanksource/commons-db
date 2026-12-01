@@ -168,12 +168,39 @@ var _ = Describe("RecordSink", func() {
 		}))
 	})
 
-	It("refuses to record a kind again with a column its first recording lacks", func() {
+	It("adds a column a later recording of the kind declares, keeping the rows recorded before", func() {
 		_, _, err := record(&spanProvider{typ: "sink-narrow", rows: spans(1, 200)}, "narrow", "run-1:narrow")
 		Expect(err).ToNot(HaveOccurred())
 
-		Expect(results.Registry.RecordKind("narrow", []query.ColumnDef{{Name: "id", Type: query.ColumnTypeNumber}, {Name: "extra", Type: query.ColumnTypeString}})).
-			To(MatchError(And(ContainSubstring(`"narrow"`), ContainSubstring("extra:string"))))
+		provider := &spanProvider{typ: "sink-widened", rows: []query.Row{{"id": 7, "retries": 2, "firstTime": "2026-01-02"}}}
+		query.RegisterProvider(provider)
+		widened := spanProfile(provider.typ)
+		widened.Columns = append(widened.Columns,
+			query.ColumnDef{Name: "retries", Type: query.ColumnTypeNumber, Label: "Retries"}, query.ColumnDef{Name: "firstTime", Label: "First attempt"})
+		sink, err := results.RecordSink("narrow", "run-2:narrow")
+		Expect(err).ToNot(HaveOccurred())
+		_, err = query.Execute(query.WithRowSink(ctx, sink, query.RowSinkOptions{}), widened)
+		Expect(err).ToNot(HaveOccurred())
+
+		Expect(selectAll(`SELECT stream_id, retries, firstTime FROM records_narrow ORDER BY stream_id`)).To(Equal([]map[string]any{
+			{"stream_id": "run-1:narrow", "retries": nil, "firstTime": nil},
+			{"stream_id": "run-2:narrow", "retries": int64(2), "firstTime": "2026-01-02"},
+		}))
+		served, err := results.Registry.Get(ctx, "records/narrow")
+		Expect(err).ToNot(HaveOccurred())
+		labels := map[string]string{}
+		for _, column := range served.Columns {
+			labels[column.Name] = column.Label
+		}
+		Expect(labels).To(And(HaveKeyWithValue("retries", "Retries"), HaveKeyWithValue("firstTime", "First attempt")))
+	})
+
+	It("refuses to record a kind again with a column of another type than its recording's", func() {
+		_, _, err := record(&spanProvider{typ: "sink-retyped", rows: spans(1, 200)}, "retyped", "run-1:retyped")
+		Expect(err).ToNot(HaveOccurred())
+
+		Expect(results.Registry.RecordKind("retyped", []query.ColumnDef{{Name: "id", Type: query.ColumnTypeString}})).
+			To(MatchError(And(ContainSubstring(`"retyped"`), ContainSubstring("id:string"))))
 	})
 
 	It("refuses a kind no table could be named after", func() {
