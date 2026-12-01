@@ -34,6 +34,21 @@ var _ = Describe("Normalize", func() {
 		Expect(s.Attributes).To(Equal(map[string]any{"system.unique.id": "3D985782-B5D4-473B-BE74-52A0B1C2D3E4", "response.status_code": float64(202), "scheme.id": "G0000012"}))
 		Expect(s.Resource).To(Equal(map[string]any{"host.name": "api-0", "service.name": "uat-zim-api"}))
 	})
+	DescribeTable("reads the instrumentation scope", func(extra map[string]any, scope string) {
+		row := map[string]any{"trace_id": "t", "span_id": "s", "timestamp": "2026-11-02T10:00:00Z", "duration_ms": 1.0}
+		for key, value := range extra {
+			row[key] = value
+		}
+		s, err := Normalize(row, Options{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(s.Scope).To(Equal(scope))
+	},
+		Entry("OTLP scope object", map[string]any{"scope": map[string]any{"name": "example-sdk", "version": "1.0"}}, "example-sdk"),
+		Entry("Data Prepper instrumentationScope", map[string]any{"instrumentationScope": map[string]any{"name": "example-dp"}}, "example-dp"),
+		Entry("Jaeger otel.scope.name tag", map[string]any{"tags": []any{map[string]any{"key": "otel.scope.name", "value": "example-jaeger"}}}, "example-jaeger"),
+		Entry("legacy otel.library.name tag", map[string]any{"tags": []any{map[string]any{"key": "otel.library.name", "value": "example-legacy"}}}, "example-legacy"),
+		Entry("none", map[string]any{}, ""),
+	)
 	DescribeTable("rejects invalid input", func(row map[string]any) { _, err := Normalize(row, Options{}); Expect(err).To(HaveOccurred()) },
 		Entry("missing identity", map[string]any{}),
 		Entry("ambiguous duration", map[string]any{"trace_id": "t", "span_id": "s", "timestamp": "2026-11-02T10:00:00Z", "duration": 42}),

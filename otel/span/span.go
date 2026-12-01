@@ -10,15 +10,17 @@ import (
 )
 
 type Span struct {
-	TraceID    string          `json:"traceId"`
-	SpanID     string          `json:"spanId"`
-	ParentID   string          `json:"parentId,omitempty"`
-	StartedAt  time.Time       `json:"startedAt"`
-	DurationMs float64         `json:"durationMs"`
-	Service    string          `json:"service"`
-	Operation  string          `json:"operation"`
-	Status     string          `json:"status"`
-	Kind       string          `json:"kind,omitempty"`
+	TraceID    string    `json:"traceId"`
+	SpanID     string    `json:"spanId"`
+	ParentID   string    `json:"parentId,omitempty"`
+	StartedAt  time.Time `json:"startedAt"`
+	DurationMs float64   `json:"durationMs"`
+	Service    string    `json:"service"`
+	Operation  string    `json:"operation"`
+	Status     string    `json:"status"`
+	Kind       string    `json:"kind,omitempty"`
+	// Scope is the name of the instrumentation scope (library) that recorded the span.
+	Scope      string          `json:"scope,omitempty"`
 	Attributes map[string]any  `json:"attributes,omitempty"`
 	Resource   map[string]any  `json:"resource,omitempty"`
 	OTLP       json.RawMessage `json:"otlp,omitempty"`
@@ -132,6 +134,10 @@ func Normalize(d map[string]any, o Options) (Span, error) {
 	}
 	s.Operation = text(pick(d, o.OperationField, "operation", "operation_name", "operationName", "name"))
 	s.Kind = text(pick(d, "kind", "span.kind", "tag.span@kind"))
+	s.Scope = text(pick(d, "scope.name", "instrumentationScope.name"))
+	if s.Scope == "" {
+		s.Scope = text(pick(s.Attributes, "otel.scope.name", "otel.library.name"))
+	}
 	status := ""
 	for _, field := range append(append([]string{}, o.StatusFields...), "status.code", "status", "tag.error", "error", "otel.status_code") {
 		value := pick(d, field)

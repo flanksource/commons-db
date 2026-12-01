@@ -67,11 +67,20 @@ spans:
     unit: us
 ```
 
-Listing columns are selected from canonical fields and normalized span/resource attributes. **Reset to default** restores timestamp, service, operation, duration and status, with hidden trace/span/parent IDs, without requiring a sample. Sampling does not append provider fields. Attribute columns use literal-key JSONPaths into `_span_attributes` or `_resource`, preserving names such as `http.method`. Existing raw column sources require correction or reset; there is no compatibility translation. Changes remain drafts until Save profile.
+Listing columns are selected from canonical fields and normalized span/resource attributes. **Reset to default** restores timestamp, service, operation, duration and status, with hidden trace/span/parent IDs, without requiring a sample. Sampling does not append provider fields. Attribute columns use literal-key JSONPaths into `_span_attributes` or `_resource`, preserving names such as `http.method`. A column that no sampled row has a value for never blocks saving. The preview warns about it, and the warning says whether the column has no source yet or whether its source is empty in every sampled row. Changes remain drafts until Save profile.
 
 The listing uses the profile's configured columns, labels and formats. Canonical spans travel separately in hidden `_trace` metadata, so hiding or renaming a display column does not lose waterfall or inspector details. Profile filters and paging remain available; traces can be incomplete because only loaded rows are grouped. Open a trace to see its waterfall, and select a span to inspect it. Trace and span selection are stored in the URL alongside the profile's filters.
 
-The editor previews the same listing and details from retained sample input. Mapping edits call `POST /api/v1/profile/sample/mapping` with `{ "profile": <draft>, "rows": <mappingInputRows> }`; this applies normalization, aliases and columns without querying the provider. The response includes pre-alias `normalizedRows`, the normalized `availableColumns` catalogue, mapped `rows`, `resultColumns`, and the formatted Clicky `document`. Run a new sample after changing the source query or processors. Direct canonical source mappings also resolve backend filter fields; computed mappings require an explicit backend filter field.
+The editor previews the same listing and details from retained sample input. Every `POST /api/v1/profile/sample` response carries a `sampleId`, and the server keeps that sample's `mappingInputRows`. Mapping edits call `POST /api/v1/profile/sample/mapping` with `{ "profile": <draft>, "sampleId": <sampleId> }`, so each edit sends only the draft, however large the sampled documents are. To map rows that came from somewhere other than a sample, such as one value previewed as each data type, send `rows` in place of `sampleId`. The call applies normalization, aliases and columns without querying the provider. The response includes:
+
+- pre-alias `normalizedRows`
+- the normalized `availableColumns` catalogue
+- mapped `rows`
+- `resultColumns`
+- the formatted Clicky `document`
+- `unresolvedColumns`, each with a `reason`: `no_source` or `no_value`
+
+A sample stays retained for 30 minutes after its last preview, within a shared 256 MiB budget. After that the mapping call answers `410` with code `sample_expired`, and the editor samples again. Sample endpoint errors are JSON with a `code`: a body over the 2 MiB request limit answers `413` with code `payload_too_large` and `context.limitBytes`. Run a new sample after changing the source query or processors. Direct canonical source mappings also resolve backend filter fields; computed mappings require an explicit backend filter field.
 
 For local sibling-source verification, run `make -C cmd/query build UI_BUILD_MODE=development PNPM='corepack pnpm@11.22.0'`, then `.bin/query serve -p 8086 --dev`. Production builds use the published clicky-ui package.
 

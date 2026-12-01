@@ -59,6 +59,11 @@ type Summary struct {
 	// Session is the AI conversation the trace belongs to (gen_ai.conversation.id), so one
 	// session's agent runs can be grouped; empty for traces outside one.
 	Session string `json:"session,omitempty"`
+	// Scope is the root span's instrumentation scope; Tags are its scalar span
+	// attributes and ProcessTags its scalar resource attributes, as text.
+	Scope       string            `json:"scope,omitempty"`
+	Tags        map[string]string `json:"tags,omitempty"`
+	ProcessTags map[string]string `json:"processTags,omitempty"`
 }
 type SearchResult struct {
 	Traces []Summary `json:"traces"`
@@ -70,6 +75,18 @@ type SearchResult struct {
 	RootOperations []OperationStats `json:"rootOperations"`
 	// Attributes suggest values of those traces' root spans, most frequent first.
 	Attributes []AttributeCount `json:"attributes"`
+	// Truncated is set when the attribute filter stopped at its span limit, so
+	// older candidate traces were never checked and the result may miss them.
+	Truncated *Truncation `json:"truncated,omitempty"`
+}
+
+// Truncation is how far the any-span attribute filter got before its span limit.
+type Truncation struct {
+	// SpanLimit is the most spans the filter loads for one search.
+	SpanLimit int `json:"spanLimit"`
+	// CheckedTraces of CandidateTraces, newest first, had their spans checked.
+	CheckedTraces   int `json:"checkedTraces"`
+	CandidateTraces int `json:"candidateTraces"`
 }
 
 // OperationStats are the traces of one root operation.

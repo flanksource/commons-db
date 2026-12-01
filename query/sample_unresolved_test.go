@@ -23,7 +23,35 @@ var _ = Describe("Unresolved sample columns", func() {
 		}}
 		result, err := PreviewMapping(context.New(), profile, []Row{spanRow()})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(result.UnresolvedColumns).To(Equal([]string{"missing", "unmatched"}))
+		Expect(result.UnresolvedColumns).To(Equal([]UnresolvedColumn{
+			{Name: "missing", Reason: UnresolvedNoValue},
+			{Name: "unmatched", Reason: UnresolvedNoValue},
+		}))
+	})
+
+	It("says a column that declares nothing to read has no source, rather than that the data lacks it", func() {
+		added := "column_7"
+		profile := Profile{Columns: []ColumnDef{{Name: "id"}, {Name: added, Type: ColumnTypeString}}}
+		result, err := PreviewMapping(context.New(), profile, []Row{{"id": 1}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.UnresolvedColumns).To(Equal([]UnresolvedColumn{{Name: added, Reason: UnresolvedNoSource}}))
+	})
+
+	It("reports an expression that is null in every row as reading nothing, not as lacking a source", func() {
+		profile := Profile{Columns: []ColumnDef{{Name: "owner", CEL: "has(row.owner) ? row.owner : null"}}}
+		result, err := PreviewMapping(context.New(), profile, []Row{{"id": 1}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.UnresolvedColumns).To(Equal([]UnresolvedColumn{{Name: "owner", Reason: UnresolvedNoValue}}))
+	})
+
+	It("treats a column an alias produces as having a source", func() {
+		profile := Profile{
+			Aliases: []AliasDef{{Name: "owner", CEL: "has(row.owner) ? row.owner : null"}},
+			Columns: []ColumnDef{{Name: "owner"}},
+		}
+		result, err := PreviewMapping(context.New(), profile, []Row{{"id": 1}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.UnresolvedColumns).To(Equal([]UnresolvedColumn{{Name: "owner", Reason: UnresolvedNoValue}}))
 	})
 
 	It("counts a column resolved when any sampled row has it, so a sparse field is not reported", func() {
@@ -49,6 +77,6 @@ var _ = Describe("Unresolved sample columns", func() {
 			Columns: []ColumnDef{{Name: "id"}, {Name: "title", Source: "name"}, {Name: "owner"}},
 		}, SampleOptions{Page: PageRequest{Limit: 10}})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(result.UnresolvedColumns).To(Equal([]string{"owner"}))
+		Expect(result.UnresolvedColumns).To(Equal([]UnresolvedColumn{{Name: "owner", Reason: UnresolvedNoSource}}))
 	})
 })
