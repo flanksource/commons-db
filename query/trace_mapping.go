@@ -31,7 +31,7 @@ type MappingPreview struct {
 	ResultColumns    []ResultColumn  `json:"resultColumns"`
 	Document         json.RawMessage `json:"document"`
 	// UnresolvedColumns are the declared columns no mapped row has a value for.
-	UnresolvedColumns []string `json:"unresolvedColumns,omitempty"`
+	UnresolvedColumns []UnresolvedColumn `json:"unresolvedColumns,omitempty"`
 }
 
 // PreviewMapping evaluates an authoring draft against retained sample input without querying a provider.
@@ -66,6 +66,6 @@ func PreviewMapping(ctx context.Context, profile Profile, rows []Row) (*MappingP
 	}
 	return &MappingPreview{
 		NormalizedRows: normalized, AvailableColumns: SpanColumns(normalized), Rows: mapped, ResultColumns: columns,
-		Document: json.RawMessage(document), UnresolvedColumns: unresolvedColumns(profile.Columns, mapped),
+		Document: json.RawMessage(document), UnresolvedColumns: unresolvedColumns(profile, mapped),
 	}, nil
 }

@@ -121,6 +121,24 @@ var _ = Describe("trace summaries", func() {
 		}
 	})
 
+	It("lists the root span's scope, its scalar span attributes as tags and its resource attributes as process tags, whatever the merge order", func() {
+		trace := []Span{
+			{TraceID: "p", SpanID: "root", Service: "web", Operation: "GET /", StartedAt: at, DurationMs: 10, Scope: "example-http",
+				Attributes: map[string]any{"http.method": "GET", "http.status_code": int64(200), "nested": map[string]any{"a": 1}},
+				Resource:   map[string]any{"service.name": "web", "host.name": "web-0"}},
+			{TraceID: "p", SpanID: "child", ParentID: "root", Service: "db", Operation: "query", StartedAt: at.Add(time.Millisecond), DurationMs: 2, Scope: "example-sql",
+				Attributes: map[string]any{"db.system": "postgresql"}, Resource: map[string]any{"service.name": "db"}},
+		}
+		for _, order := range permutations(trace) {
+			summary := MergeSummary(TraceSummary{}, order...).Summary()
+			Expect([]any{summary.Scope, summary.Tags, summary.ProcessTags}).To(Equal([]any{
+				"example-http",
+				map[string]string{"http.method": "GET", "http.status_code": "200"},
+				map[string]string{"service.name": "web", "host.name": "web-0"},
+			}))
+		}
+	})
+
 	It("refuses to merge spans of another trace", func() {
 		Expect(func() {
 			MergeSummary(MergeSummary(TraceSummary{}, tied...), Span{TraceID: "other", SpanID: "x", StartedAt: at})
@@ -207,5 +225,50 @@ var _ = Describe("trace summaries", func() {
 			_, err := Service{Summaries: func(context.Context, Request) ([]TraceSummary, error) { return nil, nil }}.Search(context.Background(), Request{})
 			Expect(err).To(HaveOccurred())
 		})
+
+		It("checks attributes on the newest traces that fit the span limit, in reads within it, and reports the rest as truncated", func() {
+			const limit, perTrace = 7, 3
+			var traces []Span
+			for i := range 4 {
+				id := fmt.Sprintf("limited-%d", i)
+				start := at.Add(time.Duration(i) * time.Minute)
+				traces = append(traces,
+					Span{TraceID: id, SpanID: "root", Operation: "op", StartedAt: start, DurationMs: 1, Status: "ok", Attributes: map[string]any{"k": "v"}},
+					Span{TraceID: id, SpanID: "a", ParentID: "root", StartedAt: start, DurationMs: 1, Status: "ok"},
+					Span{TraceID: id, SpanID: "b", ParentID: "root", StartedAt: start, DurationMs: 1, Status: "ok"},
+				)
+			}
+			summaries := summariesOf(traces, Request{})
+			grouped, err := groups(traces)
+			Expect(err).NotTo(HaveOccurred())
+			var reads []int
+			load := func(ids []string) (map[string][]Span, error) {
+				result, loaded := map[string][]Span{}, 0
+				for _, id := range ids {
+					result[id] = grouped[id]
+					loaded += len(grouped[id])
+				}
+				reads = append(reads, loaded)
+				return result, nil
+			}
+			result, err := searchSummaries(summaries, Request{Attributes: Modes{"k=v": Include}}, load, limit)
+			Expect(err).NotTo(HaveOccurred())
+			Expect([]any{listedIDs(result.Traces), result.Truncated, reads}).To(Equal([]any{
+				[]string{"limited-3", "limited-2"},
+				&Truncation{SpanLimit: limit, CheckedTraces: 2, CandidateTraces: 4},
+				[]int{2 * perTrace},
+			}))
+			unfiltered, err := searchSummaries(summaries, Request{}, load, limit)
+			Expect(err).NotTo(HaveOccurred())
+			Expect([]any{len(unfiltered.Traces), unfiltered.Truncated}).To(Equal([]any{4, (*Truncation)(nil)}))
+		})
 	})
 })
+
+func listedIDs(traces []Summary) []string {
+	ids := make([]string, len(traces))
+	for i, trace := range traces {
+		ids[i] = trace.TraceID
+	}
+	return ids
+}

@@ -49,6 +49,7 @@ import { useConnectionSelection, useProfileSource } from "./connectionSelection"
 import { surfaceLockedValues } from "./surfaceLockedValues";
 import { profileConnectionSurfaceFilter } from "./profileConnectionFilter";
 import { ProfileSourceCrumb } from "./profileSource";
+import { RefreshButton } from "./refreshAction";
 import { useProfiles } from "./profilesQuery";
 import { useMemo } from "react";
 
@@ -179,6 +180,7 @@ function Explorer() {
               <>
                 <EditProfileButton client={client} surfaceKey={surfaceKey} />
                 <ProfileSourceCrumb surfaceKey={surfaceKey} />
+                <RefreshButton />
               </>
             ) : null
           }

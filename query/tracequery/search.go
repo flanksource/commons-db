@@ -124,13 +124,14 @@ func Search(spans []Span, r Request) (SearchResult, error) {
 			summaries = append(summaries, MergeSummary(TraceSummary{}, trace...))
 		}
 	}
+	// The spans are already in memory, so the attribute filter checks them all.
 	return searchSummaries(summaries, r, func(ids []string) (map[string][]Span, error) {
 		result := map[string][]Span{}
 		for _, id := range ids {
 			result[id] = grouped[id]
 		}
 		return result, nil
-	})
+	}, 0)
 }
 
 func emptyResult() SearchResult {
@@ -142,8 +143,9 @@ type spanLoader func(ids []string) (map[string][]Span, error)
 
 // searchSummaries is a search over the summaries of the traces with a span in
 // r's window, shared by the in-memory and the summary-backed search. It loads
-// spans only for the any-span attribute filter.
-func searchSummaries(summaries []TraceSummary, r Request, load spanLoader) (SearchResult, error) {
+// spans only for the any-span attribute filter, at most spanLimit of them when
+// positive (see filterAttributes).
+func searchSummaries(summaries []TraceSummary, r Request, load spanLoader, spanLimit int) (SearchResult, error) {
 	result := emptyResult()
 	if err := r.validate(); err != nil {
 		return result, err
@@ -160,10 +162,11 @@ func searchSummaries(summaries []TraceSummary, r Request, load spanLoader) (Sear
 			candidates = append(candidates, trace)
 		}
 	}
-	candidates, err := r.filterAttributes(candidates, load)
+	candidates, truncated, err := r.filterAttributes(candidates, load, spanLimit)
 	if err != nil {
 		return result, err
 	}
+	result.Truncated = truncated
 	facets := newFacets()
 	for _, trace := range candidates {
 		summary := trace.Summary()

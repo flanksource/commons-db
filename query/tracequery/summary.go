@@ -2,6 +2,7 @@ package tracequery
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 )
@@ -43,8 +44,14 @@ type TraceSummary struct {
 	Session   string    `json:"session,omitempty"`
 	// RootAttributes are the root span's scalar span and resource attributes as text, which the facets count.
 	RootAttributes map[string]string `json:"rootAttributes,omitempty"`
-	Root           RootState         `json:"root"`
-	FirstSession   SessionClaim      `json:"firstSession"`
+	// RootScope, RootTags and RootProcessTags are the root span's
+	// instrumentation scope, scalar span attributes and scalar resource
+	// attributes, as text, which a search lists.
+	RootScope       string            `json:"rootScope,omitempty"`
+	RootTags        map[string]string `json:"rootTags,omitempty"`
+	RootProcessTags map[string]string `json:"rootProcessTags,omitempty"`
+	Root            RootState         `json:"root"`
+	FirstSession    SessionClaim      `json:"firstSession"`
 	// rootSource holds the root span's raw attributes while a merge is in
 	// flight, so RootAttributes is formatted once, for the final root.
 	rootSource rootSource
@@ -59,7 +66,7 @@ type rootSource struct {
 func (t TraceSummary) Summary() Summary {
 	return Summary{TraceID: t.TraceID, Operation: t.Operation, Service: t.Service, StartedAt: t.StartedAt,
 		DurationMs: float64(t.EndedAt.Sub(t.StartedAt)) / float64(time.Millisecond), SpanCount: t.SpanCount, Errors: t.Errors,
-		Services: slices.Clone(t.Services), Session: t.Session}
+		Services: slices.Clone(t.Services), Session: t.Session, Scope: t.RootScope, Tags: maps.Clone(t.RootTags), ProcessTags: maps.Clone(t.RootProcessTags)}
 }
 
 func (t TraceSummary) empty() bool { return t.SpanCount == 0 }
@@ -96,7 +103,10 @@ func MergeSummaries(a, b TraceSummary) TraceSummary {
 // withRootAttributes formats the pending root's attributes, once.
 func (t TraceSummary) withRootAttributes() TraceSummary {
 	if t.rootSource.pending {
-		t.RootAttributes = rootAttributes(t.rootSource.attributes, t.rootSource.resource)
+		t.RootTags, t.RootProcessTags = scalarText(t.rootSource.attributes), scalarText(t.rootSource.resource)
+		t.RootAttributes = map[string]string{}
+		maps.Copy(t.RootAttributes, t.RootProcessTags)
+		maps.Copy(t.RootAttributes, t.RootTags)
 		t.rootSource = rootSource{}
 	}
 	return t
@@ -117,6 +127,7 @@ func mergeSummaries(a, b TraceSummary) TraceSummary {
 		winner = b
 	}
 	result := TraceSummary{TraceID: a.TraceID, Operation: winner.Operation, Service: winner.Service, RootAttributes: winner.RootAttributes, rootSource: winner.rootSource, Root: winner.Root,
+		RootScope: winner.RootScope, RootTags: winner.RootTags, RootProcessTags: winner.RootProcessTags,
 		StartedAt: earlier(a.StartedAt, b.StartedAt), EndedAt: later(a.EndedAt, b.EndedAt), SpanCount: a.SpanCount + b.SpanCount, Errors: a.Errors + b.Errors,
 		Services: slices.Compact(slices.Sorted(slices.Values(slices.Concat(a.Services, b.Services)))), FirstSession: firstClaim(a.FirstSession, b.FirstSession)}
 	result.Session = result.Root.Session
@@ -129,7 +140,7 @@ func mergeSummaries(a, b TraceSummary) TraceSummary {
 func summaryOf(span Span) TraceSummary {
 	session, _ := span.Attributes[conversationKey].(string)
 	result := TraceSummary{TraceID: span.TraceID, Operation: span.Operation, Service: span.Service, StartedAt: span.StartedAt,
-		EndedAt: span.StartedAt.Add(time.Duration(span.DurationMs * float64(time.Millisecond))), SpanCount: 1, Services: []string{span.Service},
+		EndedAt: span.StartedAt.Add(time.Duration(span.DurationMs * float64(time.Millisecond))), SpanCount: 1, Services: []string{span.Service}, RootScope: span.Scope,
 		rootSource: rootSource{pending: true, attributes: span.Attributes, resource: span.Resource}, Session: session,
 		Root: RootState{SpanID: span.SpanID, Parentless: span.ParentID == "", StartedAt: span.StartedAt, Session: session}}
 	if isError(span.Status) {
@@ -141,19 +152,18 @@ func summaryOf(span Span) TraceSummary {
 	return result
 }
 
-// rootAttributes are the scalar attributes then resource attributes of a span, as text, the former winning a shared key.
-func rootAttributes(attributes, resource map[string]any) map[string]string {
-	result := map[string]string{}
-	for _, values := range []map[string]any{attributes, resource} {
-		for key, value := range values {
-			switch value.(type) {
-			case string, bool, int, int32, int64, uint64, float32, float64:
-			default:
-				continue
-			}
-			text := fmt.Sprint(value)
-			if _, seen := result[key]; seen || len(text) > maxAttributeValueLength {
-				continue
+// scalarText is the scalar values of attributes as text, skipping values longer than a facet keeps; nil when none is left.
+func scalarText(attributes map[string]any) map[string]string {
+	var result map[string]string
+	for key, value := range attributes {
+		switch value.(type) {
+		case string, bool, int, int32, int64, uint64, float32, float64:
+		default:
+			continue
+		}
+		if text := fmt.Sprint(value); len(text) <= maxAttributeValueLength {
+			if result == nil {
+				result = map[string]string{}
 			}
 			result[key] = text
 		}

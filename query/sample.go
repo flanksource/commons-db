@@ -32,7 +32,7 @@ type SampleResult struct {
 	Inspection       *InspectionStatus    `json:"inspection,omitempty"`
 	Resolution       SampleResolution     `json:"resolution"`
 	// UnresolvedColumns are the declared columns no mapped row has a value for.
-	UnresolvedColumns []string `json:"unresolvedColumns,omitempty"`
+	UnresolvedColumns []UnresolvedColumn `json:"unresolvedColumns,omitempty"`
 }
 
 type SampleOptions struct {
@@ -163,7 +163,7 @@ func Sample(ctx context.Context, p Profile, options SampleOptions) (*SampleResul
 		ProcessorPreview:  processorPreview,
 		Inspection:        inspectionStatus,
 		Resolution:        resolution,
-		UnresolvedColumns: unresolvedColumns(p.Columns, rows),
+		UnresolvedColumns: unresolvedColumns(p, rows),
 	}, nil
 }
 

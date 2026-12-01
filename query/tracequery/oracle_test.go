@@ -35,12 +35,37 @@ func oldSummarize(spans []Span) (Summary, Span) {
 			errors++
 		}
 	}
-	result := Summary{TraceID: first.TraceID, Service: root.Service, Operation: root.Operation, StartedAt: start, DurationMs: float64(end.Sub(start)) / float64(time.Millisecond), SpanCount: len(spans), Errors: errors, Services: []string{}, Session: oldSession(spans, root)}
+	result := Summary{TraceID: first.TraceID, Service: root.Service, Operation: root.Operation, StartedAt: start, DurationMs: float64(end.Sub(start)) / float64(time.Millisecond), SpanCount: len(spans), Errors: errors, Services: []string{}, Session: oldSession(spans, root),
+		Scope: root.Scope, Tags: oldTags(root.Attributes), ProcessTags: oldTags(root.Resource)}
 	for service := range services {
 		result.Services = append(result.Services, service)
 	}
 	slices.Sort(result.Services)
 	return result, root
+}
+
+// oldTags are the string, bool and numeric attributes short enough to facet, as text; nil when none is.
+func oldTags(attributes map[string]any) map[string]string {
+	var tags map[string]string
+	for key, value := range attributes {
+		text := ""
+		switch typed := value.(type) {
+		case string:
+			text = typed
+		case bool, int, int32, int64, uint64, float32, float64:
+			text = fmt.Sprint(typed)
+		default:
+			continue
+		}
+		if len(text) > maxAttributeValueLength {
+			continue
+		}
+		if tags == nil {
+			tags = map[string]string{}
+		}
+		tags[key] = text
+	}
+	return tags
 }
 
 // oldSession is the root's conversation, else the earliest span's naming one.
