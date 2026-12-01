@@ -20,8 +20,9 @@ type configPair struct{ key, value string }
 // credentials and TLS settings as URL-scoped env config, never argv or a
 // config file. cleanup removes the temporary key and certificate files. A
 // defensive repository's remote must pass defensiveRemote, and git may follow
-// no redirect and speak no protocol but https and ssh.
-func commandEnv(ctx context.Context, repo *Repository) (env []string, cleanup func(), err error) {
+// no redirect and speak no protocol but https and ssh. extra is further config
+// the command runs with.
+func commandEnv(ctx context.Context, repo *Repository, extra ...configPair) (env []string, cleanup func(), err error) {
 	secrets := &secretFiles{}
 	cleanup = secrets.remove
 	defer func() {
@@ -29,7 +30,7 @@ func commandEnv(ctx context.Context, repo *Repository) (env []string, cleanup fu
 			cleanup()
 		}
 	}()
-	pairs := []configPair{{"credential.helper", ""}}
+	pairs := append([]configPair{{"credential.helper", ""}}, extra...)
 	if repo.defensive {
 		if err := defensiveRemote(ctx, repo.URL); err != nil {
 			return nil, cleanup, fmt.Errorf("%s: %w", repo.URL.Redacted(), err)
@@ -37,7 +38,7 @@ func commandEnv(ctx context.Context, repo *Repository) (env []string, cleanup fu
 		pairs = append(pairs, configPair{"http.followRedirects", "false"}, configPair{"protocol.allow", "never"},
 			configPair{"protocol.https.allow", "always"}, configPair{"protocol.ssh.allow", "always"})
 	}
-	var extra []string
+	var variables []string
 	switch repo.URL.Scheme {
 	case "http", "https":
 		httpPairs, err := httpConfig(repo, secrets)
@@ -50,9 +51,9 @@ func commandEnv(ctx context.Context, repo *Repository) (env []string, cleanup fu
 		if err != nil {
 			return nil, cleanup, err
 		}
-		extra = append(extra, "GIT_SSH_COMMAND="+sshCommand)
+		variables = append(variables, "GIT_SSH_COMMAND="+sshCommand)
 	}
-	return append(baseEnv(pairs...), extra...), cleanup, nil
+	return append(baseEnv(pairs...), variables...), cleanup, nil
 }
 
 // CommandEnv is the environment for a git command, run by the caller, that talks to r's remote:
