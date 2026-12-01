@@ -14,7 +14,10 @@ type Options struct {
 	Args        []string
 	Environment []string
 	Input       []byte
-	Stderr      io.Writer
+	// Stdout, when set, receives git's output as it is written, and Result.Output is empty: for
+	// output too large to hold, such as a bundle.
+	Stdout io.Writer
+	Stderr io.Writer
 }
 
 type Result struct {
@@ -39,6 +42,9 @@ func Run(ctx context.Context, options Options) (Result, error) {
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if options.Stdout != nil {
+		cmd.Stdout = options.Stdout
+	}
 	if options.Stderr != nil {
 		cmd.Stderr = options.Stderr
 	}
