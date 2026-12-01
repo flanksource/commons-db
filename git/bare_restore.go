@@ -43,7 +43,7 @@ func (b *Bare) Restore(ctx context.Context, options RestoreOptions) (_ string, e
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
 	// update-index refuses to run without a work tree; the empty one is never read.
-	env := append(append(baseEnv(bareMaintenance...), author...),
+	env := append(append(baseEnv(foregroundMaintenance...), author...),
 		"GIT_INDEX_FILE="+filepath.Join(scratch, "index"), "GIT_WORK_TREE="+scratch)
 	git := func(stdin []byte, args ...string) (string, error) {
 		return run(ctx, command{dir: b.Dir, env: env, stdin: stdin, args: args})

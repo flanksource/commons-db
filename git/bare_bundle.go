@@ -21,7 +21,7 @@ func (b *Bare) WriteBundle(ctx context.Context, ref string, w io.Writer) error {
 	if err := ValidateRevision(ref); err != nil {
 		return err
 	}
-	if _, err := run(ctx, command{dir: b.Dir, env: baseEnv(bareMaintenance...), stdout: w,
+	if _, err := run(ctx, command{dir: b.Dir, env: baseEnv(foregroundMaintenance...), stdout: w,
 		args: []string{"bundle", "create", "-", ref}}); err != nil {
 		return fmt.Errorf("bundle %s of %s: %w", ref, b.Dir, err)
 	}
