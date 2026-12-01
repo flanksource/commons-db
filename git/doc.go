@@ -66,6 +66,9 @@
 //     the user's config or from a repository template.
 //   - commit.gpgSign=false and tag.gpgSign=false: a commit or tag never waits
 //     on a signing key or agent the server does not have.
+//   - gc.auto=0 and maintenance.auto=false: a git that writes, such as a
+//     worktree commit, never starts maintenance of its own in a mirror; only
+//     Cache.Maintain maintains one, under the mirror's exclusive lock.
 //   - inherited GIT_DIR, GIT_WORK_TREE, GIT_CONFIG_*, GIT_SSH*, GIT_ASKPASS,
 //     GIT_AUTHOR_*, GIT_COMMITTER_* and GIT_TRACE* are dropped; the last keeps
 //     a traced Authorization header out of the stderr an error carries.
