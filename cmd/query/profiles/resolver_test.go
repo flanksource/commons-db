@@ -92,6 +92,22 @@ var _ = Describe("Resolve", func() {
 		Expect(overridden.Profile.Icon).To(Equal("kubernetes"))
 	})
 
+	It("accumulates filters across imports, an importer's same-named filter replacing the import's", func() {
+		dropAccess := query.FilterDef{Name: "drop-access", Exclude: true, Fields: map[string]string{"logger": `row.logger == "AccessLog"`}}
+		dropBanner := query.FilterDef{Name: "drop-banner", Exclude: true, Fields: map[string]string{"message": `row.message.contains("appBanner")`}}
+		errorsOnly := query.FilterDef{Name: "errors", Fields: map[string]string{"level": `row.level == "ERROR"`}}
+		errorsOrWarn := query.FilterDef{Name: "errors", Fields: map[string]string{"level": `row.level in ["ERROR", "WARN"]`}}
+		store := resolverStore{
+			"logs.base":       {Name: "logs.base", Filters: []query.FilterDef{dropAccess, errorsOnly}},
+			"logs.kubernetes": {Name: "logs.kubernetes", Imports: []string{"logs.base"}, Provider: query.ProviderConfig{Type: "k8s"}},
+			"logs.oipa":       {Name: "logs.oipa", Imports: []string{"logs.kubernetes"}, Filters: []query.FilterDef{dropBanner, errorsOrWarn}},
+		}
+
+		resolved, err := Resolve(context.Background(), store, "logs.oipa")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(resolved.Profile.Filters).To(Equal([]query.FilterDef{dropAccess, errorsOrWarn, dropBanner}))
+	})
+
 	It("rejects cycles with the complete import path", func() {
 		store := resolverStore{
 			"a": {Name: "a", Imports: []string{"b"}},

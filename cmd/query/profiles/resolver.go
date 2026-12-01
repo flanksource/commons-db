@@ -119,6 +119,7 @@ func mergeProfile(base, overlay query.Profile) query.Profile {
 	if len(overlay.Ignore) > 0 {
 		merged.Ignore = slices.Clone(overlay.Ignore)
 	}
+	merged.Filters = mergeFilters(base.Filters, overlay.Filters)
 	// An order is one choice of sequence, not a set of columns to blend: half of
 	// one order and half of another is an order the author never wrote, and its
 	// tiebreaker may not be last — which is exactly the state that makes paging
@@ -212,6 +213,25 @@ func mergeParams(base, overlay []query.ParamDef) []query.ParamDef {
 			continue
 		}
 		merged[index] = mergeParam(merged[index], incoming)
+	}
+	return merged
+}
+
+// mergeFilters accumulates filters down an import chain: an importer adds its
+// own to the ones it inherits, and a filter it names like an inherited one
+// replaces that filter in place.
+func mergeFilters(base, overlay []query.FilterDef) []query.FilterDef {
+	merged := slices.Clone(base)
+	for _, incoming := range overlay {
+		index := -1
+		if incoming.Name != "" {
+			index = slices.IndexFunc(merged, func(existing query.FilterDef) bool { return existing.Name == incoming.Name })
+		}
+		if index < 0 {
+			merged = append(merged, incoming)
+			continue
+		}
+		merged[index] = incoming
 	}
 	return merged
 }
