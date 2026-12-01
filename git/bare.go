@@ -92,12 +92,13 @@ func (b *Bare) Subjects(ctx context.Context, base, head string) ([]string, error
 	return lines(out), nil
 }
 
-// MergeBase is where the histories of a and c meet.
+// MergeBase is where the histories of a and c meet; two commits that share no history are
+// ErrUnrelatedHistories.
 func (b *Bare) MergeBase(ctx context.Context, a, c string) (string, error) {
 	if err := validateRevisions(a, c); err != nil {
 		return "", err
 	}
-	sha, err := b.git(ctx, "merge-base", "--end-of-options", a, c)
+	sha, err := mergeBase(ctx, b.Dir, a, c)
 	if err != nil {
 		return "", fmt.Errorf("find where %s and %s meet in %s: %w", a, c, b.Dir, err)
 	}
@@ -184,8 +185,7 @@ func validateFullRef(ref string) error {
 
 // exitCode is the exit code of the git err reports, or -1 when err isn't a git exiting.
 func exitCode(err error) int {
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		return exit.ExitCode()
 	}
 	return -1
