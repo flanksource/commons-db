@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strconv"
@@ -29,7 +30,9 @@ type command struct {
 	dir   string
 	env   []string
 	stdin []byte
-	args  []string
+	// stdout, when set, receives git's output as it is written; run then returns none.
+	stdout io.Writer
+	args   []string
 	// progress, when set, receives the progress meter git writes to stderr;
 	// the remaining stderr still annotates a failure.
 	progress func(FetchProgress)
@@ -72,7 +75,7 @@ func runBytes(ctx context.Context, c command) (out []byte, err error) {
 	if err := requireGit(ctx); err != nil {
 		return nil, err
 	}
-	options := gitcommand.Options{Directory: c.dir, Environment: c.env, Input: c.stdin, Args: c.args}
+	options := gitcommand.Options{Directory: c.dir, Environment: c.env, Input: c.stdin, Args: c.args, Stdout: c.stdout}
 	var meter *progressWriter
 	if c.progress != nil {
 		meter = &progressWriter{onProgress: c.progress}
