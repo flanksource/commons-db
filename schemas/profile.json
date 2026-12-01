@@ -50,7 +50,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -225,7 +226,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -385,7 +387,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -496,7 +499,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -683,7 +687,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -968,7 +973,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -1143,7 +1149,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -1270,7 +1277,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -1412,7 +1420,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -1542,7 +1551,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -1676,7 +1686,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -1787,7 +1798,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -2859,7 +2871,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -4057,7 +4070,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -4168,7 +4182,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -4279,7 +4294,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -4421,7 +4437,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -4552,7 +4569,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -4659,7 +4677,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"
@@ -6170,7 +6189,8 @@
                   "elasticsearch"
                 ],
                 "opentelemetry": [
-                  "opentelemetry"
+                  "opentelemetry",
+                  "opensearch"
                 ],
                 "postgres": [
                   "postgres"

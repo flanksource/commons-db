@@ -50,7 +50,8 @@
               "elasticsearch"
             ],
             "opentelemetry": [
-              "opentelemetry"
+              "opentelemetry",
+              "opensearch"
             ],
             "postgres": [
               "postgres"
