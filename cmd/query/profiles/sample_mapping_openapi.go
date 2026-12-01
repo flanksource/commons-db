@@ -22,11 +22,14 @@ func addMappingPreviewOpenAPI(spec *rpc.OpenAPISpec) {
 	}}
 	spec.Paths["/api/v1/profile/sample/mapping"] = rpc.OpenAPIPath{"post": {
 		Summary: "Preview canonical span and listing mappings", OperationID: "preview-profile-mapping",
-		Description: "Applies normalization, aliases and columns to retained sample input without querying a provider. Maximum 1000 rows and 2 MiB request body.",
-		RequestBody: &rpc.OpenAPIRequestBody{Required: true, Content: map[string]rpc.OpenAPIMediaType{"application/json": {Schema: &rpc.OpenAPISchema{Type: "object", Required: []string{"profile", "rows"}, Properties: map[string]*rpc.OpenAPISchema{"profile": row, "rows": rows}}}}},
+		Description: "Applies normalization, aliases and columns without querying a provider, either to the mapping input a /profile/sample call retained (named by the sampleId it returned) or to rows the caller sends. Send exactly one of sampleId and rows. Samples stay retained for 30 minutes after their last preview.",
+		RequestBody: &rpc.OpenAPIRequestBody{Required: true, Content: map[string]rpc.OpenAPIMediaType{"application/json": {Schema: &rpc.OpenAPISchema{Type: "object", Required: []string{"profile"}, Properties: map[string]*rpc.OpenAPISchema{"profile": row, "sampleId": {Type: "string", Description: "The sampleId a /profile/sample response carried"}, "rows": rows}}}}},
 		Responses: map[string]rpc.OpenAPIResponse{
-			"200": {Description: "Normalized rows, available canonical columns, mapped rows and formatted table", Content: map[string]rpc.OpenAPIMediaType{"application/json": {Schema: &rpc.OpenAPISchema{Type: "object", Properties: map[string]*rpc.OpenAPISchema{"normalizedRows": rows, "availableColumns": rows, "rows": rows, "resultColumns": rows, "document": row}}}}},
-			"400": {Description: "Invalid request"}, "422": {Description: "Invalid span or column mapping"},
+			"200": {Description: "Normalized rows, available canonical columns, mapped rows, formatted table and the declared columns no row has a value for", Content: map[string]rpc.OpenAPIMediaType{"application/json": {Schema: &rpc.OpenAPISchema{Type: "object", Properties: map[string]*rpc.OpenAPISchema{"normalizedRows": rows, "availableColumns": rows, "rows": rows, "resultColumns": rows, "document": row, "unresolvedColumns": rows}}}}},
+			"400": {Description: "Invalid request (code invalid_request)"},
+			"410": {Description: "The sample is no longer retained (code sample_expired); sample again"},
+			"413": {Description: "The request body exceeds the 2 MiB limit (code payload_too_large, context.limitBytes)"},
+			"422": {Description: "Invalid span or column mapping"},
 		},
 	}}
 }

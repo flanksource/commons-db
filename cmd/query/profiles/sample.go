@@ -4,7 +4,6 @@ import (
 	stdcontext "context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -31,6 +30,16 @@ type profileSampleHandler struct {
 	// prepare runs before each `profiles.<name>` the sample reads; nil when
 	// the service has no BeforeExecute hook.
 	prepare profilestore.BeforeExecuteFunc
+	// samples holds each sample's mapping input for /profile/sample/mapping.
+	samples *sampleStore
+}
+
+// profileSampleResponse is a sample as the editor receives it: the result and
+// the id its mapping input is retained under, which the mapping preview sends
+// in place of the rows.
+type profileSampleResponse struct {
+	*query.SampleResult
+	SampleID string `json:"sampleId"`
 }
 
 type profileSampleRequest struct {
@@ -49,7 +58,10 @@ type samplePaginationRequest struct {
 }
 
 func newProfileSampleHandler(prefix string, ctx dbcontext.Context, store profilestore.Store, next http.Handler) *profileSampleHandler {
-	return &profileSampleHandler{prefix: strings.TrimRight(prefix, "/"), ctx: ctx, store: store, next: next}
+	return &profileSampleHandler{
+		prefix: strings.TrimRight(prefix, "/"), ctx: ctx, store: store, next: next,
+		samples: newSampleStore(retainedSampleBudget, retainedSampleTTL),
+	}
 }
 
 func (h *profileSampleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -79,10 +91,8 @@ func (h *profileSampleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	defer func() { _ = r.Body.Close() }()
 	var request profileSampleRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		writeSampleError(w, http.StatusBadRequest, sampleError(h.ctx, fmt.Errorf("invalid profile sample request: %w", err)))
+	if status, err := decodeSampleRequest(w, r, &request, "profile sample"); err != nil {
+		writeSampleError(w, status, sampleError(h.ctx, err))
 		return
 	}
 	if strings.TrimSpace(request.Profile.Name) == "" {
@@ -111,8 +121,13 @@ func (h *profileSampleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		writeSampleError(w, status, sampleError(ctx, err))
 		return
 	}
+	sampleID, err := h.samples.retain(result.MappingInputRows)
+	if err != nil {
+		writeSampleError(w, http.StatusInternalServerError, sampleError(ctx, err))
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(result); err != nil {
+	if err := json.NewEncoder(w).Encode(profileSampleResponse{SampleResult: result, SampleID: sampleID}); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }

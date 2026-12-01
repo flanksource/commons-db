@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	dbcontext "github.com/flanksource/commons-db/context"
@@ -134,5 +135,27 @@ func TestSampleExpressionRequiresPost(t *testing.T) {
 
 	if response.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want 405", response.Code)
+	}
+}
+
+// The tester sends the sampled rows it holds, so a wide sample can exceed the
+// request limit: the answer has to say so in a form the UI can render.
+func TestSampleExpressionNamesTheLimitARowSetExceeds(t *testing.T) {
+	handler, _ := newExpressionTest()
+	wide := `[{"message":"` + strings.Repeat("x", sampleRequestLimit) + `"}]`
+	response := post(handler, "/api/v1/profile/sample/expression", `{"cel":"row.message","scope":"row","rows":`+wide+`}`)
+
+	if response.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413; body = %s", response.Code, response.Body)
+	}
+	var payload struct {
+		Code    string         `json:"code"`
+		Context map[string]any `json:"context"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode error payload: %v (body = %s)", err, response.Body)
+	}
+	if payload.Code != sampleCodePayloadTooLarge || payload.Context["limitBytes"] != float64(sampleRequestLimit) {
+		t.Fatalf("payload = %+v, want code %s and limitBytes %d", payload, sampleCodePayloadTooLarge, sampleRequestLimit)
 	}
 }

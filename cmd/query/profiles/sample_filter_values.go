@@ -67,10 +67,8 @@ func (h *profileSampleFilterValuesHandler) ServeHTTP(w http.ResponseWriter, r *h
 	}
 	defer func() { _ = r.Body.Close() }()
 	var request profileSampleFilterValuesRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		writeSampleError(w, http.StatusBadRequest, sampleError(h.ctx, fmt.Errorf("invalid profile sample filter request: %w", err)))
+	if status, err := decodeSampleRequest(w, r, &request, "profile sample filter"); err != nil {
+		writeSampleError(w, status, sampleError(h.ctx, err))
 		return
 	}
 	if strings.TrimSpace(request.FilterKey) == "" {

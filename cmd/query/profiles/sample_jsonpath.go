@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/flanksource/commons-db/query"
+	"github.com/samber/oops"
 )
 
 // sampleJSONPathPath is a child of the reserved "sample" name rather than a
@@ -55,15 +56,13 @@ func (h *sampleJSONPathHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if r.Method != http.MethodPost {
-		http.Error(w, "jsonpath evaluation requires POST", http.StatusMethodNotAllowed)
+		writeSampleError(w, http.StatusMethodNotAllowed, oops.With("operation", "profile.sample.jsonpath").Errorf("jsonpath evaluation requires POST"))
 		return
 	}
 	defer func() { _ = r.Body.Close() }()
 	var request sampleJSONPathRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		http.Error(w, "invalid jsonpath request: "+err.Error(), http.StatusBadRequest)
+	if status, err := decodeSampleRequest(w, r, &request, "jsonpath"); err != nil {
+		writeSampleError(w, status, oops.With("operation", "profile.sample.jsonpath").Wrap(err))
 		return
 	}
 
