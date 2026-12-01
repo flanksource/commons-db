@@ -2,11 +2,13 @@ package profiles
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/query"
+	"github.com/samber/oops"
 )
 
 // sampleExpressionPath is a child of the reserved "sample" name, like the
@@ -55,16 +57,14 @@ func (h *sampleExpressionHandler) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if r.Method != http.MethodPost {
-		http.Error(w, "expression evaluation requires POST", http.StatusMethodNotAllowed)
+		writeSampleError(w, http.StatusMethodNotAllowed, h.error(errors.New("expression evaluation requires POST")))
 		return
 	}
 	defer func() { _ = r.Body.Close() }()
 
 	var request sampleExpressionRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		http.Error(w, "invalid expression request: "+err.Error(), http.StatusBadRequest)
+	if status, err := decodeSampleRequest(w, r, &request, "expression"); err != nil {
+		writeSampleError(w, status, h.error(err))
 		return
 	}
 
@@ -74,7 +74,8 @@ func (h *sampleExpressionHandler) ServeHTTP(w http.ResponseWriter, r *http.Reque
 	switch request.Scope {
 	case query.ScopeRow, query.ScopeBatch, query.ScopeBoundary:
 	default:
-		http.Error(w, "unknown expression scope "+string(request.Scope), http.StatusBadRequest)
+		writeSampleError(w, http.StatusBadRequest, h.error(oops.Code(sampleCodeInvalidRequest).
+			Errorf("unknown expression scope %q", request.Scope)))
 		return
 	}
 
@@ -97,4 +98,8 @@ func (h *sampleExpressionHandler) ServeHTTP(w http.ResponseWriter, r *http.Reque
 	if err := json.NewEncoder(w).Encode(response); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
+}
+
+func (h *sampleExpressionHandler) error(err error) error {
+	return h.ctx.Oops().With("operation", "profile.sample.expression").Wrap(err)
 }

@@ -40,10 +40,8 @@ func (h *profileSampleHandler) unwrap(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = r.Body.Close() }()
 	var request profileSampleRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		writeSampleError(w, http.StatusBadRequest, sampleError(h.ctx, fmt.Errorf("invalid unwrap preview request: %w", err)))
+	if status, err := decodeSampleRequest(w, r, &request, "unwrap preview"); err != nil {
+		writeSampleError(w, status, sampleError(h.ctx, err))
 		return
 	}
 	rules, profile, err := splitUnwrapRules(request.Profile)
