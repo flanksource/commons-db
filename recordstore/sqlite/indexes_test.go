@@ -4,6 +4,7 @@ package sqlite_test
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -85,6 +86,33 @@ var _ = Describe("sqlite backend indexes", func() {
 		}
 		Expect(strings.Join(plan, "\n")).To(And(
 			ContainSubstring("records_timed_ix_stream_id_at_desc_seq"), Not(ContainSubstring("TEMP B-TREE"))))
+	})
+
+	It("looks a large stream's rows up by a declared index within its seq window, once reopened", func() {
+		const rows = 5000
+		options := recordstore.KindOptions{Indexes: []recordstore.IndexDef{{Columns: []string{"region"}}}}
+		first := open(options, false)
+		batch := make([]recordstore.Row, rows)
+		for index := range batch {
+			batch[index] = recordstore.Row{"name": fmt.Sprint(index), "at": clock.Now(), "region": fmt.Sprintf("region-%d", index)}
+		}
+		_, err := first.Append(ctx, "run-1", "timed", batch)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(first.Close()).To(Succeed())
+
+		second := open(options, false)
+		plan, err := readOnly(second.Path()).QueryContext(ctx, `EXPLAIN QUERY PLAN SELECT * FROM records_timed
+			WHERE stream_id = ? AND seq > 0 AND seq <= ? AND region IN ('region-1', 'region-2') ORDER BY seq LIMIT 501`, "run-1", rows+2)
+		Expect(err).ToNot(HaveOccurred())
+		defer func() { Expect(plan.Close()).To(Succeed()) }()
+		var details []string
+		for plan.Next() {
+			var id, parent, unused int
+			var detail string
+			Expect(plan.Scan(&id, &parent, &unused, &detail)).To(Succeed())
+			details = append(details, detail)
+		}
+		Expect(strings.Join(details, "\n")).To(ContainSubstring("USING INDEX records_timed_ix_stream_id_region"))
 	})
 
 	It("builds the indexes a kind declares, each after the stream", func() {

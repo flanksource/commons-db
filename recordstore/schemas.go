@@ -161,6 +161,33 @@ func (s *Schemas) Register(kind string, columns []query.ColumnDef, options KindO
 	return nil
 }
 
+// AddColumns declares columns on a dynamic kind already declared, after the
+// ones it has: a dynamic kind's table gains columns in place, so the rows
+// already written keep their meaning. A column the kind already declares, and
+// a kind that is not dynamic, are refused.
+func (s *Schemas) AddColumns(kind string, columns []query.ColumnDef) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, ok := s.kinds[kind]
+	switch {
+	case !ok:
+		return fmt.Errorf("kind %q has no declared schema to add columns to", kind)
+	case !existing.Options.Dynamic:
+		return fmt.Errorf("kind %q is not dynamic, so it is declared once and gains no columns", kind)
+	}
+	widened := KindSchema{Kind: kind, Columns: append(slices.Clone(existing.Columns), columns...), Options: existing.Options}
+	for _, column := range columns {
+		if slices.ContainsFunc(existing.Columns, func(held query.ColumnDef) bool { return held.Name == column.Name }) {
+			return fmt.Errorf("kind %q already declares column %q", kind, column.Name)
+		}
+	}
+	if err := widened.Validate(); err != nil {
+		return err
+	}
+	s.kinds[kind] = widened
+	return nil
+}
+
 // Kind resolves kind, and refuses a kind nothing declared.
 func (s *Schemas) Kind(kind string) (KindSchema, error) {
 	s.mu.RLock()

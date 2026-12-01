@@ -152,6 +152,9 @@ func Open(options Options) (*Backend, error) {
 	if err := backend.createCatalog(context.Background()); err != nil {
 		return nil, errors.Join(err, database.Close())
 	}
+	if err := backend.optimize(context.Background()); err != nil {
+		return nil, errors.Join(err, database.Close())
+	}
 	backend.startSweeper(options.SweepInterval)
 	return backend, nil
 }
@@ -189,6 +192,9 @@ func (b *Backend) startSweeper(interval time.Duration) {
 				}
 				if _, err := b.Compact(ctx); err != nil && ctx.Err() == nil {
 					logger.Errorf("sqlite record store %s: compact: %v", b.Path(), err)
+				}
+				if err := b.optimize(ctx); err != nil && ctx.Err() == nil {
+					logger.Errorf("%v", err)
 				}
 			}
 		}

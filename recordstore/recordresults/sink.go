@@ -3,6 +3,7 @@ package recordresults
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/recordstore"
@@ -49,6 +50,11 @@ func (s *RecordSink) Open(ctx context.Context, columns []query.ColumnDef) error 
 	if err := s.results.Registry.RecordKind(kind, declaredColumns(columns)); err != nil {
 		return err
 	}
+	if len(columns) > 0 {
+		if err := s.results.Registry.PresentKind(ctx, kind, columns); err != nil {
+			return err
+		}
+	}
 	if err := s.results.DeleteStream(ctx, stream, kind); err != nil {
 		return fmt.Errorf("replace stream %q: %w", stream, err)
 	}
@@ -79,6 +85,33 @@ func (s *RecordSink) Close(_ context.Context, truncated bool) error {
 
 // Recorded is what the sink wrote so far.
 func (s *RecordSink) Recorded() Recorded { return s.recorded }
+
+// PresentedColumns are the presentation of a profile's columns that the
+// profile serving their recorded rows can honour: name, type, label, kind,
+// format, unit, width, hidden and style, and the controls of each filter
+// (kind, options, lookup, multi, limit, disabled).
+//
+// How the source computed a value (CEL, JSONPath, Source) is not carried: the
+// recorded column already holds the value. Nor is how a filter addressed the
+// source backend (field, nested, where, array): the recorded column is the
+// field, so its filter is inferred from its recorded type. A filter declaring
+// nothing beyond that addressing is no filter.
+func PresentedColumns(columns []query.ColumnDef) []query.ColumnDef {
+	presented := make([]query.ColumnDef, len(columns))
+	for i, column := range columns {
+		presented[i] = query.ColumnDef{Name: column.Name, Type: column.Type, Label: column.Label, Kind: column.Kind,
+			Format: column.Format, Unit: column.Unit, Width: column.Width, Hidden: column.Hidden, Style: column.Style}
+		if column.Filter == nil {
+			continue
+		}
+		filter := query.ColumnFilterDef{Kind: column.Filter.Kind, Options: column.Filter.Options, Lookup: column.Filter.Lookup,
+			Multi: column.Filter.Multi, Limit: column.Filter.Limit, Disabled: column.Filter.Disabled}
+		if !reflect.ValueOf(filter).IsZero() {
+			presented[i].Filter = &filter
+		}
+	}
+	return presented
+}
 
 // declaredColumns are the columns a recorded kind declares: each profile
 // column's name and type, an untyped one stored as the string a profile shows
