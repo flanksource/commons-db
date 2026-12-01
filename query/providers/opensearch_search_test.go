@@ -83,10 +83,10 @@ func (c *openSearchCapture) serveSampler(w http.ResponseWriter, r *http.Request)
 	}
 	c.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	switch {
-	case path == "/_tasks":
+	switch path {
+	case "/_tasks":
 		_, _ = fmt.Fprintf(w, `{"tasks":[{"node":"n1","id":3,"action":"indices:data/read/scroll","running_time_in_nanos":1000000,"headers":{"X-Opaque-Id":%q}}]}`, opaqueID)
-	case path == "/_cluster/health":
+	case "/_cluster/health":
 		_, _ = fmt.Fprint(w, `{"cluster_name":"logs-test","status":"green","active_shards_percent_as_number":100}`)
 	default:
 		_, _ = fmt.Fprint(w, `{"nodes":{"n1":{"jvm":{"mem":{"heap_used_percent":40}}}}}`)
