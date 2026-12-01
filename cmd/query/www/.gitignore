@@ -1,6 +1,4 @@
 node_modules/
 .vite/
 *.tsbuildinfo
-!dist/
-dist/*
-!dist/stub.txt
+dist/

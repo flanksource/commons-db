@@ -134,8 +134,12 @@ func (evaluation azurePolicyEvaluation) toPolicy(repo RepoURL) (PullRequestPolic
 		RequiredReviewerIDs: settings.RequiredReviewerIDs, FilenamePatterns: settings.FilenamePatterns}
 	if evaluation.Context.BuildID != "" {
 		buildID, err := strconv.Atoi(string(evaluation.Context.BuildID))
-		if err != nil || buildID <= 0 {
+		if err != nil || buildID < 0 {
 			return PullRequestPolicy{}, fmt.Errorf("invalid build id %q", evaluation.Context.BuildID)
+		}
+		// Azure reports build id 0 for a build policy with no build: never queued, or expired awaiting a re-queue.
+		if buildID == 0 {
+			return policy, nil
 		}
 		policy.BuildID = buildID
 		base, _, ok := strings.Cut(repo.azureWebBase(), "/_git/")
