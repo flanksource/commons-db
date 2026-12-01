@@ -1,50 +1,19 @@
 import { Icon, Select, useRouter } from "@flanksource/clicky-ui";
 import { UiDatabase } from "@flanksource/clicky-ui/icons";
 import { useMemo } from "react";
-import { connectionFilterOptions } from "./connectionFilter";
-import { useConnectionRows, type ConnectionRow } from "./connectionRowsQuery";
+import { useConnectionRows } from "./connectionRowsQuery";
 import { useProfileSource } from "./connectionSelection";
-import { effectiveProfileConnection, findConnectionRow } from "./profileConnectionFilter";
-import { profileForSurface, type ProfileDocument } from "./reconcileModel";
+import {
+  compatibleConnectionOptions,
+  findConnectionRow,
+  profileConnectionTypes,
+  profileSourceReference,
+} from "./profileConnectionFilter";
 import { useProfiles } from "./profilesQuery";
 
 const REFERENCE_SCHEME = "connection://";
 
 const referenceName = (reference: string) => reference.slice(REFERENCE_SCHEME.length);
-
-/**
- * The stored connection a profile surface runs against, as a `connection://`
- * reference. An inline DSN is not a source crumb: it is not a stored connection
- * to link to and may carry credentials, so it is never shown.
- */
-export function profileSourceReference(
-  surfaceKey: string,
-  profiles: readonly ProfileDocument[],
-): string | undefined {
-  const document = profileForSurface([...profiles], surfaceKey);
-  const reference = document ? effectiveProfileConnection(document, profiles) : undefined;
-  return reference?.startsWith(REFERENCE_SCHEME) ? reference : undefined;
-}
-
-/**
- * The connection types the profile's effective provider can run against, as the
- * server derives them for the list (`connectionTypes`); empty when the provider
- * takes no stored connection, in which case the source cannot be changed.
- */
-export function profileConnectionTypes(surfaceKey: string, profiles: readonly ProfileDocument[]): string[] {
-  const types = profileForSurface([...profiles], surfaceKey)?.connectionTypes;
-  return Array.isArray(types) ? (types as string[]) : [];
-}
-
-/** The connections of a type the provider takes, as `{ value: canonical reference, label }`. */
-export function compatibleConnectionOptions(
-  rows: readonly ConnectionRow[],
-  types: readonly string[],
-): Array<{ value: string; label: string }> {
-  return connectionFilterOptions(rows.filter((row) => row.type !== undefined && types.includes(row.type))).map(
-    (option) => ({ value: option.value, label: String(option.label) }),
-  );
-}
 
 const CHIP_CLASS =
   "inline-flex min-w-0 max-w-48 items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground";

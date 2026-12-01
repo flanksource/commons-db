@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ConnectionFilterView, connectionFilterOptions } from "./connectionFilter";
+import { ConnectionFilterView } from "./connectionFilter";
+import { connectionFilterOptions } from "./profileConnectionFilter";
 
 describe("connectionFilterOptions", () => {
   it("offers each stored connection once under the reference profiles use, sorted by it", () => {

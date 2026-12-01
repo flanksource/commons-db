@@ -18,7 +18,7 @@ import {
 import type { DataTableMenuAction } from "@flanksource/clicky-ui/data";
 import { UiColumns } from "@flanksource/clicky-ui/icons";
 import { useQuery } from "@tanstack/react-query";
-import { isValidElement, useMemo, useState, type ReactNode } from "react";
+import { isValidElement, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { loadProfileDocument, profileColumns } from "./profileColumnPromotion";
 import { ProfileJsonFieldPicker } from "./profileJsonFieldPicker";
 import { discoverJsonFieldCandidates } from "./profileJsonFields";
@@ -310,16 +310,36 @@ function RowDetailsBody({
           <AddJsonFieldsButton onClick={() => onPromotionOpenChange(true)} promotion={promotion} />
         ) : null}
       </div>
-      <div
-        onClick={(event) => {
-          const anchor = (event.target as Element).closest("a");
-          if (trace && anchor?.getAttribute("href") === links.href(trace)) links.follow(event.nativeEvent, trace);
-        }}
-      >
+      <TraceLinkInterceptor onAnchorClick={(anchor, event) => {
+        if (trace && anchor.getAttribute("href") === links.href(trace)) links.follow(event, trace);
+      }}>
         <ClickyNodeView node={profileRowDetailNode(detailRow, columns, links.href)} />
-      </div>
+      </TraceLinkInterceptor>
     </div>
   );
+}
+
+function TraceLinkInterceptor({
+  onAnchorClick,
+  children,
+}: {
+  onAnchorClick: (anchor: Element, event: MouseEvent) => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const handler = useRef(onAnchorClick);
+  handler.current = onAnchorClick;
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const listener = (event: MouseEvent) => {
+      const anchor = (event.target as Element).closest("a");
+      if (anchor) handler.current(anchor, event);
+    };
+    element.addEventListener("click", listener);
+    return () => element.removeEventListener("click", listener);
+  }, []);
+  return <div ref={ref}>{children}</div>;
 }
 
 function AddJsonFieldsButton({

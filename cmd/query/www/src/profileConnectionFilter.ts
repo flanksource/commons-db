@@ -1,6 +1,6 @@
-import type { ClickySurface } from "@flanksource/clicky-ui";
+import type { ClickySurface, MultiSelectOption } from "@flanksource/clicky-ui";
 import type { ConnectionRow } from "./connectionRowsQuery";
-import { profileSlug, type ProfileDocument } from "./reconcileModel";
+import { profileForSurface, profileSlug, type ProfileDocument } from "./reconcileModel";
 
 const PROFILE_SURFACE_PREFIX = "profile-";
 
@@ -10,6 +10,23 @@ export function connectionReference(connection: { name: string; namespace?: stri
 }
 
 const REFERENCE_SCHEME = "connection://";
+
+/** One option per stored connection, valued by the reference a profile's provider uses. */
+export function connectionFilterOptions(rows: readonly ConnectionRow[]): MultiSelectOption[] {
+  const byReference = new Map<string, MultiSelectOption>();
+  for (const row of rows) {
+    const value = connectionReference(row);
+    if (byReference.has(value)) continue;
+    byReference.set(value, {
+      value,
+      label: value.replace(/^connection:\/\//, ""),
+      ...(row.type ? { description: row.type } : {}),
+    });
+  }
+  return [...byReference.values()].sort((a, b) =>
+    String(a.label).localeCompare(String(b.label), undefined, { sensitivity: "base" }),
+  );
+}
 
 /**
  * The stored connection a reference names, or undefined when none does. It
@@ -80,6 +97,40 @@ export function effectiveProfileConnection(
     connection = effectiveProfileConnection(imported, profiles, [...path, name]) ?? connection;
   }
   return ownConnection(document) || connection || undefined;
+}
+
+/**
+ * The stored connection a profile surface runs against, as a `connection://`
+ * reference. An inline DSN is not a source crumb: it is not a stored connection
+ * to link to and may carry credentials, so it is never shown.
+ */
+export function profileSourceReference(
+  surfaceKey: string,
+  profiles: readonly ProfileDocument[],
+): string | undefined {
+  const document = profileForSurface([...profiles], surfaceKey);
+  const reference = document ? effectiveProfileConnection(document, profiles) : undefined;
+  return reference?.startsWith(REFERENCE_SCHEME) ? reference : undefined;
+}
+
+/**
+ * The connection types the profile's effective provider can run against, as the
+ * server derives them for the list (`connectionTypes`); empty when the provider
+ * takes no stored connection, in which case the source cannot be changed.
+ */
+export function profileConnectionTypes(surfaceKey: string, profiles: readonly ProfileDocument[]): string[] {
+  const types = profileForSurface([...profiles], surfaceKey)?.connectionTypes;
+  return Array.isArray(types) ? (types as string[]) : [];
+}
+
+/** The connections of a type the provider takes, as `{ value: canonical reference, label }`. */
+export function compatibleConnectionOptions(
+  rows: readonly ConnectionRow[],
+  types: readonly string[],
+): Array<{ value: string; label: string }> {
+  return connectionFilterOptions(rows.filter((row) => row.type !== undefined && types.includes(row.type))).map(
+    (option) => ({ value: option.value, label: String(option.label) }),
+  );
 }
 
 /**

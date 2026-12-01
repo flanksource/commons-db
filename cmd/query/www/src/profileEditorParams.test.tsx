@@ -78,8 +78,12 @@ describe("profile editor — Parameters section", () => {
     expect(html).toContain("bg-indigo-100");
   });
 
-  it("counts parameters in the schema's own noun", () => {
-    expect(markup()).toContain("2 parameters");
+  it("names the add row in the schema's own noun while parameters exist", () => {
+    // clicky-ui no longer prints a "N parameters" line (the rows show the
+    // count); the noun still labels the add row and the empty state.
+    const html = markup();
+    expect(html).toContain("Add parameter");
+    expect(html).not.toContain("No parameters yet");
   });
 
   it("makes the add row the empty state when a profile has no parameters", () => {

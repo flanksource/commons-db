@@ -1,12 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
-  ProfileSourceSelect,
-  ProfileSourceView,
   compatibleConnectionOptions,
   profileConnectionTypes,
   profileSourceReference,
-} from "./profileSource";
+} from "./profileConnectionFilter";
+import { ProfileSourceSelect, ProfileSourceView } from "./profileSource";
 import type { ProfileDocument } from "./reconcileModel";
 
 const profiles: ProfileDocument[] = [
