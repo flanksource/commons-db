@@ -29,6 +29,7 @@ func Run(ctx context.Context, options Options) (Result, error) {
 	}
 	finish := StartTiming(ctx, "commands")
 	cmd := exec.CommandContext(ctx, "git", options.Args...)
+	StopOnCancel(cmd)
 	cmd.Dir, cmd.Env = options.Directory, options.Environment
 	if cmd.Env == nil {
 		cmd.Env = Environment()
