@@ -28,9 +28,9 @@ func (b *Bare) WriteBundle(ctx context.Context, ref string, w io.Writer) error {
 	return nil
 }
 
-// FetchBundle reads the one branch bundle holds into b under a ref of its own, FullName of the
-// head it returns. drop deletes that ref; the commits stay. A bundle of any other number of
-// branches is refused.
+// FetchBundle reads the one ref bundle holds, a branch or HEAD, into b under a ref of its own,
+// FullName of the head it returns, whose Name is the branch's (or HEAD). drop deletes that ref; the
+// commits stay. A bundle of any other number of refs is refused.
 func (b *Bare) FetchBundle(ctx context.Context, bundle io.Reader) (head Ref, drop func() error, err error) {
 	file, err := os.CreateTemp("", "commons-bundle-*.bundle")
 	if err != nil {
@@ -52,13 +52,14 @@ func (b *Bare) FetchBundle(ctx context.Context, bundle io.Reader) (head Ref, dro
 		return Ref{}, nil, fmt.Errorf("the bundle has %d branches; it must have one", len(branches))
 	}
 	sha, name, _ := strings.Cut(branches[0], " ")
-	if !strings.HasPrefix(name, "refs/heads/") {
-		return Ref{}, nil, fmt.Errorf("the bundle holds %s, not a branch", name)
+	kind := RefHead
+	if strings.HasPrefix(name, "refs/heads/") {
+		kind = RefBranch
 	}
 	incoming := bundleRefPrefix + uuid.NewString()
 	if _, err := b.git(ctx, "fetch", "--quiet", "--no-tags", "--end-of-options", file.Name(), name+":"+incoming); err != nil {
 		return Ref{}, nil, fmt.Errorf("read %s from the bundle into %s: %w", name, b.Dir, err)
 	}
 	drop = func() error { return b.DeleteRef(context.WithoutCancel(ctx), incoming) }
-	return Ref{Name: strings.TrimPrefix(name, "refs/heads/"), FullName: incoming, SHA: sha, Kind: RefBranch}, drop, nil
+	return Ref{Name: strings.TrimPrefix(name, "refs/heads/"), FullName: incoming, SHA: sha, Kind: kind}, drop, nil
 }

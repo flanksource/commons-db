@@ -48,6 +48,22 @@ var _ = Describe("Bare bundles", func() {
 		Expect(gitFixture(fixture.Path, "cat-file", "-t", other.Feature)).To(Equal("commit"), "the commits stay; only the ref goes")
 	})
 
+	It("reads a bundle of HEAD, as a run's commits come back", func(ctx SpecContext) {
+		other := newBareRepo("detached")
+		file := filepath.Join(fixtureTempDir(), "head.bundle")
+		gitFixture(other.Path, "bundle", "create", file, "HEAD")
+		bundle, err := os.Open(file)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(bundle.Close)
+
+		head, drop, err := bare.FetchBundle(ctx, bundle)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(drop)
+		Expect(head.Name).To(Equal("HEAD"))
+		Expect(head.SHA).To(Equal(other.Main))
+		Expect(bare.Resolve(ctx, head.FullName)).To(Equal(other.Main))
+	})
+
 	It("refuses a bundle of more than one branch", func(ctx SpecContext) {
 		file := filepath.Join(fixtureTempDir(), "two.bundle")
 		gitFixture(fixture.Path, "bundle", "create", file, "main", "feature")
