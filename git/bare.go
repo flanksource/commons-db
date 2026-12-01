@@ -16,14 +16,14 @@ import (
 // outlives the command that started it and none holds a lock the caller can't see.
 type Bare struct{ Dir string }
 
-// bareMaintenance turns git's automatic maintenance back on, in the foreground: gc.auto is git's
+// foregroundMaintenance turns git's automatic maintenance back on, in the foreground: gc.auto is git's
 // own default threshold.
-var bareMaintenance = []configPair{
+var foregroundMaintenance = []configPair{
 	{"gc.auto", "6700"}, {"maintenance.auto", "true"}, {"gc.autoDetach", "false"}, {"maintenance.autoDetach", "false"},
 }
 
 func (b *Bare) git(ctx context.Context, args ...string) (string, error) {
-	return run(ctx, command{dir: b.Dir, env: baseEnv(bareMaintenance...), args: args})
+	return run(ctx, command{dir: b.Dir, env: baseEnv(foregroundMaintenance...), args: args})
 }
 
 // Resolve is the commit rev names in b. A rev that names no commit is ErrRevisionNotFound.
@@ -128,7 +128,7 @@ func (b *Bare) ChangedPaths(ctx context.Context, base, head string) ([]string, e
 	if err := validateRevisions(base, head); err != nil {
 		return nil, err
 	}
-	out, err := runBytes(ctx, command{dir: b.Dir, env: baseEnv(bareMaintenance...),
+	out, err := runBytes(ctx, command{dir: b.Dir, env: baseEnv(foregroundMaintenance...),
 		args: []string{"diff", "--name-only", "-z", "--no-renames", "--end-of-options", base, head, "--"}})
 	if err != nil {
 		return nil, fmt.Errorf("list the paths %s..%s of %s changed: %w", base, head, b.Dir, err)
