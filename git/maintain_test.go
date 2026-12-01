@@ -48,6 +48,41 @@ var _ = Describe("Cache.Maintain", func() {
 		Expect(repins).To(Equal(int64(1)))
 	})
 
+	It("removes the lock files a killed git left in an idle mirror before collecting garbage", func(ctx SpecContext) {
+		fixture := newBareRepo("maintain-stale-locks")
+		cache := &git.Cache{Root: GinkgoT().TempDir()}
+		repo := mirroredRepository(fixture)
+		_, err := cache.Changes(ctx, git.ChangesOptions{Repository: repo, Base: fixture.First, Head: fixture.Main})
+		Expect(err).NotTo(HaveOccurred())
+		mirror := filepath.Join(cache.Root, "v2", repo.URL.CacheKey(), "mirror.git")
+		// A stale packed-refs.lock fails every garbage collection until it is gone.
+		stale := []string{filepath.Join(mirror, "packed-refs.lock"), filepath.Join(mirror, "refs", "heads", "held.lock")}
+		for _, lock := range stale {
+			Expect(os.WriteFile(lock, nil, 0o644)).To(Succeed())
+		}
+
+		Expect(cache.Maintain(ctx, git.MaintainOptions{PinTTL: time.Hour})).To(Succeed())
+		for _, lock := range stale {
+			Expect(lock).NotTo(BeAnExistingFile())
+		}
+	})
+
+	It("leaves the lock files of a mirror while one of its worktrees is leased", func(ctx SpecContext) {
+		fixture := newBareRepo("maintain-leased-locks")
+		cache := &git.Cache{Root: GinkgoT().TempDir()}
+		repo := mirroredRepository(fixture)
+		worktree, err := cache.Checkout(ctx, repo, git.CheckoutOptions{Ref: "main"})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(worktree.Release)
+		// A worktree's commit writes its refs in the mirror holding only its lease, so a lock
+		// found then may be that commit's.
+		held := filepath.Join(cache.Root, "v2", repo.URL.CacheKey(), "mirror.git", "refs", "heads", "held.lock")
+		Expect(os.WriteFile(held, nil, 0o644)).To(Succeed())
+
+		Expect(cache.Maintain(ctx, git.MaintainOptions{PinTTL: time.Hour})).To(Succeed())
+		Expect(held).To(BeAnExistingFile())
+	})
+
 	It("rejects a non-positive pin TTL", func(ctx SpecContext) {
 		cache := &git.Cache{Root: GinkgoT().TempDir()}
 		Expect(cache.Maintain(ctx, git.MaintainOptions{})).To(MatchError(ContainSubstring("pin TTL")))
