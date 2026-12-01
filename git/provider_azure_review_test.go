@@ -55,6 +55,28 @@ var _ = Describe("Azure pull request review", func() {
 		}))
 	})
 
+	It("reports a build policy whose build Azure has not queued, marked by build id 0, without a build", func(ctx SpecContext) {
+		api := newFakeAPI(map[string]func(*http.Request) apiReply{
+			"GET /acme/_apis/projects/Platform":                                        reply(`{"id":"33333333-3333-3333-3333-333333333333"}`),
+			"GET /acme/Platform/_apis/policy/evaluations":                              reply(`{"value":[{"status":"queued","configuration":{"id":68,"isBlocking":true,"isEnabled":true,"type":{"displayName":"Build"},"settings":{"displayName":"PR validation"}},"context":{"buildId":0,"isExpired":true}}]}`),
+			"GET /acme/Platform/_apis/git/repositories/rules/pullrequests/9/reviewers": reply(`{"value":[]}`),
+		})
+		provider := providerClient(models.ConnectionTypeAzureDevops, api.Server.URL+"/acme", nil).Provider
+		review, err := provider.(git.PullRequestReviewReader).PullRequestReview(ctx, repoURL("https://dev.azure.com/acme/Platform/_git/rules", ""), 9)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(review.Policies).To(Equal([]git.PullRequestPolicy{{ID: 68, Name: "PR validation", Status: "queued", Required: true}}))
+	})
+
+	It("refuses a negative build id", func(ctx SpecContext) {
+		api := newFakeAPI(map[string]func(*http.Request) apiReply{
+			"GET /acme/_apis/projects/Platform":           reply(`{"id":"44444444-4444-4444-4444-444444444444"}`),
+			"GET /acme/Platform/_apis/policy/evaluations": reply(`{"value":[{"status":"queued","configuration":{"id":68,"isBlocking":true,"isEnabled":true,"type":{"displayName":"Build"}},"context":{"buildId":-1}}]}`),
+		})
+		provider := providerClient(models.ConnectionTypeAzureDevops, api.Server.URL+"/acme", nil).Provider
+		_, err := provider.(git.PullRequestReviewReader).PullRequestReview(ctx, repoURL("https://dev.azure.com/acme/Platform/_git/rules", ""), 9)
+		Expect(err).To(MatchError(ContainSubstring(`policy 68: invalid build id "-1"`)))
+	})
+
 	It("reads the project id once per organization and project", func(ctx SpecContext) {
 		api := newFakeAPI(map[string]func(*http.Request) apiReply{
 			"GET /acme/_apis/projects/Platform":                                        reply(`{"id":"22222222-2222-2222-2222-222222222222"}`),

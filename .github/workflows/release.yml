@@ -37,6 +37,18 @@ jobs:
           ref: main
           token: ${{ steps.app-token.outputs.token }}
 
+      # The built query UI belongs only on the release-only commits the tags
+      # point at; fail if main has started tracking it.
+      - name: Verify main does not track the built query UI
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files cmd/query/www/dist)"
+          if [ -n "$tracked" ]; then
+            echo "::error::main tracks cmd/query/www/dist; built UI assets belong only in release tags"
+            echo "$tracked"
+            exit 1
+          fi
+
       - name: Calculate next version
         id: version
         uses: charlesthomas/github-action-svu@da0337f57ff7d77c58363c32e9f863bfb01c0098 # v1.1.4+3.2.3

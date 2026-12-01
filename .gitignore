@@ -13,3 +13,4 @@ hack/
 specs/
 out.*
 /docs/plans/
+dist/
