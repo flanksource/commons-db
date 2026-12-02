@@ -80,6 +80,36 @@ var _ = Describe("PruneBranch", func() {
 		Expect(prune(ctx, repo, "absent")).To(Equal(git.PruneResult{Reason: repo.Dir + " has no branch absent"}))
 	})
 
+	It("reports a missing branch when only branches below its name exist", func(ctx SpecContext) {
+		repo := newPruneRepo()
+		gitFixture(repo.Dir, "branch", "feature/child", "main")
+		Expect(prune(ctx, repo, "feature")).To(Equal(git.PruneResult{Reason: repo.Dir + " has no branch feature"}))
+		Expect(repo.hasRef("refs/heads/feature/child")).To(BeTrue())
+	})
+
+	It("never prunes a symbolic branch, nor the branch it points at", func(ctx SpecContext) {
+		repo := newPruneRepo()
+		gitFixture(repo.Dir, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+		Expect(prune(ctx, repo, "alias")).To(Equal(git.PruneResult{Reason: "alias is a symbolic ref to refs/heads/main"}))
+		Expect(repo.hasRef("refs/heads/main")).To(BeTrue())
+		Expect(repo.hasRef("refs/heads/alias")).To(BeTrue())
+	})
+
+	It("does not count a symbolic ref to the branch as a holder of its commits", func(ctx SpecContext) {
+		repo := newPruneRepo()
+		gitFixture(repo.Dir, "symbolic-ref", "refs/heads/alias", "refs/heads/topic")
+		Expect(prune(ctx, repo, "topic")).To(Equal(git.PruneResult{Reason: "1 commits are on no other branch, remote-tracking branch or tag"}))
+		Expect(repo.hasRef("refs/heads/topic")).To(BeTrue())
+	})
+
+	It("keeps another branch's config when its name merely extends the pruned branch's", func(ctx SpecContext) {
+		repo := newPruneRepo()
+		gitFixture(repo.Dir, "branch", "a", "main")
+		gitFixture(repo.Dir, "config", "branch.a.b.merge", "refs/heads/a.b")
+		Expect(prune(ctx, repo, "a")).To(Equal(git.PruneResult{Removed: true}))
+		Expect(gitFixture(repo.Dir, "config", "--local", "branch.a.b.merge")).To(Equal("refs/heads/a.b"))
+	})
+
 	It("refuses a name git would read as an option", func(ctx SpecContext) {
 		_, err := git.PruneBranch(ctx, git.PruneBranchOptions{Repository: newPruneRepo().Dir, Branch: "-D"})
 		Expect(err).To(MatchError(ContainSubstring(`must not begin with "-"`)))
@@ -147,6 +177,16 @@ var _ = Describe("PruneWorktree", func() {
 			Worktree: git.PruneResult{Removed: true},
 			Branch:   git.PruneResult{Reason: "the worktree had a detached HEAD"},
 		}))
+	})
+
+	It("keeps a detached worktree whose HEAD is being updated, since a commit could land mid-removal", func(ctx SpecContext) {
+		repo := newPruneRepo()
+		path := addWorktree(repo, "--detach", repo.Base)
+		lock := filepath.Join(gitFixture(path, "rev-parse", "--absolute-git-dir"), "HEAD.lock")
+		writeFixtureFile(filepath.Dir(lock), "HEAD.lock", "")
+		_, err := git.PruneWorktree(ctx, git.PruneWorktreeOptions{Repository: repo.Dir, Path: path})
+		Expect(err).To(MatchError(ContainSubstring("cannot lock HEAD")))
+		Expect(path).To(BeADirectory())
 	})
 
 	It("never removes the primary checkout or a path that is not a worktree", func(ctx SpecContext) {
