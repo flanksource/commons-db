@@ -128,7 +128,8 @@ export function compatibleConnectionOptions(
   rows: readonly ConnectionRow[],
   types: readonly string[],
 ): Array<{ value: string; label: string }> {
-  return connectionFilterOptions(rows.filter((row) => row.type !== undefined && types.includes(row.type))).map(
+  const wanted = new Set(types);
+  return connectionFilterOptions(rows.filter((row) => row.type !== undefined && wanted.has(row.type))).map(
     (option) => ({ value: option.value, label: String(option.label) }),
   );
 }

@@ -328,7 +328,9 @@ function TraceLinkInterceptor({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const handler = useRef(onAnchorClick);
-  handler.current = onAnchorClick;
+  useEffect(() => {
+    handler.current = onAnchorClick;
+  });
   useEffect(() => {
     const element = ref.current;
     if (!element) return;

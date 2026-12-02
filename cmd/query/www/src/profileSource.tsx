@@ -106,8 +106,11 @@ export function ProfileSourceCrumb({ surfaceKey }: { surfaceKey: string }) {
   const connections = useConnectionRows();
   const [source, setSource] = useProfileSource(surfaceKey);
   const stored = profiles.data ? profileSourceReference(surfaceKey, profiles.data) : undefined;
-  const types = profiles.data ? profileConnectionTypes(surfaceKey, profiles.data) : [];
-  const options = useMemo(() => compatibleConnectionOptions(connections.data ?? [], types), [connections.data, types.join(",")]);
+  const types = useMemo(
+    () => (profiles.data ? profileConnectionTypes(surfaceKey, profiles.data) : []),
+    [profiles.data, surfaceKey],
+  );
+  const options = useMemo(() => compatibleConnectionOptions(connections.data ?? [], types), [connections.data, types]);
   if (types.length > 0) {
     return <ProfileSourceSelect stored={stored} value={source} options={options} onChange={setSource} />;
   }
