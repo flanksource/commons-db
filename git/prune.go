@@ -3,6 +3,9 @@ package git
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -21,21 +24,30 @@ type PruneBranchOptions struct {
 
 // PruneBranch deletes a local branch only when that loses nothing: no worktree
 // has it checked out and every commit it holds is reachable from another
-// branch, remote-tracking branch or tag. The deletion is a compare-and-swap
-// against the tip it checked, so a branch that moved meanwhile is kept, and the
-// branch's config section goes with it as `git branch -D` would.
+// branch, remote-tracking branch or tag. Symbolic refs never count as holders,
+// and a symbolic branch is never pruned. The deletion is one ref transaction
+// that compare-and-swaps the branch at the tip it checked and verifies every
+// holder at the OID it read, so a branch or holder that moved or vanished
+// meanwhile (including through a concurrent prune) fails the prune instead of
+// dropping the last ref to a commit. The branch's config section goes with it as
+// `git branch -D` would.
 func PruneBranch(ctx context.Context, options PruneBranchOptions) (PruneResult, error) {
 	if err := ValidateBranchName(options.Branch); err != nil {
 		return PruneResult{}, err
 	}
 	ref := "refs/heads/" + options.Branch
-	tip, err := run(ctx, command{dir: options.Repository, args: []string{"for-each-ref", "--format=%(objectname)", ref}})
+	refs, err := listRefs(ctx, options.Repository)
 	if err != nil {
 		return PruneResult{}, err
 	}
-	if tip == "" {
+	candidate := slices.IndexFunc(refs, func(r listedRef) bool { return r.Name == ref })
+	if candidate < 0 {
 		return PruneResult{Reason: fmt.Sprintf("%s has no branch %s", options.Repository, options.Branch)}, nil
 	}
+	if target := refs[candidate].Symref; target != "" {
+		return PruneResult{Reason: fmt.Sprintf("%s is a symbolic ref to %s", options.Branch, target)}, nil
+	}
+	tip := refs[candidate].OID
 	worktrees, err := listWorktrees(ctx, options.Repository)
 	if err != nil {
 		return PruneResult{}, err
@@ -45,10 +57,16 @@ func PruneBranch(ctx context.Context, options PruneBranchOptions) (PruneResult, 
 			return PruneResult{Reason: fmt.Sprintf("%s is checked out in %s", options.Branch, worktree.Path)}, nil
 		}
 	}
-	if reason, err := unheldCommits(ctx, options.Repository, tip, options.Branch); err != nil || reason != "" {
+	held := holdingRefs(refs, ref)
+	if reason, err := unheldCommits(ctx, options.Repository, tip, held); err != nil || reason != "" {
 		return PruneResult{Reason: reason}, err
 	}
-	if _, err := run(ctx, command{dir: options.Repository, args: []string{"update-ref", "-m", "prune: commits held elsewhere", "-d", ref, tip}}); err != nil {
+	transaction := new(strings.Builder)
+	for _, holder := range held {
+		fmt.Fprintf(transaction, "verify %s %s\n", holder.Name, holder.OID)
+	}
+	fmt.Fprintf(transaction, "delete %s %s\n", ref, tip)
+	if _, err := run(ctx, command{dir: options.Repository, stdin: []byte(transaction.String()), args: []string{"update-ref", "--no-deref", "-m", "prune: commits held elsewhere", "--stdin"}}); err != nil {
 		return PruneResult{}, err
 	}
 	return PruneResult{Removed: true}, removeBranchConfig(ctx, options.Repository, options.Branch)
@@ -72,11 +90,23 @@ type WorktreePruneResult struct {
 // PruneWorktree removes a linked worktree only when that loses nothing: it is
 // not the primary checkout, not locked, has no uncommitted or untracked
 // changes, and a detached HEAD's commits are reachable from another ref. Its
-// branch, when asked for, is then pruned with PruneBranch's checks.
+// branch, when asked for, is then pruned with PruneBranch's checks. A detached
+// worktree's HEAD is locked, as git does to update it, and revalidated under
+// that lock, so nothing can commit in it before its removal completes.
 func PruneWorktree(ctx context.Context, options PruneWorktreeOptions) (WorktreePruneResult, error) {
 	worktree, reason, err := prunableWorktree(ctx, options.Repository, options.Path)
 	if err != nil || reason != "" {
 		return WorktreePruneResult{Worktree: PruneResult{Reason: reason}}, err
+	}
+	if worktree.Branch == "" {
+		unlock, err := lockWorktreeHead(ctx, worktree.Path)
+		if err != nil {
+			return WorktreePruneResult{}, err
+		}
+		defer unlock()
+		if worktree, reason, err = prunableWorktree(ctx, options.Repository, options.Path); err != nil || reason != "" {
+			return WorktreePruneResult{Worktree: PruneResult{Reason: reason}}, err
+		}
 	}
 	if _, err := run(ctx, command{dir: options.Repository, args: []string{"worktree", "remove", "--", worktree.Path}}); err != nil {
 		return WorktreePruneResult{}, err
@@ -120,26 +150,81 @@ func prunableWorktree(ctx context.Context, repository, path string) (listedWorkt
 		if worktree.Branch != "" {
 			return worktree, "", nil
 		}
-		reason, err := unheldCommits(ctx, repository, worktree.Head, "")
+		refs, err := listRefs(ctx, repository)
+		if err != nil {
+			return worktree, "", err
+		}
+		reason, err := unheldCommits(ctx, repository, worktree.Head, holdingRefs(refs, ""))
 		return worktree, reason, err
 	}
 	return listedWorktree{}, fmt.Sprintf("%s is not a worktree of %s", path, repository), nil
 }
 
 // unheldCommits is why tip cannot be dropped: the count of its commits that no
-// branch other than the local branch exceptBranch, remote-tracking branch or tag
-// reaches; "" when none. git's --exclude takes the short name for --branches
-// and applies only to the --branches that follows it.
-func unheldCommits(ctx context.Context, repository, tip, exceptBranch string) (string, error) {
-	args := []string{"rev-list", "--count", tip, "--not"}
-	if exceptBranch != "" {
-		args = append(args, "--exclude="+exceptBranch)
+// holder reaches; "" when none.
+func unheldCommits(ctx context.Context, repository, tip string, holders []listedRef) (string, error) {
+	revisions := new(strings.Builder)
+	revisions.WriteString(tip + "\n")
+	for _, holder := range holders {
+		revisions.WriteString("^" + holder.OID + "\n")
 	}
-	count, err := run(ctx, command{dir: repository, args: append(args, "--branches", "--remotes", "--tags")})
+	count, err := run(ctx, command{dir: repository, stdin: []byte(revisions.String()), args: []string{"rev-list", "--count", "--stdin"}})
 	if err != nil || count == "0" {
 		return "", err
 	}
 	return fmt.Sprintf("%s commits are on no other branch, remote-tracking branch or tag", count), nil
+}
+
+type listedRef struct {
+	Name, OID, Symref string
+}
+
+// listRefs lists the local branches, remote-tracking branches and tags whose
+// objects are commits or tags, so each can be handed to rev-list as a revision.
+func listRefs(ctx context.Context, repository string) ([]listedRef, error) {
+	listed, err := run(ctx, command{dir: repository, args: []string{
+		"for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)%09%(objecttype)",
+		"refs/heads", "refs/remotes", "refs/tags",
+	}})
+	if err != nil || listed == "" {
+		return nil, err
+	}
+	var refs []listedRef
+	for _, line := range strings.Split(listed, "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 4 {
+			return nil, fmt.Errorf("git for-each-ref: unexpected line %q", line)
+		}
+		if fields[3] == "commit" || fields[3] == "tag" {
+			refs = append(refs, listedRef{Name: fields[0], OID: fields[1], Symref: fields[2]})
+		}
+	}
+	return refs, nil
+}
+
+// holdingRefs are the refs that can hold commits independently of except:
+// symbolic refs are excluded because they vanish or dangle with their target.
+func holdingRefs(refs []listedRef, except string) []listedRef {
+	return slices.DeleteFunc(slices.Clone(refs), func(r listedRef) bool { return r.Symref != "" || r.Name == except })
+}
+
+// lockWorktreeHead takes the HEAD.lock git itself takes to update a worktree's
+// HEAD, so a commit in it fails until the returned unlock runs (or the worktree
+// is removed, which deletes the lock with the rest of its git dir).
+func lockWorktreeHead(ctx context.Context, worktreePath string) (func(), error) {
+	gitDir, err := run(ctx, command{dir: worktreePath, args: []string{"rev-parse", "--absolute-git-dir"}})
+	if err != nil {
+		return nil, err
+	}
+	lock := filepath.Join(gitDir, "HEAD.lock")
+	file, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("cannot lock HEAD of %s: %w", worktreePath, err)
+	}
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	return func() { _ = os.Remove(lock) }, nil
 }
 
 type listedWorktree struct {
@@ -182,9 +267,10 @@ func removeBranchConfig(ctx context.Context, repository, branch string) error {
 	if err != nil {
 		return err
 	}
-	prefix := strings.ToLower("branch." + branch + ".")
 	for _, name := range strings.Split(names, "\n") {
-		if strings.HasPrefix(strings.ToLower(name), prefix) {
+		// Names are branch.<subsection>.<key>; the subsection may itself contain dots.
+		subsection, ok := strings.CutPrefix(name, "branch.")
+		if last := strings.LastIndex(subsection, "."); ok && last >= 0 && subsection[:last] == branch {
 			_, err := run(ctx, command{dir: repository, args: []string{"config", "--local", "--remove-section", "branch." + branch}})
 			return err
 		}
