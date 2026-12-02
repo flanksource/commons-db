@@ -1,4 +1,4 @@
-package migrate
+package migrate_test
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"testing/fstest"
 
 	"github.com/flanksource/commons-db/dbtest"
+	"github.com/flanksource/commons-db/migrate"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,17 +23,17 @@ func TestApplyScriptsAndSecurity(t *testing.T) {
 	t.Cleanup(func() { dropRoles(t, db, roles) })
 
 	filesystem := migrationTestFS(migrationSecurityHCL(true, roles), "pre-v1")
-	require.NoError(t, Apply(t.Context(), dsn, filesystem, WithDir("migrations"), WithName("integration")))
+	require.NoError(t, migrate.Apply(t.Context(), dsn, filesystem, migrate.WithDir("migrations"), migrate.WithName("integration")))
 	assertEvents(t, db, []string{"pre-v1", "post"})
 	assertSecurity(t, db, roles, true)
 
 	// Unchanged scripts do not execute again.
-	require.NoError(t, Apply(t.Context(), dsn, filesystem, WithDir("migrations"), WithName("integration")))
+	require.NoError(t, migrate.Apply(t.Context(), dsn, filesystem, migrate.WithDir("migrations"), migrate.WithName("integration")))
 	assertEvents(t, db, []string{"pre-v1", "post"})
 
 	// A changed pre script invalidates its transitive post dependent.
 	filesystem["migrations/001_pre.sql"] = &fstest.MapFile{Data: []byte(preSQL("pre-v2"))}
-	require.NoError(t, Apply(t.Context(), dsn, filesystem, WithDir("migrations"), WithName("integration")))
+	require.NoError(t, migrate.Apply(t.Context(), dsn, filesystem, migrate.WithDir("migrations"), migrate.WithName("integration")))
 	assertEvents(t, db, []string{"pre-v1", "post", "pre-v2", "post"})
 
 	// Drift within a declared pair is revoked; unrelated grants are preserved.
@@ -41,13 +42,13 @@ CREATE ROLE %[2]s;
 GRANT SELECT ON TABLE public.secured_items TO %[2]s`,
 		pq.QuoteIdentifier(roles.reader), pq.QuoteIdentifier(roles.outsider)))
 	require.NoError(t, err)
-	require.NoError(t, Apply(t.Context(), dsn, filesystem, WithDir("migrations"), WithName("integration")))
+	require.NoError(t, migrate.Apply(t.Context(), dsn, filesystem, migrate.WithDir("migrations"), migrate.WithName("integration")))
 	assertPrivilege(t, db, fmt.Sprintf(`SELECT has_table_privilege('%s', 'public.secured_items', 'DELETE')`, roles.reader), false)
 	assertPrivilege(t, db, fmt.Sprintf(`SELECT has_table_privilege('%s', 'public.secured_items', 'SELECT')`, roles.outsider), true)
 
 	// Removing managed grants and membership revokes them without dropping roles.
 	filesystem["migrations/schema.hcl"] = &fstest.MapFile{Data: []byte(migrationSecurityHCL(false, roles))}
-	require.NoError(t, Apply(t.Context(), dsn, filesystem, WithDir("migrations"), WithName("integration")))
+	require.NoError(t, migrate.Apply(t.Context(), dsn, filesystem, migrate.WithDir("migrations"), migrate.WithName("integration")))
 	assertSecurity(t, db, roles, false)
 	var roleExists bool
 	require.NoError(t, db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, roles.reader).Scan(&roleExists))
@@ -58,8 +59,8 @@ GRANT SELECT ON TABLE public.secured_items TO %[2]s`,
 		"schema.hcl": &fstest.MapFile{Data: []byte(migrationSecurityHCL(false, roles))},
 		"always.sql": &fstest.MapFile{Data: []byte("-- runs: always\nINSERT INTO public.runner_events(value) VALUES ('always')")},
 	}
-	require.NoError(t, Apply(t.Context(), dsn, alwaysFS, WithName("always")))
-	require.NoError(t, Apply(t.Context(), dsn, alwaysFS, WithName("always")))
+	require.NoError(t, migrate.Apply(t.Context(), dsn, alwaysFS, migrate.WithName("always")))
+	require.NoError(t, migrate.Apply(t.Context(), dsn, alwaysFS, migrate.WithName("always")))
 	var alwaysCount int
 	require.NoError(t, db.QueryRow(`SELECT count(*) FROM public.runner_events WHERE value = 'always'`).Scan(&alwaysCount))
 	assert.Equal(t, 2, alwaysCount)
@@ -71,7 +72,7 @@ GRANT SELECT ON TABLE public.secured_items TO %[2]s`,
 CREATE TABLE public.must_rollback (id integer);
 INSERT INTO public.missing_table VALUES (1)`)},
 	}
-	require.Error(t, Apply(t.Context(), dsn, badFS, WithName("rollback")))
+	require.Error(t, migrate.Apply(t.Context(), dsn, badFS, migrate.WithName("rollback")))
 	var rolledBack *string
 	require.NoError(t, db.QueryRow(`SELECT to_regclass('public.must_rollback')::text`).Scan(&rolledBack))
 	assert.Nil(t, rolledBack)

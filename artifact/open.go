@@ -48,13 +48,10 @@ func (s *Store) find(ctx context.Context, where string, args ...any) (*Artifact,
 }
 
 func (s *Store) open(ctx context.Context, a *Artifact) (*Artifact, io.ReadCloser, error) {
-	if err := s.touch(ctx, a); err != nil {
-		return nil, nil, err
-	}
 	if a.BlobDeletedAt == nil {
 		rc, err := s.read(ctx, a)
 		if err == nil {
-			return a, rc, nil
+			return s.touchOpen(ctx, a, rc)
 		}
 		if !errors.Is(err, ErrBlobNotFound) {
 			return nil, nil, fmt.Errorf("artifact %s: read: %w", a.ID, err)
@@ -68,18 +65,21 @@ func (s *Store) open(ctx context.Context, a *Artifact) (*Artifact, io.ReadCloser
 	if err != nil {
 		return nil, nil, fmt.Errorf("artifact %s: read rehydrated content: %w", a.ID, err)
 	}
-	return fresh, rc, nil
+	return s.touchOpen(ctx, fresh, rc)
 }
 
-func (s *Store) touch(ctx context.Context, a *Artifact) error {
-	now := s.now()
-	if now.Sub(a.LastAccessedAt) < s.opts.TouchEvery {
-		return nil
+func (s *Store) touchOpen(ctx context.Context, a *Artifact, rc io.ReadCloser) (*Artifact, io.ReadCloser, error) {
+	var accessedAt = a.LastAccessedAt
+	result := s.db(ctx).Raw(`UPDATE artifacts SET last_accessed_at = GREATEST(last_accessed_at, ?)
+		WHERE id = ? AND tenant_id = ? AND blob_deleted_at IS NULL RETURNING last_accessed_at`,
+		s.now(), a.ID, a.TenantID).Scan(&accessedAt)
+	if result.Error != nil {
+		return nil, nil, errors.Join(fmt.Errorf("artifact %s: touch: %w", a.ID, result.Error), rc.Close())
 	}
-	if err := s.db(ctx).Model(&Artifact{}).Where("id = ?", a.ID).
-		UpdateColumn("last_accessed_at", now).Error; err != nil {
-		return fmt.Errorf("artifact %s: touch: %w", a.ID, err)
+	if result.RowsAffected != 1 {
+		return nil, nil, errors.Join(fmt.Errorf("%w: artifact %s disappeared during open", ErrGone, a.ID), rc.Close())
 	}
-	a.LastAccessedAt = now
-	return nil
+	opened := *a
+	opened.LastAccessedAt = accessedAt
+	return &opened, rc, nil
 }

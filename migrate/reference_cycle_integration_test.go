@@ -1,12 +1,13 @@
 // Tests that a fresh apply adds a foreign key only after the table it references exists, when the
 // planner adds the foreign keys after the tables because they form a cycle.
-package migrate
+package migrate_test
 
 import (
 	"testing"
 	"testing/fstest"
 
 	"github.com/flanksource/commons-db/dbtest"
+	"github.com/flanksource/commons-db/migrate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -63,7 +64,7 @@ func TestApplyCreatesTablesThatReferenceEachOther(t *testing.T) {
 	handle := dbtest.ForT(t, dbtest.Options{Name: "reference_cycle"})
 	filesystem := fstest.MapFS{"schema.hcl": &fstest.MapFile{Data: []byte(referenceCycleHCL)}}
 
-	require.NoError(t, Apply(t.Context(), handle.DSN(), filesystem, WithName("reference_cycle")))
+	require.NoError(t, migrate.Apply(t.Context(), handle.DSN(), filesystem, migrate.WithName("reference_cycle")))
 	rows, err := handle.SQL().Query(`SELECT conname, confrelid::regclass::text FROM pg_constraint WHERE contype = 'f' ORDER BY conname`)
 	require.NoError(t, err)
 	defer rows.Close()

@@ -1,4 +1,4 @@
-package migrate
+package migrate_test
 
 import (
 	"database/sql"
@@ -6,6 +6,7 @@ import (
 	"testing/fstest"
 
 	"github.com/flanksource/commons-db/dbtest"
+	"github.com/flanksource/commons-db/migrate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -67,14 +68,14 @@ func TestApplyKeepsUndeclaredEnumsUsedByKeptTables(t *testing.T) {
 	require.NoError(t, err)
 
 	fs := fstest.MapFS{"migrations/schema.hcl": {Data: []byte(coTenantHCL)}}
-	require.NoError(t, Apply(ctx, dsn, fs, WithDir("migrations"), WithName("co-tenant")))
+	require.NoError(t, migrate.Apply(ctx, dsn, fs, migrate.WithDir("migrations"), migrate.WithName("co-tenant")))
 
 	assert.True(t, tableExists(t, db, "owned"), "the bundle's own table should be created")
 	assert.True(t, typeExists(t, db, "co_tenant_status"), "co-tenant enum should survive")
 	assert.True(t, tableExists(t, db, "co_tenant_tasks"), "co-tenant table should survive")
 
 	// Re-applying is the path a second process takes against the same database.
-	require.NoError(t, Apply(ctx, dsn, fs, WithDir("migrations"), WithName("co-tenant")))
+	require.NoError(t, migrate.Apply(ctx, dsn, fs, migrate.WithDir("migrations"), migrate.WithName("co-tenant")))
 	assert.True(t, typeExists(t, db, "co_tenant_status"))
 
 	// Writing through the column proves it still resolves its enum type, not just

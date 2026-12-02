@@ -1,4 +1,4 @@
-package migrate
+package migrate_test
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"testing/fstest"
 
 	"github.com/flanksource/commons-db/dbtest"
+	"github.com/flanksource/commons-db/migrate"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -29,7 +30,7 @@ table "clone_events" {
 			"always.sql": &fstest.MapFile{Data: []byte(`-- runs: always
 INSERT INTO public.clone_events(value) VALUES ('reconciled')`)},
 		}
-		provisioner := NewProvisioner(filesystem, WithName("provisioner-integration"))
+		provisioner := migrate.NewProvisioner(filesystem, migrate.WithName("provisioner-integration"))
 
 		first := dbtest.ForGinkgo(dbtest.Options{
 			Name: "migrate_provisioner_first", Provisioner: provisioner,

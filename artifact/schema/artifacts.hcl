@@ -107,6 +107,10 @@ table "artifacts" {
     unique  = true
     columns = [column.tenant_id, column.kind, column.ref]
   }
+  index "artifacts_path_key" {
+    unique  = true
+    columns = [column.path]
+  }
   index "artifacts_tenant_owner_idx" {
     columns = [column.tenant_id, column.owner_kind, column.owner_id]
   }

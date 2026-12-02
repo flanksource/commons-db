@@ -1,4 +1,4 @@
-package migrate
+package migrate_test
 
 import (
 	"database/sql"
@@ -6,6 +6,7 @@ import (
 	"testing/fstest"
 
 	"github.com/flanksource/commons-db/dbtest"
+	"github.com/flanksource/commons-db/migrate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -56,13 +57,13 @@ func TestApplyInvalidatesDependentViews(t *testing.T) {
 		"migrations/schema.hcl": {Data: []byte(viewDepsTableHCL("bigint"))},
 		"migrations/view.sql":   {Data: []byte("CREATE OR REPLACE VIEW public.v AS SELECT id, c FROM public.t")},
 	}
-	require.NoError(t, Apply(ctx, dsn, fs, WithDir("migrations"), WithName("views")))
+	require.NoError(t, migrate.Apply(ctx, dsn, fs, migrate.WithDir("migrations"), migrate.WithName("views")))
 	require.True(t, viewExists(t, db, "v"))
 
 	// Retype c bigint->text; the view.sql content is deliberately unchanged so only the
 	// hash-invalidation path can force it to re-run.
 	fs["migrations/schema.hcl"] = &fstest.MapFile{Data: []byte(viewDepsTableHCL("text"))}
-	require.NoError(t, Apply(ctx, dsn, fs, WithDir("migrations"), WithName("views")))
+	require.NoError(t, migrate.Apply(ctx, dsn, fs, migrate.WithDir("migrations"), migrate.WithName("views")))
 
 	var dataType string
 	require.NoError(t, db.QueryRow(
@@ -87,13 +88,13 @@ func TestApplyRestoresUnmanagedDependentView(t *testing.T) {
 		"migrations/schema.hcl": {Data: []byte(viewDepsTableHCL("bigint"))},
 		"migrations/view.sql":   {Data: []byte("CREATE OR REPLACE VIEW public.v AS SELECT id, c FROM public.t")},
 	}
-	require.NoError(t, Apply(ctx, dsn, fs, WithDir("migrations"), WithName("views")))
+	require.NoError(t, migrate.Apply(ctx, dsn, fs, migrate.WithDir("migrations"), migrate.WithName("views")))
 
 	_, err := db.ExecContext(ctx, "CREATE VIEW public.ext AS SELECT c FROM public.t")
 	require.NoError(t, err)
 
 	fs["migrations/schema.hcl"] = &fstest.MapFile{Data: []byte(viewDepsTableHCL("text"))}
-	require.NoError(t, Apply(ctx, dsn, fs, WithDir("migrations"), WithName("views")))
+	require.NoError(t, migrate.Apply(ctx, dsn, fs, migrate.WithDir("migrations"), migrate.WithName("views")))
 
 	var dataType string
 	require.NoError(t, db.QueryRow(
@@ -114,7 +115,7 @@ func TestApplyRefusesToDropColumnReadByUnmanagedView(t *testing.T) {
 	fs := fstest.MapFS{
 		"migrations/schema.hcl": {Data: []byte(viewDepsTableHCL("bigint"))},
 	}
-	require.NoError(t, Apply(ctx, dsn, fs, WithDir("migrations"), WithName("views")))
+	require.NoError(t, migrate.Apply(ctx, dsn, fs, migrate.WithDir("migrations"), migrate.WithName("views")))
 
 	// ext reads column c, which the next apply drops entirely.
 	_, err := db.ExecContext(ctx, "CREATE VIEW public.ext AS SELECT c FROM public.t")
@@ -130,7 +131,7 @@ table "t" {
   }
 }
 `)}
-	err = Apply(ctx, dsn, fs, WithDir("migrations"), WithName("views"), WithDrops())
+	err = migrate.Apply(ctx, dsn, fs, migrate.WithDir("migrations"), migrate.WithName("views"), migrate.WithDrops())
 	require.Error(t, err)
 	// The plan is refused before anything runs, naming the view and carrying
 	// the DDL that re-creates it.

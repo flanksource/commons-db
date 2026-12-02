@@ -1,4 +1,4 @@
-package migrate
+package migrate_test
 
 import (
 	"database/sql"
@@ -7,6 +7,7 @@ import (
 	"testing/fstest"
 
 	"github.com/flanksource/commons-db/dbtest"
+	"github.com/flanksource/commons-db/migrate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -44,7 +45,7 @@ table %q {
 func applyCheckBundle(t *testing.T, dsn, expr string) {
 	t.Helper()
 	fs := fstest.MapFS{"migrations/schema.hcl": {Data: []byte(checkItemsHCL(expr))}}
-	require.NoError(t, Apply(t.Context(), dsn, fs, WithDir("migrations"), WithName("check-changes")))
+	require.NoError(t, migrate.Apply(t.Context(), dsn, fs, migrate.WithDir("migrations"), migrate.WithName("check-changes")))
 }
 
 func checkDefinition(t *testing.T, db *sql.DB) (oid int64, definition string) {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/flanksource/commons-db/artifact"
@@ -57,6 +58,14 @@ var _ = Describe("Store save and open", Ordered, Label("db"), func() {
 		Expect(readAll(h.store.OpenRef(ctxA, "log", "backend"))).To(Equal(large))
 	})
 
+	It("keeps a slash in a logical kind within one backend key component", func() {
+		const kind = "ui/screenshot"
+		a, err := h.store.Save(ctxA, artifact.SaveRequest{Kind: kind, Ref: "run", Body: bytes.NewReader(large)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(a.Path).To(Equal(fmt.Sprintf("artifacts/%s/ui%%2Fscreenshot/2026/03/%s", tenantA, a.ID)))
+		Expect(readAll(h.store.OpenRef(ctxA, kind, a.Ref))).To(Equal(large))
+	})
+
 	DescribeTable("gzips stored bytes when Compress is set and Open returns the original bytes",
 		func(ref string, body func() []byte) {
 			a, err := h.store.Save(ctxA, artifact.SaveRequest{Kind: "zip", Ref: ref, Compress: true, Body: bytes.NewReader(body())})
@@ -96,6 +105,26 @@ var _ = Describe("Store save and open", Ordered, Label("db"), func() {
 		Expect(readAll(h.store.Open(ctxA, first.ID))).To(Equal(replacement))
 	})
 
+	It("keeps only the winning backend blob after concurrent first saves", func() {
+		const kind, ref = "concurrent-log", "run"
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				defer GinkgoRecover()
+				<-start
+				_, err := h.store.Save(ctxA, artifact.SaveRequest{Kind: kind, Ref: ref, Body: bytes.NewReader(large)})
+				Expect(err).NotTo(HaveOccurred())
+			})
+		}
+		close(start)
+		wg.Wait()
+		a, rc, err := h.store.OpenRef(ctxA, kind, ref)
+		Expect(readAll(a, rc, err)).To(Equal(large))
+		Expect(filepath.Glob(filepath.Join(filepath.Dir(backendFile(a.Path)), "*"))).
+			To(Equal([]string{backendFile(a.Path)}))
+	})
+
 	It("adopts an object already in the backend in place, checksumming its uncompressed bytes", func() {
 		const key = "legacy/job.log.gz"
 		Expect(os.MkdirAll(filepath.Dir(backendFile(key)), 0o755)).To(Succeed())
@@ -104,7 +133,12 @@ var _ = Describe("Store save and open", Ordered, Label("db"), func() {
 		a, err := h.store.Save(ctxA, artifact.SaveRequest{Kind: "adopted", Ref: "job-1", Compress: true, AdoptPath: key})
 		Expect(err).NotTo(HaveOccurred())
 		Expect([]any{a.Path, a.Size, a.Checksum}).To(Equal([]any{key, int64(len(large)), sha(large)}))
+		_, err = h.store.Save(ctxB, artifact.SaveRequest{Kind: "adopted", Ref: "job-2", Compress: true, AdoptPath: key})
+		Expect(err).To(MatchError(ContainSubstring("already owned")))
 		Expect(readAll(h.store.Open(ctxA, a.ID))).To(Equal(large))
+		_, err = h.store.Save(ctxA, artifact.SaveRequest{Kind: a.Kind, Ref: a.Ref, Body: bytes.NewReader(small)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(backendFile(key)).NotTo(BeAnExistingFile())
 	})
 
 	It("answers ErrNotFound for another tenant's artifact on every tenant-scoped call", func() {

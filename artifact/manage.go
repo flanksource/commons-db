@@ -2,12 +2,14 @@ package artifact
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Claim gives the artifacts an owner and stops them expiring. Every ref must
@@ -52,19 +54,30 @@ func nullable(s string) any {
 
 // Delete removes the artifact's blob, then its row.
 func (s *Store) Delete(ctx context.Context, id uuid.UUID) error {
-	a, err := s.find(ctx, "id = ?", id)
+	tenant, err := s.tenant(ctx)
 	if err != nil {
 		return err
 	}
-	if a.Path != "" {
-		if err := s.opts.Backend.Delete(ctx, a.Path); err != nil {
-			return fmt.Errorf("artifact %s: delete blob %s: %w", id, a.Path, err)
+	return s.db(ctx).Transaction(func(tx *gorm.DB) error {
+		var a Artifact
+		err := tx.Select("id", "path").Where("id = ? AND tenant_id = ?", id, tenant).
+			Clauses(clause.Locking{Strength: "UPDATE"}).Take(&a).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("%w: artifact %s", ErrNotFound, id)
 		}
-	}
-	if err := s.db(ctx).Where("id = ? AND tenant_id = ?", id, a.TenantID).Delete(&Artifact{}).Error; err != nil {
-		return fmt.Errorf("artifact %s: delete row: %w", id, err)
-	}
-	return nil
+		if err != nil {
+			return fmt.Errorf("artifact %s: lock for delete: %w", id, err)
+		}
+		if a.Path != "" {
+			if err := s.opts.Backend.Delete(ctx, a.Path); err != nil {
+				return fmt.Errorf("artifact %s: delete blob %s: %w", id, a.Path, err)
+			}
+		}
+		if err := tx.Delete(&a).Error; err != nil {
+			return fmt.Errorf("artifact %s: delete row: %w", id, err)
+		}
+		return nil
+	})
 }
 
 // List returns the context tenant's artifacts, newest first, without their

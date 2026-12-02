@@ -11,10 +11,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const (
-	DefaultInlineMax  int64 = 64 << 10
-	DefaultTouchEvery       = time.Hour
-)
+const DefaultInlineMax int64 = 64 << 10
 
 // TenantResolver returns the tenant of a call from its context. It must
 // return an error when the context carries none.
@@ -32,8 +29,6 @@ type Options struct {
 	Rehydrators map[string]Rehydrator
 	// Now defaults to time.Now.
 	Now func() time.Time
-	// TouchEvery throttles last_accessed_at updates; 0 means DefaultTouchEvery.
-	TouchEvery time.Duration
 }
 
 type Store struct {
@@ -60,9 +55,6 @@ func New(opts Options) (*Store, error) {
 	}
 	if opts.InlineMax == 0 {
 		opts.InlineMax = DefaultInlineMax
-	}
-	if opts.TouchEvery == 0 {
-		opts.TouchEvery = DefaultTouchEvery
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now

@@ -34,7 +34,10 @@ var _ = Describe("Store.Expire", Ordered, Label("db"), func() {
 	var (
 		h                                   *harness
 		orphan, idle, claimed, recentlyRead *artifact.Artifact
-		policies                            = map[string]artifact.Policy{"github-artifact": {IdleWindow: 24 * time.Hour}}
+		policies                            = map[string]artifact.Policy{
+			"github-artifact": {IdleWindow: 24 * time.Hour},
+			"upload":          {IdleWindow: 24 * time.Hour},
+		}
 	)
 
 	BeforeAll(func() {
@@ -46,6 +49,7 @@ var _ = Describe("Store.Expire", Ordered, Label("db"), func() {
 
 		orphan = saveBody(h, ctxA, artifact.SaveRequest{Kind: "upload", Ref: "orphan", ExpiresAt: &orphanExpiry})
 		claimed = saveBody(h, ctxA, artifact.SaveRequest{Kind: "upload", Ref: "claimed"})
+		Expect(h.store.Claim(ctxA, "upload", []string{"claimed"}, "job", "run-1")).To(Succeed())
 		idle = saveBody(h, ctxB, artifact.SaveRequest{Kind: "github-artifact", Ref: "idle", Upstream: upstream})
 		recentlyRead = saveBody(h, ctxB, artifact.SaveRequest{Kind: "github-artifact", Ref: "recent", Upstream: upstream})
 
@@ -91,6 +95,22 @@ var _ = Describe("Store.Expire", Ordered, Label("db"), func() {
 		report, err := h.store.Expire(context.Background(), artifact.ExpireOptions{Policies: policies, Batch: 10})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(report).To(Equal(artifact.ExpireReport{}))
+	})
+
+	It("preserves short-window reads and expires them once they are actually idle", func() {
+		ctx := withTenant(context.Background(), lifecycleTenantA)
+		a := saveBody(h, ctx, artifact.SaveRequest{Kind: "short-log", Ref: "recent"})
+		h.clock.Advance(25 * time.Minute)
+		Expect(readAll(h.store.Open(ctx, a.ID))).To(Equal(lifecycleBody))
+		opts := artifact.ExpireOptions{Policies: map[string]artifact.Policy{"short-log": {IdleWindow: 30 * time.Minute}}}
+		h.clock.Advance(10 * time.Minute)
+		report, err := h.store.Expire(ctx, opts)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(report.Deleted).To(BeZero())
+		h.clock.Advance(21 * time.Minute)
+		report, err = h.store.Expire(ctx, opts)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(report.Deleted).To(Equal(1))
 	})
 })
 
@@ -186,4 +206,49 @@ var _ = Describe("Store rehydration", Ordered, Label("db"), func() {
 		Expect(fake.seen()).To(HaveLen(1))
 		Expect(bodies).To(HaveEach(Equal(fake.body)))
 	})
+
+	DescribeTable("discards rehydrated content when the row changes during the fetch",
+		func(remove bool) {
+			a := saveBody(h, ctxA, artifact.SaveRequest{
+				Kind: "github-artifact", Ref: CurrentSpecReport().LeafNodeText,
+				Upstream: &artifact.Upstream{Kind: "github", URL: "https://example.invalid/run-2"},
+			})
+			dir := filepath.Dir(filepath.Join(h.dir, a.Path))
+			Expect(os.Remove(filepath.Join(h.dir, a.Path))).To(Succeed())
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			DeferCleanup(unblock)
+			fake.reset(release)
+			done := make(chan error, 1)
+			go func() {
+				_, rc, err := h.store.Open(ctxA, a.ID)
+				if rc != nil {
+					err = rc.Close()
+				}
+				done <- err
+			}()
+			Eventually(fake.seen).Should(HaveLen(1))
+			replacement := "replacement"
+			if remove {
+				Expect(h.store.Delete(ctxA, a.ID)).To(Succeed())
+			} else {
+				_, err := h.store.Save(ctxA, artifact.SaveRequest{
+					Kind: a.Kind, Ref: a.Ref, Body: strings.NewReader(replacement), Compress: true,
+				})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			before, err := os.ReadDir(dir)
+			Expect(err).NotTo(HaveOccurred())
+			unblock()
+			Eventually(done).Should(Receive(MatchError(ContainSubstring("changed or deleted during rehydration"))))
+			after, err := os.ReadDir(dir)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(after).To(Equal(before))
+			if !remove {
+				Expect(readAll(h.store.Open(ctxA, a.ID))).To(Equal([]byte(replacement)))
+			}
+		},
+		Entry("concurrent compressed save", false),
+		Entry("concurrent delete", true),
+	)
 })

@@ -11,6 +11,8 @@ import (
 	"hash"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -57,7 +59,11 @@ func (m *meter) describe(a *Artifact) {
 // blobKey is artifacts/<tenant>/<kind>/<yyyy>/<mm>/<blobID>. blobID is fresh
 // per write, so a replacement never overwrites the blob it replaces.
 func blobKey(a *Artifact, blobID uuid.UUID, at time.Time) string {
-	return fmt.Sprintf("artifacts/%s/%s/%04d/%02d/%s", a.TenantID, a.Kind, at.Year(), int(at.Month()), blobID)
+	kind := url.QueryEscape(a.Kind)
+	if strings.HasSuffix(kind, ".") {
+		kind = strings.ReplaceAll(kind, ".", "%2E")
+	}
+	return fmt.Sprintf("artifacts/%s/%s/%04d/%02d/%s", a.TenantID, kind, at.Year(), int(at.Month()), blobID)
 }
 
 type contentWrite struct {

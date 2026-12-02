@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,6 +43,8 @@ func (r SaveRequest) validate() error {
 		return fmt.Errorf("artifact: Kind and Ref are required (kind %q, ref %q)", r.Kind, r.Ref)
 	case (r.Body == nil) == (r.AdoptPath == ""):
 		return fmt.Errorf("artifact %s/%s: exactly one of Body and AdoptPath is required", r.Kind, r.Ref)
+	case r.AdoptPath != "" && (!fs.ValidPath(r.AdoptPath) || r.AdoptPath == "." || strings.ContainsAny(r.AdoptPath, "\\:\x00")):
+		return fmt.Errorf("artifact %s/%s: AdoptPath must be a canonical backend key", r.Kind, r.Ref)
 	}
 	return nil
 }
@@ -56,15 +60,12 @@ func (s *Store) Save(ctx context.Context, req SaveRequest) (*Artifact, error) {
 	if err != nil {
 		return nil, err
 	}
-	if req.AdoptPath != "" {
-		err = s.measure(ctx, a, req.MaxSize)
-	} else {
-		err = s.writeContent(ctx, a, contentWrite{body: req.Body, maxSize: req.MaxSize, key: blobKey(a, a.ID, a.CreatedAt)})
+	if req.AdoptPath == "" {
+		if err := s.writeContent(ctx, a, contentWrite{body: req.Body, maxSize: req.MaxSize, key: blobKey(a, a.ID, a.CreatedAt)}); err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	return s.upsert(ctx, a, req.AdoptPath == "")
+	return s.upsert(ctx, a, req)
 }
 
 func (s *Store) newArtifact(ctx context.Context, req SaveRequest) (*Artifact, error) {
@@ -104,35 +105,77 @@ ON CONFLICT (tenant_id, kind, ref) DO UPDATE SET
 	checksum = EXCLUDED.checksum, path = EXCLUDED.path, content = EXCLUDED.content,
 	compression = EXCLUDED.compression, upstream_kind = EXCLUDED.upstream_kind,
 	upstream_url = EXCLUDED.upstream_url, upstream_etag = EXCLUDED.upstream_etag,
-	updated_at = EXCLUDED.updated_at, last_accessed_at = EXCLUDED.last_accessed_at,
+	updated_at = EXCLUDED.updated_at, last_accessed_at = GREATEST(artifacts.last_accessed_at, EXCLUDED.last_accessed_at),
 	expires_at = EXCLUDED.expires_at, blob_deleted_at = NULL
 RETURNING *`
 
-// upsert writes a's row. ownsBlob says a.Path was written by this save, so it
-// is removed again when the row cannot be written.
-func (s *Store) upsert(ctx context.Context, a *Artifact, ownsBlob bool) (*Artifact, error) {
+func (s *Store) upsert(ctx context.Context, a *Artifact, req SaveRequest) (*Artifact, error) {
 	var replaced *string
 	var saved Artifact
 	err := s.db(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockArtifactKey(tx, "ref/"+a.TenantID.String()+"/"+a.Kind+"/"+a.Ref); err != nil {
+			return err
+		}
 		if err := tx.Raw(`SELECT path FROM artifacts WHERE tenant_id = ? AND kind = ? AND ref = ? FOR UPDATE`,
 			a.TenantID, a.Kind, a.Ref).Scan(&replaced).Error; err != nil {
 			return err
+		}
+		if req.AdoptPath != "" {
+			if err := s.measureAdopted(ctx, tx, a, req.MaxSize); err != nil {
+				return err
+			}
 		}
 		return tx.Raw(upsertSQL, upsertArgs(a)).Scan(&saved).Error
 	})
 	if err != nil {
 		err = fmt.Errorf("artifact %s/%s: save row: %w", a.Kind, a.Ref, err)
-		if ownsBlob && a.Path != "" {
-			err = errors.Join(err, s.opts.Backend.Delete(ctx, a.Path))
+		if req.AdoptPath == "" && a.Path != "" {
+			err = errors.Join(err, s.deleteUnownedBlob(context.WithoutCancel(ctx), a.Path))
 		}
 		return nil, err
 	}
 	if replaced != nil && *replaced != "" && *replaced != saved.Path {
-		if err := s.opts.Backend.Delete(ctx, *replaced); err != nil {
+		if err := s.deleteUnownedBlob(context.WithoutCancel(ctx), *replaced); err != nil {
 			return &saved, fmt.Errorf("artifact %s: saved, but deleting replaced blob %s failed: %w", saved.ID, *replaced, err)
 		}
 	}
 	return &saved, nil
+}
+
+func lockArtifactKey(tx *gorm.DB, key string) error {
+	return tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`, "commons-db/artifact/"+key).Error
+}
+
+func (s *Store) measureAdopted(ctx context.Context, tx *gorm.DB, a *Artifact, maxSize int64) error {
+	if err := lockArtifactKey(tx, "path/"+a.Path); err != nil {
+		return err
+	}
+	var owned bool
+	err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM artifacts WHERE path = ?
+		AND (tenant_id, kind, ref) <> (?, ?, ?))`, a.Path, a.TenantID, a.Kind, a.Ref).Scan(&owned).Error
+	if err != nil {
+		return err
+	}
+	if owned {
+		return fmt.Errorf("artifact: backend key %q is already owned", a.Path)
+	}
+	return s.measure(ctx, a, maxSize)
+}
+
+func (s *Store) deleteUnownedBlob(ctx context.Context, path string) error {
+	return s.db(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockArtifactKey(tx, "path/"+path); err != nil {
+			return err
+		}
+		var owned bool
+		if err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM artifacts WHERE path = ?)`, path).Scan(&owned).Error; err != nil {
+			return err
+		}
+		if owned {
+			return nil
+		}
+		return s.opts.Backend.Delete(ctx, path)
+	})
 }
 
 func upsertArgs(a *Artifact) map[string]any {

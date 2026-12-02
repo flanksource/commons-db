@@ -1,9 +1,10 @@
-package migrate
+package migrate_test
 
 import (
 	"testing/fstest"
 
 	"github.com/flanksource/commons-db/dbtest"
+	"github.com/flanksource/commons-db/migrate"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -24,8 +25,8 @@ table "context_items" {
 		const firstSchema = "agent_namespace_one"
 		const secondSchema = "agent_namespace_two"
 
-		Expect(Apply(ctx, handle.DSN(), filesystem, WithName("runtime"), WithSchema(firstSchema))).To(Succeed())
-		Expect(Apply(ctx, handle.DSN(), filesystem, WithName("runtime"), WithSchema(secondSchema))).To(Succeed())
+		Expect(migrate.Apply(ctx, handle.DSN(), filesystem, migrate.WithName("runtime"), migrate.WithSchema(firstSchema))).To(Succeed())
+		Expect(migrate.Apply(ctx, handle.DSN(), filesystem, migrate.WithName("runtime"), migrate.WithSchema(secondSchema))).To(Succeed())
 
 		var secondHashBefore string
 		Expect(handle.SQL().QueryRowContext(ctx, `
@@ -44,7 +45,7 @@ table "context_items" {
   }
 }`)}
 		filesystem["seed.sql"] = &fstest.MapFile{Data: []byte("INSERT INTO context_items(value) VALUES (current_schema() || '-updated')")}
-		Expect(Apply(ctx, handle.DSN(), filesystem, WithName("runtime"), WithSchema(firstSchema))).To(Succeed())
+		Expect(migrate.Apply(ctx, handle.DSN(), filesystem, migrate.WithName("runtime"), migrate.WithSchema(firstSchema))).To(Succeed())
 
 		var firstValue, secondValue string
 		Expect(handle.SQL().QueryRowContext(ctx, `SELECT value FROM agent_namespace_one.context_items ORDER BY value DESC LIMIT 1`).Scan(&firstValue)).To(Succeed())
