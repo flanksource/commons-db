@@ -31,7 +31,7 @@ require (
 	github.com/flanksource/deps/start v1.0.53
 	github.com/flanksource/gomplate/v4 v4.0.6
 	github.com/flanksource/is-healthy v1.0.93
-	github.com/flanksource/sqlglot-go v1.6.3
+	github.com/flanksource/sqlglot-go v1.7.4
 	github.com/fxamacker/cbor/v2 v2.9.1
 	github.com/go-git/go-git/v5 v5.19.2
 	github.com/go-sql-driver/mysql v1.10.0

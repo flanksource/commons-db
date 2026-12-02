@@ -285,8 +285,8 @@ github.com/flanksource/gomplate/v4 v4.0.6 h1:lp7tmAXvK5qJyMh5fhDdao0zJTeEsDiOnHo
 github.com/flanksource/gomplate/v4 v4.0.6/go.mod h1:/k3/WaWTr4Vfb1JF568R9gVum8enZrdBqv++axw780M=
 github.com/flanksource/is-healthy v1.0.93 h1:hpXkPfMXG+zawNs0HTjc/3ZIjrW7obAPDR/VoTJk59Q=
 github.com/flanksource/is-healthy v1.0.93/go.mod h1:Ee0lzss7zeLlfYOcr4r3eOUJqTD3fjVnxT5cv79UVF8=
-github.com/flanksource/sqlglot-go v1.6.3 h1:QjPWn8HTouFzAkY4PrAP03r8w0tBx6pqVIHOdGhsqpM=
-github.com/flanksource/sqlglot-go v1.6.3/go.mod h1:oPl24cgmSRaSHLTXTkhIqBrTdo4U6OnkYskOWSCf1Z4=
+github.com/flanksource/sqlglot-go v1.7.4 h1:uJch/rGt3QXkMTXFUIQ69vHkoSajFGd9pAWiZdYUTec=
+github.com/flanksource/sqlglot-go v1.7.4/go.mod h1:eHZBFZINPqBROY0UGUaf5GMA+uuQD6kkAt/inxlOxNI=
 github.com/fortytw2/leaktest v1.3.0 h1:u8491cBMTQ8ft8aeV+adlcytMZylmA5nnwwkRZjI8vw=
 github.com/fortytw2/leaktest v1.3.0/go.mod h1:jDsjWgpAGjm2CA7WthBh/CdZYEPF31XHquHwclZch5g=
 github.com/fxamacker/cbor/v2 v2.9.1 h1:2rWm8B193Ll4VdjsJY28jxs70IdDsHRWgQYAI80+rMQ=
