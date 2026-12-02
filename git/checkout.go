@@ -104,7 +104,9 @@ func canonicalDirectory(directory string) (string, error) {
 func repositoryRoot(ctx context.Context, directory string) (string, error) {
 	root, err := run(ctx, command{dir: directory, args: []string{"rev-parse", "--show-toplevel"}})
 	if err != nil {
-		if strings.Contains(err.Error(), ErrNotRepository.Error()) {
+		// git 2.56+ reports a .git file whose gitdir is gone (a pruned linked
+		// worktree) as an invalid gitfile rather than "not a git repository".
+		if strings.Contains(err.Error(), ErrNotRepository.Error()) || strings.Contains(err.Error(), "gitfile does not point to a valid repository") {
 			return "", fmt.Errorf("%w: %w", ErrNotRepository, err)
 		}
 		return "", fmt.Errorf("find Git repository for %q: %w", directory, err)

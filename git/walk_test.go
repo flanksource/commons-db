@@ -56,6 +56,18 @@ var _ = Describe("Git-aware walk", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(paths).To(ConsistOf(".gitignore", "tracked.draft", "keep/data.xml", "nested/.gitignore", "nested/keep.draft", "repo/.gitignore", "repo/data.xml"))
 	})
+	// A linked worktree whose gitdir was pruned leaves a .git file pointing nowhere;
+	// git 2.56 reports it as "gitfile does not point to a valid repository".
+	It("walks past a checkout whose .git file points at a missing repository", func(ctx SpecContext) {
+		root := fixtureTempDir()
+		gitFixture(root, "init", "-q")
+		write(root, "keep.txt", "body")
+		write(root, "stale/.git", "gitdir: /missing/.git/worktrees/stale\n")
+		write(root, "stale/data.txt", "body")
+		paths, err := walk(ctx, root)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(paths).To(ContainElement("keep.txt"))
+	})
 	It("preserves repository excludesFile precedence and immediate visibility", func(ctx SpecContext) {
 		root := fixtureTempDir()
 		gitFixture(root, "init", "-q")
