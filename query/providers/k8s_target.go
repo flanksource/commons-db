@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/flanksource/commons-db/connection"
+	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/kubernetes/workload"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/types"
@@ -25,6 +27,26 @@ func kubernetesTargetSelector(base string, filters []query.ColumnFilterValue) (w
 		selector = selector.And(narrowing)
 	}
 	return selector, nil
+}
+
+// scopeToConnectionNamespace narrows selector to the namespace the connection
+// scopes its reads to, so a query that names none reads only that namespace
+// rather than every namespace of the cluster. A query pinning another namespace
+// is refused: the connection stands for its namespace, and intersecting the
+// two would answer an empty read as if the workload had no logs.
+func scopeToConnectionNamespace(ctx context.Context, connectionName string, selector workload.Selector) (workload.Selector, error) {
+	namespace, err := connection.KubernetesNamespace(ctx, connectionName)
+	if err != nil || namespace == "" {
+		return selector, err
+	}
+	if pinned := selector.Namespace(); pinned != "" && pinned != namespace {
+		return workload.Selector{}, fmt.Errorf("query reads namespace %q, but connection %s is scoped to namespace %q", pinned, connectionName, namespace)
+	}
+	scope, err := workload.ParseSelector("namespace=" + namespace)
+	if err != nil {
+		return workload.Selector{}, fmt.Errorf("connection %s namespace %q: %w", connectionName, namespace, err)
+	}
+	return selector.And(scope), nil
 }
 
 // narrowsTarget reports whether a filter narrows which workloads are read, as

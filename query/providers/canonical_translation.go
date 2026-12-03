@@ -26,6 +26,13 @@ type TranslatedSpanQuery struct {
 // TranslateSpanQuery inspects only mappings; it never executes a data search.
 func TranslateSpanQuery(ctx context.Context, input SpanQueryTranslation) (*TranslatedSpanQuery, error) {
 	req := query.ProviderRequest{Connection: input.Profile.Provider.Connection, Options: input.Profile.Provider.Options, Search: &esdsl.Search{}, Spans: input.Profile.Spans, Params: input.Params, ParamRoles: map[string]query.ParamRole{}}
+	if req.Connection == "" {
+		connection, err := ctx.DefaultConnection(input.Profile.Provider.Type)
+		if err != nil {
+			return nil, fmt.Errorf("default %s connection: %w", input.Profile.Provider.Type, err)
+		}
+		req.Connection = connection
+	}
 	for _, param := range input.Profile.Params {
 		req.ParamRoles[param.Name] = param.Role
 	}

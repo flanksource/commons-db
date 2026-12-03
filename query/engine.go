@@ -410,6 +410,11 @@ func buildProviderRequest(ctx context.Context, in providerRequestInput) (Provide
 	if err != nil {
 		return ProviderRequest{}, err
 	}
+	if connection == "" {
+		if connection, err = ctx.DefaultConnection(cfg.Type); err != nil {
+			return ProviderRequest{}, fmt.Errorf("default %s connection: %w", cfg.Type, err)
+		}
+	}
 	return ProviderRequest{
 		Search:           logical,
 		Spans:            in.Spans,

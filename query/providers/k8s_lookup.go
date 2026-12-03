@@ -24,6 +24,21 @@ func (k8sLogsProvider) LookupFilterValues(
 	if err != nil {
 		return nil, nil, err
 	}
+	scoped, err := connection.KubernetesNamespace(ctx, req.Connection)
+	if err != nil {
+		return nil, nil, err
+	}
+	// A connection scoped to one namespace offers only that namespace: every
+	// other one is a choice its reads would refuse.
+	if binding.Field == "namespace" && scoped != "" {
+		if search != "" && !strings.Contains(strings.ToLower(scoped), strings.ToLower(search)) {
+			return []query.FilterOption{}, &query.Total{Value: 0, Exact: true}, nil
+		}
+		return []query.FilterOption{{Value: scoped}}, &query.Total{Value: 1, Exact: true}, nil
+	}
+	if selector, err = scopeToConnectionNamespace(ctx, req.Connection, selector); err != nil {
+		return nil, nil, err
+	}
 	client, _, err := (connection.KubeconfigConnection{ConnectionName: req.Connection}).Populate(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("populate Kubernetes connection: %w", err)

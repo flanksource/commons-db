@@ -70,7 +70,11 @@ func (s *Service) Run(ctx context.Context, name string, options RunFlags) (*RunR
 			return nil, err
 		}
 	}
-	if requiresCallerConnection(profile) {
+	required, err := requiresCallerConnection(queryCtx, profile)
+	if err != nil {
+		return nil, err
+	}
+	if required {
 		return nil, fmt.Errorf("profile %q names no %s connection; pass --connection connection://<namespace>/<name> or a connection id",
 			profile.Name, profile.Provider.Type)
 	}

@@ -44,6 +44,23 @@ func KubernetesMaxResources(ctx context.Context, connectionName string) (int, er
 	return limit, nil
 }
 
+// KubernetesNamespace is the namespace a Kubernetes connection scopes its reads
+// to (context.KubeNamespaceProperty), or "" for an unnamed ambient connection
+// and one that leaves the namespace open.
+func KubernetesNamespace(ctx context.Context, connectionName string) (string, error) {
+	if connectionName == "" {
+		return "", nil
+	}
+	model, err := ctx.HydrateConnectionByURL(connectionName)
+	if err != nil {
+		return "", err
+	}
+	if model == nil {
+		return "", fmt.Errorf("connection[%s] not found", connectionName)
+	}
+	return strings.TrimSpace(model.Properties[context.KubeNamespaceProperty]), nil
+}
+
 // +kubebuilder:object:generate=true
 type KubeconfigConnection struct {
 	// Connection name to populate kubeconfig

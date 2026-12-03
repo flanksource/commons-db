@@ -181,7 +181,11 @@ func (s *Service) profileCommand(profile query.Profile, use string, global *pfla
 			return err
 		}
 		options.Params, options.Filters = params, filters
-		if options.Connection == "" && requiresCallerConnection(profile) && interactiveTerminal() {
+		required, err := requiresCallerConnection(s.context().Wrap(c.Context()), profile)
+		if err != nil {
+			return err
+		}
+		if options.Connection == "" && required && interactiveTerminal() {
 			if options.Connection, err = s.promptConnection(c.Context(), profile); err != nil {
 				return err
 			}
