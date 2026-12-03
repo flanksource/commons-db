@@ -187,7 +187,12 @@ func (h *execHandler) resolveExecution(w http.ResponseWriter, r *http.Request, n
 		}
 		p = overridden
 	}
-	if requiresCallerConnection(p) {
+	required, err := requiresCallerConnection(h.ctx.Wrap(r.Context()), p)
+	if err != nil {
+		writeExecError(w, http.StatusInternalServerError, "default_connection_failed", err)
+		return executionRequest{}, false
+	}
+	if required {
 		h.writeConnectionRequired(w, name, resolved.ConnectionProfile)
 		return executionRequest{}, false
 	}
