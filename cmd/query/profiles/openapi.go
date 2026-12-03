@@ -214,8 +214,11 @@ func addProfileToSpec(spec *rpc.OpenAPISpec, profile query.Profile) error {
 	}
 	roles := map[query.ParamRole]bool{}
 	for _, param := range profile.Params {
-		parameters = append(parameters, profileParameter(spec, profile, param, path))
 		roles[param.Role] = true
+		if param.Hidden {
+			continue
+		}
+		parameters = append(parameters, profileParameter(spec, profile, param, path))
 	}
 	for _, binding := range bindings {
 		filterOwner := binding.Column

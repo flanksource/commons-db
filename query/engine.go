@@ -104,7 +104,7 @@ func Execute(ctx context.Context, p Profile, params ...map[string]any) (*Result,
 	if p.Namespace != "" {
 		ctx = ctx.WithNamespace(p.Namespace)
 	}
-	resolved, filters, err := resolveProfileInput(p, supplied, time.Now())
+	resolved, filters, err := resolveProfileInput(ctx, p, supplied, time.Now())
 	if err != nil {
 		return nil, profileError(p, err)
 	}

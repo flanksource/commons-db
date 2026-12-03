@@ -1,6 +1,7 @@
 package query
 
 import (
+	"github.com/flanksource/commons-db/context"
 	"time"
 
 	"github.com/flanksource/commons-db/query/esdsl"
@@ -22,7 +23,7 @@ var _ = Describe("Trace scope", func() {
 	}
 
 	scoped := func(profile Profile, input map[string]any) []ColumnFilterValue {
-		_, filters, err := resolveProfileInput(profile, input, time.Now())
+		_, filters, err := resolveProfileInput(context.New(), profile, input, time.Now())
 		Expect(err).ToNot(HaveOccurred())
 		return filters
 	}
@@ -64,7 +65,7 @@ var _ = Describe("Trace scope", func() {
 		profile := canonical()
 		profile.Render = ""
 		profile.Search = nil
-		_, _, err := resolveProfileInput(profile, map[string]any{TraceScopeKey: traceID}, time.Now())
+		_, _, err := resolveProfileInput(context.New(), profile, map[string]any{TraceScopeKey: traceID}, time.Now())
 		Expect(err).To(MatchError(ContainSubstring(`column filter "filter.trace_id" is not supported`)))
 	})
 })

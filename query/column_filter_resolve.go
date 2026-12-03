@@ -43,12 +43,12 @@ var filterValueCache = inspect.NewMemo(inspect.MemoOptions[cachedFilterValues]{
 //
 // now is the clock date-math params resolve against, injected so a paged walk
 // can hand every page the instant its first page picked.
-func resolveProfileInput(profile Profile, input map[string]any, now time.Time) (map[string]any, []ColumnFilterValue, error) {
+func resolveProfileInput(ctx context.Context, profile Profile, input map[string]any, now time.Time) (map[string]any, []ColumnFilterValue, error) {
 	profileParams, filters, err := partitionProfileInput(profile, input)
 	if err != nil {
 		return nil, nil, err
 	}
-	resolved, paramFilters, err := resolveParams(profile.Params, profileParams, now)
+	resolved, paramFilters, err := resolveParams(ctx, profile.Params, profileParams, now)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -160,7 +160,7 @@ func LookupFilterValues(ctx context.Context, request FilterValueLookupRequest) (
 	if profile.Namespace != "" {
 		ctx = ctx.WithNamespace(profile.Namespace)
 	}
-	resolved, filters, err := resolveProfileInput(profile, request.Input, time.Now())
+	resolved, filters, err := resolveProfileInput(ctx, profile, request.Input, time.Now())
 	if err != nil {
 		return nil, nil, profileError(profile, err)
 	}

@@ -197,7 +197,7 @@ func executePages(ctx context.Context, run pageExecution) iter.Seq2[Page, error]
 	if pinned, ok := CursorWalkClock(page.Cursor); ok {
 		now = pinned
 	}
-	resolved, filters, err := resolveProfileInput(p, supplied, now)
+	resolved, filters, err := resolveProfileInput(ctx, p, supplied, now)
 	if err != nil {
 		return ErrorPage(profileError(p, err))
 	}

@@ -5186,7 +5186,7 @@
             "description": "Shown as the parameter's tooltip in the filter bar",
             "title": "Description",
             "type": "string",
-            "x-clicky-order": 9,
+            "x-clicky-order": 10,
             "x-col-span": "full"
           },
           "field": {
@@ -5195,6 +5195,12 @@
             "type": "string",
             "x-clicky-component": "es-param-field",
             "x-clicky-order": 4
+          },
+          "hidden": {
+            "description": "Set by the host through its default (e.g. {{ environment.namespace }}): not offered in the filter bar, and a supplied value is refused",
+            "title": "Hidden",
+            "type": "boolean",
+            "x-clicky-order": 8
           },
           "label": {
             "description": "Human-facing name in the filter bar; blank uses Name",
@@ -5215,7 +5221,7 @@
             },
             "title": "Options",
             "type": "array",
-            "x-clicky-order": 8,
+            "x-clicky-order": 9,
             "x-col-span": "full"
           },
           "required": {

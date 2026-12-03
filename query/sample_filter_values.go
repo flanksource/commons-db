@@ -38,7 +38,7 @@ func SampleFilterValues(
 		return nil, nil, profileError(profile, err)
 	}
 	filterProfile := sampleFilterProfile(profile, options.FilterColumns)
-	resolved, _, err := resolveProfileInput(filterProfile, input, time.Now())
+	resolved, _, err := resolveProfileInput(ctx, filterProfile, input, time.Now())
 	if err != nil {
 		return nil, nil, profileError(profile, err)
 	}

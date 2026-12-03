@@ -60,13 +60,17 @@ type paramTemplate struct {
 // Context.NewStructTemplater, which already carries both delimiter sets, the
 // registered template functions, and value functions.
 func newParamTemplate(ctx context.Context, params map[string]any) *paramTemplate {
-	templater := ctx.NewStructTemplater(map[string]any{"params": params}, "", nil)
+	return &paramTemplate{templater: structTemplater(ctx, map[string]any{"params": params}), params: params, used: map[string]bool{}}
+}
+
+func structTemplater(ctx context.Context, values map[string]any) gomplate.StructTemplater {
+	templater := ctx.NewStructTemplater(values, "", nil)
 	if templater.Context.Logger == nil {
 		// StructTemplater.Template dereferences the logger without the nil guard
 		// that Walk has, so a context that was never constructed would panic.
 		templater.Context.Logger = logger.StandardLogger()
 	}
-	return &paramTemplate{templater: templater, params: params, used: map[string]bool{}}
+	return templater
 }
 
 func providerTemplateParams(cfg ProviderConfig, defs []ParamDef, params map[string]any) (map[string]any, error) {
