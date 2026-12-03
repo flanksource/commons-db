@@ -119,6 +119,9 @@ func pickParent(ctx context.Context, options LocalCherryPickOptions, sha string)
 
 // mergeTreeLocal writes the merged tree, or reports the conflicted paths.
 func mergeTreeLocal(ctx context.Context, dir string, args ...string) (string, error) {
+	if err := requireGitFeature(ctx, gitMergeTreeNameOnly); err != nil {
+		return "", err
+	}
 	result, err := gitcommand.Run(ctx, gitcommand.Options{Directory: dir, Environment: localEnv(nil),
 		Args: append([]string{"merge-tree", "--write-tree", "--name-only", "--no-messages"}, args...)})
 	output := lines(strings.TrimRight(string(result.Output), "\n"))

@@ -235,6 +235,9 @@ type listedWorktree struct {
 // listWorktrees parses `git worktree list --porcelain -z`; the primary checkout
 // comes first.
 func listWorktrees(ctx context.Context, repository string) ([]listedWorktree, error) {
+	if err := requireGitFeature(ctx, gitWorktreeListNUL); err != nil {
+		return nil, err
+	}
 	listed, err := run(ctx, command{dir: repository, args: []string{"worktree", "list", "--porcelain", "-z"}})
 	if err != nil {
 		return nil, err

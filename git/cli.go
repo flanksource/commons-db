@@ -14,9 +14,19 @@ import (
 	"github.com/flanksource/commons-db/git/readcache"
 )
 
-const (
-	minGitMajor = 2
-	minGitMinor = 42 // bare blame with supplied contents
+// gitFeature is the oldest git release that supports a command a caller runs.
+type gitFeature struct {
+	name         string
+	major, minor int
+}
+
+var (
+	// gitBaseline covers every command run without its own gate.
+	gitBaseline              = gitFeature{"maintenance run and --end-of-options", 2, 29}
+	gitWorktreeListNUL       = gitFeature{"worktree list --porcelain -z", 2, 36}
+	gitCatFileBatchCommand   = gitFeature{"cat-file --batch-command -Z", 2, 38}
+	gitMergeTreeNameOnly     = gitFeature{"merge-tree --write-tree --name-only", 2, 40}
+	gitBlameRevisionContents = gitFeature{"blame --contents with a revision", 2, 42}
 )
 
 var (
@@ -38,25 +48,61 @@ type command struct {
 	progress func(FetchProgress)
 }
 
-// requireGit retains successful checks for the active executable search path.
+// requireGit fails when the git on PATH is older than gitBaseline.
 func requireGit(ctx context.Context) error {
-	_, err := gitCheck.Load(readcache.WithMetadata(ctx, readcache.Metadata{Operation: "version", Internal: true}), os.Getenv("PATH"), 24*time.Hour, func(ctx context.Context) ([]byte, error) {
+	return requireGitFeature(ctx, gitBaseline)
+}
+
+// requireGitFeature fails when the git on PATH is older than feature needs.
+// `git version` is retained per executable search path.
+func requireGitFeature(ctx context.Context, feature gitFeature) error {
+	output, err := gitCheck.Load(readcache.WithMetadata(ctx, readcache.Metadata{Operation: "version", Internal: true}), os.Getenv("PATH"), 24*time.Hour, func(ctx context.Context) ([]byte, error) {
 		result, err := gitcommand.Run(ctx, gitcommand.Options{Args: []string{"version"}})
 		if err != nil {
-			return nil, fmt.Errorf("git binary >= %d.%d is required: %w", minGitMajor, minGitMinor, err)
-		}
-		match := gitVersionPattern.FindStringSubmatch(string(result.Output))
-		if match == nil {
-			return nil, fmt.Errorf("cannot read git version from %q", strings.TrimSpace(string(result.Output)))
-		}
-		major, _ := strconv.Atoi(match[1])
-		minor, _ := strconv.Atoi(match[2])
-		if major < minGitMajor || (major == minGitMajor && minor < minGitMinor) {
-			return nil, fmt.Errorf("git %d.%d is too old: >= %d.%d is required", major, minor, minGitMajor, minGitMinor)
+			return nil, fmt.Errorf("git binary >= %d.%d is required: %w", gitBaseline.major, gitBaseline.minor, err)
 		}
 		return result.Output, nil
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	return checkGitVersion(output, feature)
+}
+
+// RecommendedVersion is the oldest git that runs every command this package
+// uses, and the newest feature that needs it; older releases down to the
+// baseline work except for the commands whose feature they lack.
+func RecommendedVersion() (major, minor int, feature string) {
+	newest := gitBaseline
+	for _, f := range []gitFeature{gitWorktreeListNUL, gitCatFileBatchCommand, gitMergeTreeNameOnly, gitBlameRevisionContents} {
+		if f.major > newest.major || f.major == newest.major && f.minor > newest.minor {
+			newest = f
+		}
+	}
+	return newest.major, newest.minor, newest.name
+}
+
+// ParseVersion reads major and minor from `git version` output.
+func ParseVersion(output []byte) (major, minor int, err error) {
+	match := gitVersionPattern.FindStringSubmatch(string(output))
+	if match == nil {
+		return 0, 0, fmt.Errorf("cannot read git version from %q", strings.TrimSpace(string(output)))
+	}
+	major, _ = strconv.Atoi(match[1])
+	minor, _ = strconv.Atoi(match[2])
+	return major, minor, nil
+}
+
+// checkGitVersion fails when `git version` output names a release older than feature.
+func checkGitVersion(output []byte, feature gitFeature) error {
+	major, minor, err := ParseVersion(output)
+	if err != nil {
+		return err
+	}
+	if major < feature.major || (major == feature.major && minor < feature.minor) {
+		return fmt.Errorf("git %d.%d is too old for %s: >= %d.%d is required", major, minor, feature.name, feature.major, feature.minor)
+	}
+	return nil
 }
 
 // run executes git and returns its trimmed stdout. A failure names the
