@@ -13,7 +13,9 @@ import (
 
 const DefaultExpireBatch = 500
 
-// Policy expires a kind's artifacts that nobody opened for IdleWindow.
+// Policy expires a kind's artifacts that nobody opened for IdleWindow. It applies only to
+// artifacts without an owner: one that Claim (or a Save naming an owner) gave an owner is
+// held by it, and expires only at its expires_at.
 type Policy struct {
 	IdleWindow time.Duration
 }
@@ -74,7 +76,7 @@ func expiryCandidates(opts ExpireOptions) (string, []any, error) {
 		if policy.IdleWindow <= 0 {
 			return "", nil, fmt.Errorf("artifact: expire policy for %q needs a positive IdleWindow, got %s", kind, policy.IdleWindow)
 		}
-		clauses = append(clauses, "(kind = ? AND last_accessed_at < ?)")
+		clauses = append(clauses, "(kind = ? AND owner_kind IS NULL AND last_accessed_at < ?)")
 		args = append(args, kind, opts.Now.Add(-policy.IdleWindow))
 	}
 	return "blob_deleted_at IS NULL AND (" + strings.Join(clauses, " OR ") + ")", args, nil

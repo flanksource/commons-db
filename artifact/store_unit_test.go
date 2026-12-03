@@ -2,6 +2,7 @@ package artifact_test
 
 import (
 	"context"
+	"math"
 	"strings"
 
 	"github.com/flanksource/commons-db/artifact"
@@ -33,6 +34,26 @@ var _ = Describe("Store construction", func() {
 		Entry("Tenant", "Tenant", func(o *artifact.Options) { o.Tenant = nil }),
 		Entry("WithTenant", "WithTenant", func(o *artifact.Options) { o.WithTenant = nil }),
 	)
+
+	DescribeTable("New rejects an InlineMax the inline probe cannot add one to",
+		func(inlineMax int64) {
+			opts := complete()
+			opts.InlineMax = inlineMax
+			_, err := artifact.New(opts)
+			Expect(err).To(MatchError(ContainSubstring("InlineMax")))
+		},
+		Entry("negative", int64(-1)),
+		Entry("math.MaxInt64", int64(math.MaxInt64)),
+	)
+
+	It("New accepts the zero default and an ordinary InlineMax", func() {
+		for _, inlineMax := range []int64{0, 1, math.MaxInt64 - 1} {
+			opts := complete()
+			opts.InlineMax = inlineMax
+			_, err := artifact.New(opts)
+			Expect(err).NotTo(HaveOccurred(), "InlineMax %d", inlineMax)
+		}
+	})
 
 	It("Blobs fails with ErrNoStore until a store is attached, then returns it", func() {
 		_, err := artifact.Blobs(context.Background())
