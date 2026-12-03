@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/flanksource/commons-db/artifact"
+	artifactschema "github.com/flanksource/commons-db/artifact/schema"
 	"github.com/flanksource/commons-db/dbtest"
 	"github.com/flanksource/commons-db/fs"
 	"github.com/google/uuid"
@@ -72,7 +73,7 @@ type harness struct {
 func newHarness(name string, configure func(*artifact.Options)) *harness {
 	GinkgoHelper()
 	handle := dbtest.ForGinkgo(dbtest.Options{Name: name})
-	Expect(artifact.Migrate(context.Background(), handle.DSN())).To(Succeed())
+	Expect(artifactschema.Migrate(context.Background(), handle.DSN())).To(Succeed())
 
 	h := &harness{
 		db:    handle.Gorm(),

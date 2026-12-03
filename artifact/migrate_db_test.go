@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing/fstest"
 
-	"github.com/flanksource/commons-db/artifact"
+	artifactschema "github.com/flanksource/commons-db/artifact/schema"
 	"github.com/flanksource/commons-db/dbtest"
 	"github.com/flanksource/commons-db/migrate"
 	. "github.com/onsi/ginkgo/v2"
@@ -36,7 +36,7 @@ var _ = Describe("Migrate", Label("db"), func() {
 			return migrate.Apply(ctx, dsn, host, migrate.WithDir("schema"), migrate.WithName("host"))
 		}
 
-		Expect(artifact.Migrate(ctx, dsn)).To(Succeed())
+		Expect(artifactschema.Migrate(ctx, dsn)).To(Succeed())
 		Expect(applyHost()).To(Succeed())
 		_, err := db.ExecContext(ctx, `ALTER TABLE artifacts ADD CONSTRAINT artifacts_tenant_fk
 			FOREIGN KEY (tenant_id) REFERENCES orgs(id)`)
@@ -44,7 +44,7 @@ var _ = Describe("Migrate", Label("db"), func() {
 
 		// The bundle owns the artifacts table, so an FK it does not declare is
 		// dropped unless the host excludes it.
-		Expect(artifact.Migrate(ctx, dsn, migrate.WithExclude("artifacts.artifacts_tenant_fk"))).To(Succeed())
+		Expect(artifactschema.Migrate(ctx, dsn, migrate.WithExclude("artifacts.artifacts_tenant_fk"))).To(Succeed())
 		Expect(applyHost()).To(Succeed())
 
 		var tables, fks int
