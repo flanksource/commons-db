@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -57,6 +58,10 @@ func New(opts Options) (*Store, error) {
 	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("artifact.New: missing required options %v", missing)
+	}
+	// Save reads InlineMax+1 bytes to tell inline content from a backend blob.
+	if opts.InlineMax < 0 || opts.InlineMax == math.MaxInt64 {
+		return nil, fmt.Errorf("artifact.New: InlineMax %d must be between 0 and math.MaxInt64-1", opts.InlineMax)
 	}
 	if opts.InlineMax == 0 {
 		opts.InlineMax = DefaultInlineMax

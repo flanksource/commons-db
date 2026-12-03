@@ -9,7 +9,8 @@ import (
 )
 
 // rehydrate fetches a's content again from its upstream. Concurrent calls for
-// one artifact share a single fetch.
+// one artifact share a single fetch, and a call arriving after it finished is
+// served what it restored.
 func (s *Store) rehydrate(ctx context.Context, a *Artifact) (*Artifact, error) {
 	rehydrator, ok := s.opts.Rehydrators[a.UpstreamKind]
 	if a.UpstreamKind == "" || !ok {
@@ -17,7 +18,15 @@ func (s *Store) rehydrate(ctx context.Context, a *Artifact) (*Artifact, error) {
 			ErrGone, a.ID, a.Kind, a.Ref, a.UpstreamKind)
 	}
 	fresh, err, _ := s.flight.Do(a.ID.String(), func() (any, error) {
-		return s.refetch(ctx, rehydrator, *a)
+		current, err := s.find(ctx, "id = ?", a.ID)
+		if err != nil {
+			return nil, err
+		}
+		// Saved or restored since the caller read it: its content is in place.
+		if current.BlobDeletedAt == nil && !sameContent(*current, *a) {
+			return current, nil
+		}
+		return s.refetch(ctx, rehydrator, *current)
 	})
 	if err != nil {
 		return nil, err
@@ -48,7 +57,7 @@ func (s *Store) refetch(ctx context.Context, rehydrator Rehydrator, a Artifact) 
 	if err := s.writeContent(ctx, &fresh, contentWrite{body: content.Body, key: blobKey(&fresh, blobID, now)}); err != nil {
 		return nil, err
 	}
-	if err := s.saveRehydrated(ctx, &fresh); err != nil {
+	if err := s.saveRehydrated(ctx, &fresh, a); err != nil {
 		if fresh.Path != "" {
 			err = errors.Join(err, s.opts.Backend.Delete(ctx, fresh.Path))
 		}
@@ -57,14 +66,32 @@ func (s *Store) refetch(ctx context.Context, rehydrator Rehydrator, a Artifact) 
 	return &fresh, nil
 }
 
-func (s *Store) saveRehydrated(ctx context.Context, a *Artifact) error {
-	err := s.db(ctx).Exec(`UPDATE artifacts SET path = NULLIF(?, ''), content = ?, size = ?, checksum = ?,
+// sameContent reports whether a and b hold the same stored content. Every write of content
+// changes path or blob_deleted_at: a save stores a new blob key (UUIDv7) or inline content
+// without one and clears the tombstone, and Expire sets it. Claim and Release change neither.
+func sameContent(a, b Artifact) bool {
+	sameTomb := (a.BlobDeletedAt == nil) == (b.BlobDeletedAt == nil) &&
+		(a.BlobDeletedAt == nil || a.BlobDeletedAt.Equal(*b.BlobDeletedAt))
+	return a.Path == b.Path && sameTomb
+}
+
+// saveRehydrated writes a's refetched content, but only over the content refetch started
+// from (was): a row deleted or saved again since then answers ErrNotFound or ErrChanged.
+func (s *Store) saveRehydrated(ctx context.Context, a *Artifact, was Artifact) error {
+	res := s.db(ctx).Exec(`UPDATE artifacts SET path = NULLIF(?, ''), content = ?, size = ?, checksum = ?,
 		content_type = NULLIF(?, ''), upstream_etag = NULLIF(?, ''), blob_deleted_at = NULL,
-		updated_at = ?, last_accessed_at = ? WHERE id = ?`,
+		updated_at = ?, last_accessed_at = ?
+		WHERE id = ? AND path IS NOT DISTINCT FROM NULLIF(?, '') AND blob_deleted_at IS NOT DISTINCT FROM ?`,
 		a.Path, a.Content, a.Size, a.Checksum, a.ContentType, a.UpstreamETag,
-		a.UpdatedAt, a.LastAccessedAt, a.ID).Error
-	if err != nil {
-		return fmt.Errorf("artifact %s: save rehydrated content: %w", a.ID, err)
+		a.UpdatedAt, a.LastAccessedAt, a.ID, was.Path, was.BlobDeletedAt)
+	if res.Error != nil {
+		return fmt.Errorf("artifact %s: save rehydrated content: %w", a.ID, res.Error)
 	}
-	return nil
+	if res.RowsAffected > 0 {
+		return nil
+	}
+	if _, err := s.find(ctx, "id = ?", a.ID); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: artifact %s", ErrChanged, a.ID)
 }

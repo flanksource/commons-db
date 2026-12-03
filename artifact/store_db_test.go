@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/flanksource/commons-db/artifact"
@@ -105,6 +106,43 @@ var _ = Describe("Store save and open", Ordered, Label("db"), func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect([]any{a.Path, a.Size, a.Checksum}).To(Equal([]any{key, int64(len(large)), sha(large)}))
 		Expect(readAll(h.store.Open(ctxA, a.ID))).To(Equal(large))
+	})
+
+	It("refuses to adopt a path another artifact owns, and adopts it again for its own ref", func() {
+		const key = "legacy/shared.log.gz"
+		Expect(os.MkdirAll(filepath.Dir(backendFile(key)), 0o755)).To(Succeed())
+		Expect(os.WriteFile(backendFile(key), gzipped(large), 0o600)).To(Succeed())
+		adopt := func(ref string) error {
+			_, err := h.store.Save(ctxA, artifact.SaveRequest{Kind: "adopted", Ref: ref, Compress: true, AdoptPath: key})
+			return err
+		}
+
+		Expect(adopt("owner")).To(Succeed())
+		Expect(adopt("owner")).To(Succeed(), "adopting again for the same ref keeps the one owner")
+		Expect(adopt("second")).To(MatchError(artifact.ErrPathInUse))
+		_, _, err := h.store.OpenRef(ctxA, "adopted", "second")
+		Expect(err).To(MatchError(artifact.ErrNotFound))
+		Expect(backendFile(key)).To(BeAnExistingFile(), "the owner's blob survives the refused adoption")
+	})
+
+	It("serializes concurrent first saves of one ref, leaving no blob without a row", func() {
+		const savers = 8
+		var wg sync.WaitGroup
+		for range savers {
+			wg.Go(func() {
+				defer GinkgoRecover()
+				_, err := h.store.Save(ctxA, artifact.SaveRequest{Kind: "race", Ref: "first", Body: bytes.NewReader(large)})
+				Expect(err).NotTo(HaveOccurred())
+			})
+		}
+		wg.Wait()
+
+		saved, err := h.store.List(ctxA, artifact.Filter{Kind: "race"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(saved).To(HaveLen(1))
+		blobs, err := filepath.Glob(filepath.Join(h.dir, "artifacts", tenantA.String(), "race", "*", "*", "*"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(blobs).To(Equal([]string{backendFile(saved[0].Path)}))
 	})
 
 	It("answers ErrNotFound for another tenant's artifact on every tenant-scoped call", func() {

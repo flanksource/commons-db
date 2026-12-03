@@ -23,6 +23,11 @@ var (
 	ErrTooLarge = errors.New("artifact: body exceeds the maximum size")
 	// ErrBlobNotFound is what a Backend returns for a key it does not hold.
 	ErrBlobNotFound = errors.New("artifact: blob not found")
+	// ErrChanged means the artifact was saved again while its content was fetched from
+	// its upstream; the newer content was kept, and opening it again serves it.
+	ErrChanged = errors.New("artifact: changed while its content was fetched again")
+	// ErrPathInUse means AdoptPath names a backend object another artifact already owns.
+	ErrPathInUse = errors.New("artifact: path belongs to another artifact")
 )
 
 const compressionGzip = "gzip"

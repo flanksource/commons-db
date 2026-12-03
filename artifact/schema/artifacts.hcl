@@ -116,6 +116,12 @@ table "artifacts" {
   index "artifacts_kind_last_accessed_at_idx" {
     columns = [column.kind, column.last_accessed_at]
   }
+  // One artifact owns each backend object, so deleting its blob never removes another's.
+  index "artifacts_path_key" {
+    unique  = true
+    columns = [column.path]
+    where   = "path IS NOT NULL"
+  }
 
   check "artifacts_content_check" {
     expr = "(blob_deleted_at IS NOT NULL) OR (path IS NOT NULL) OR (content IS NOT NULL)"

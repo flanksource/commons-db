@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -28,7 +30,8 @@ type SaveRequest struct {
 	Upstream  *Upstream
 	Body      io.Reader
 	// AdoptPath registers an object already stored in the Backend at this key,
-	// in place and without copying it. Body must be nil.
+	// in place and without copying it. Body must be nil. One artifact owns each
+	// object: adopting one another artifact owns fails with ErrPathInUse.
 	AdoptPath string
 	// MaxSize rejects bodies larger than this many bytes with ErrTooLarge; 0 is
 	// unlimited.
@@ -114,12 +117,21 @@ func (s *Store) upsert(ctx context.Context, a *Artifact, ownsBlob bool) (*Artifa
 	var replaced *string
 	var saved Artifact
 	err := s.db(ctx).Transaction(func(tx *gorm.DB) error {
+		// FOR UPDATE cannot lock a row that does not exist yet, so two first saves of one ref
+		// would each miss the other's blob; the lock makes the second read the first's row.
+		if err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`,
+			a.TenantID.String()+"/"+a.Kind+"/"+a.Ref).Error; err != nil {
+			return fmt.Errorf("lock: %w", err)
+		}
 		if err := tx.Raw(`SELECT path FROM artifacts WHERE tenant_id = ? AND kind = ? AND ref = ? FOR UPDATE`,
 			a.TenantID, a.Kind, a.Ref).Scan(&replaced).Error; err != nil {
 			return err
 		}
 		return tx.Raw(upsertSQL, upsertArgs(a)).Scan(&saved).Error
 	})
+	if isPathTaken(err) {
+		err = fmt.Errorf("%w: %s", ErrPathInUse, a.Path)
+	}
 	if err != nil {
 		err = fmt.Errorf("artifact %s/%s: save row: %w", a.Kind, a.Ref, err)
 		if ownsBlob && a.Path != "" {
@@ -133,6 +145,11 @@ func (s *Store) upsert(ctx context.Context, a *Artifact, ownsBlob bool) (*Artifa
 		}
 	}
 	return &saved, nil
+}
+
+func isPathTaken(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.UniqueViolation && pgErr.ConstraintName == "artifacts_path_key"
 }
 
 func upsertArgs(a *Artifact) map[string]any {

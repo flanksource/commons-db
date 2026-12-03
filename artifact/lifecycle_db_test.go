@@ -32,9 +32,9 @@ func saveBody(h *harness, ctx context.Context, req artifact.SaveRequest) *artifa
 
 var _ = Describe("Store.Expire", Ordered, Label("db"), func() {
 	var (
-		h                                   *harness
-		orphan, idle, claimed, recentlyRead *artifact.Artifact
-		policies                            = map[string]artifact.Policy{"github-artifact": {IdleWindow: 24 * time.Hour}}
+		h                                          *harness
+		orphan, idle, claimed, recentlyRead, owned *artifact.Artifact
+		policies                                   = map[string]artifact.Policy{"github-artifact": {IdleWindow: 24 * time.Hour}}
 	)
 
 	BeforeAll(func() {
@@ -48,6 +48,9 @@ var _ = Describe("Store.Expire", Ordered, Label("db"), func() {
 		claimed = saveBody(h, ctxA, artifact.SaveRequest{Kind: "upload", Ref: "claimed"})
 		idle = saveBody(h, ctxB, artifact.SaveRequest{Kind: "github-artifact", Ref: "idle", Upstream: upstream})
 		recentlyRead = saveBody(h, ctxB, artifact.SaveRequest{Kind: "github-artifact", Ref: "recent", Upstream: upstream})
+		// Claimed: an owner holds it, so its kind's idle window does not apply.
+		owned = saveBody(h, ctxB, artifact.SaveRequest{Kind: "github-artifact", Ref: "owned"})
+		Expect(h.store.Claim(ctxB, "github-artifact", []string{"owned"}, "report", "r-1")).To(Succeed())
 
 		h.clock.Advance(48 * time.Hour)
 		Expect(readAll(h.store.Open(ctxB, recentlyRead.ID))).To(Equal(lifecycleBody))
@@ -79,9 +82,12 @@ var _ = Describe("Store.Expire", Ordered, Label("db"), func() {
 		for _, a := range []*artifact.Artifact{orphan, idle} {
 			Expect(filepath.Join(h.dir, a.Path)).NotTo(BeAnExistingFile())
 		}
-		for _, a := range []*artifact.Artifact{claimed, recentlyRead} {
+		for _, a := range []*artifact.Artifact{claimed, recentlyRead, owned} {
 			Expect(filepath.Join(h.dir, a.Path)).To(BeAnExistingFile())
 		}
+		kept, err := h.row(owned.ID)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(kept.BlobDeletedAt).To(BeNil(), "a claimed artifact idle past its kind's window is kept")
 	})
 
 	It("answers ErrGone for a tombstone whose upstream kind has no rehydrator, and a rerun is a no-op", func() {
@@ -161,12 +167,51 @@ var _ = Describe("Store rehydration", Ordered, Label("db"), func() {
 		Expect([]any{stored.BlobDeletedAt, stored.Path != nil}).To(Equal([]any{(*time.Time)(nil), true}))
 	})
 
-	It("fetches once for concurrent opens of a blob missing from the backend", func() {
+	// removeBlob deletes the tracked artifact's blob from the backend, so the next Open
+	// rehydrates it.
+	removeBlob := func() {
+		GinkgoHelper()
 		current, err := h.store.List(ctxA, artifact.Filter{Kind: "github-artifact"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(current).To(HaveLen(1))
 		Expect(os.Remove(filepath.Join(h.dir, current[0].Path))).To(Succeed())
+	}
+	// openDuringFetch starts an Open that blocks inside the rehydrator, runs during once the
+	// fetch is in flight, lets the fetch finish and returns what Open answered.
+	openDuringFetch := func(during func()) ([]byte, error) {
+		GinkgoHelper()
+		release := make(chan struct{})
+		fake.reset(release)
+		type opened struct {
+			body []byte
+			err  error
+		}
+		done := make(chan opened, 1)
+		go func() {
+			_, rc, err := h.store.Open(ctxA, tracked.ID)
+			if err != nil {
+				done <- opened{err: err}
+				return
+			}
+			defer rc.Close() //nolint:errcheck
+			body, err := io.ReadAll(rc)
+			done <- opened{body: body, err: err}
+		}()
+		Eventually(fake.seen).Should(HaveLen(1), "the fetch is in flight")
+		during()
+		close(release)
+		result := <-done
+		return result.body, result.err
+	}
+	trackedBlobs := func() []string {
+		GinkgoHelper()
+		blobs, err := filepath.Glob(filepath.Join(h.dir, "artifacts", lifecycleTenantA.String(), "github-artifact", "*", "*", "*"))
+		Expect(err).NotTo(HaveOccurred())
+		return blobs
+	}
 
+	It("fetches once for concurrent opens of a blob missing from the backend, late openers included", func() {
+		removeBlob()
 		release := make(chan struct{})
 		fake.reset(release)
 		const openers = 6
@@ -178,12 +223,38 @@ var _ = Describe("Store rehydration", Ordered, Label("db"), func() {
 				bodies[i] = readAll(h.store.Open(ctxA, tracked.ID))
 			})
 		}
-		// Every opener has to reach the in-flight fetch before it completes.
-		time.Sleep(300 * time.Millisecond)
+		// Whether an opener joins the in-flight fetch or arrives after it finished, it is
+		// served the refetched content without another fetch.
+		Eventually(fake.seen).Should(HaveLen(1))
 		close(release)
 		wg.Wait()
 
 		Expect(fake.seen()).To(HaveLen(1))
 		Expect(bodies).To(HaveEach(Equal(fake.body)))
+	})
+
+	It("keeps a save made while the content was refetched, and removes the refetched blob", func() {
+		removeBlob()
+		newer := []byte(strings.Repeat("saved-meanwhile!", 3))
+		_, err := openDuringFetch(func() {
+			_, err := h.store.Save(ctxA, artifact.SaveRequest{Kind: "github-artifact", Ref: "run-1", Body: bytes.NewReader(newer),
+				Upstream: &artifact.Upstream{Kind: "github", URL: "https://example.invalid/run-1"}})
+			Expect(err).NotTo(HaveOccurred())
+		})
+		Expect(err).To(MatchError(artifact.ErrChanged))
+
+		Expect(readAll(h.store.Open(ctxA, tracked.ID))).To(Equal(newer))
+		current, err := h.store.List(ctxA, artifact.Filter{Kind: "github-artifact"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(trackedBlobs()).To(Equal([]string{filepath.Join(h.dir, current[0].Path)}))
+	})
+
+	It("answers ErrNotFound for an artifact deleted while its content was refetched, leaving no blob", func() {
+		removeBlob()
+		_, err := openDuringFetch(func() {
+			Expect(h.store.Delete(ctxA, tracked.ID)).To(Succeed())
+		})
+		Expect(err).To(MatchError(artifact.ErrNotFound))
+		Expect(trackedBlobs()).To(BeEmpty())
 	})
 })
