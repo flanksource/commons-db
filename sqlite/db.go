@@ -60,11 +60,6 @@ type Options struct {
 	// that reads a database another process writes. Every write fails with
 	// ErrReadOnly until EnableWrites.
 	ReadOnly bool
-
-	// DisableAutoCheckpoint stops the writer from checkpointing the WAL after
-	// its commits, for a file whose checkpoints another component runs, such
-	// as a Litestream replica.
-	DisableAutoCheckpoint bool
 }
 
 // Mutation changes a SQLite database through its serialized writer.
@@ -90,8 +85,6 @@ type DB struct {
 	closing  bool
 	readOnly bool
 
-	disableAutoCheckpoint bool
-
 	watching sync.WaitGroup
 	monitor  *versionMonitor
 
@@ -114,7 +107,7 @@ func Open(options Options) (*DB, error) {
 		if _, err := os.Stat(path); err != nil {
 			return nil, fmt.Errorf("sqlite: open %s read-only: %w", path, err)
 		}
-	} else if writer, err = openWriter(path, options.DisableAutoCheckpoint); err != nil {
+	} else if writer, err = openWriter(path); err != nil {
 		return nil, err
 	}
 	reader, err := openReader(path)
@@ -124,18 +117,13 @@ func Open(options Options) (*DB, error) {
 	database := &DB{
 		writer: writer, reader: reader, path: path, onWriteError: options.OnWriteError, readOnly: options.ReadOnly,
 		queue: make(chan queuedMutation, asyncWriteQueueCapacity), stop: make(chan struct{}), done: make(chan struct{}),
-		disableAutoCheckpoint: options.DisableAutoCheckpoint,
 	}
 	go database.writeLoop()
 	return database, nil
 }
 
-func openWriter(path string, disableAutoCheckpoint bool) (*sql.DB, error) {
-	dsn := FileURI(path) + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate"
-	if disableAutoCheckpoint {
-		dsn += "&_pragma=wal_autocheckpoint(0)"
-	}
-	writer, err := sql.Open("sqlite", dsn)
+func openWriter(path string) (*sql.DB, error) {
+	writer, err := sql.Open("sqlite", FileURI(path)+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate")
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: open writer %s: %w", path, err)
 	}
@@ -179,7 +167,7 @@ func (d *DB) EnableWrites() error {
 	if d.writer != nil {
 		return nil
 	}
-	writer, err := openWriter(d.path, d.disableAutoCheckpoint)
+	writer, err := openWriter(d.path)
 	if err != nil {
 		return err
 	}

@@ -76,8 +76,8 @@ type Options struct {
 	Submit recordstore.Submitter
 
 	// Replicator replicates the file while this process writes it and
-	// restores it when a writable open finds it missing; the writer then
-	// leaves WAL checkpoints to it. A derived index cannot be replicated.
+	// restores it when a writable open finds it missing. A derived index
+	// cannot be replicated.
 	Replicator Replicator
 }
 
@@ -159,9 +159,7 @@ func Open(options Options) (*Backend, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sqlite record store: %w", err)
 	}
-	database, err := sqlitedb.Open(sqlitedb.Options{
-		Path: path, ReadOnly: options.ReadOnly, DisableAutoCheckpoint: options.Replicator != nil,
-	})
+	database, err := sqlitedb.Open(sqlitedb.Options{Path: path, ReadOnly: options.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("sqlite record store: %w", err)
 	}
