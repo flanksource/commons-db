@@ -97,6 +97,31 @@ func newHarness(name string, configure func(*artifact.Options)) *harness {
 	return h
 }
 
+// hookedBackend lets a spec fail or hold a Delete of the backend it wraps.
+type hookedBackend struct {
+	artifact.Backend
+	mu       sync.Mutex
+	onDelete func(key string) error
+}
+
+func (b *hookedBackend) setOnDelete(hook func(key string) error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.onDelete = hook
+}
+
+func (b *hookedBackend) Delete(ctx context.Context, key string) error {
+	b.mu.Lock()
+	hook := b.onDelete
+	b.mu.Unlock()
+	if hook != nil {
+		if err := hook(key); err != nil {
+			return err
+		}
+	}
+	return b.Backend.Delete(ctx, key)
+}
+
 func sha(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

@@ -206,6 +206,8 @@ var _ = Describe("Store save and open", Ordered, Label("db"), func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(released.ExpiresAt.Equal(releaseAt)).To(BeTrue(), "expires_at %v, want %v", released.ExpiresAt, releaseAt)
 
+		// Idle expiry skips rows with an owner_kind, so a claim must set one.
+		Expect(h.store.Claim(ctxA, "upload", []string{"u1"}, "", "t-2")).To(MatchError(ContainSubstring("ownerKind")))
 		Expect(h.store.Claim(ctxA, "upload", []string{"u1", "missing"}, "todo", "t-2")).To(MatchError(artifact.ErrNotFound))
 		Expect(h.store.Claim(ctxB, "upload", []string{"u1"}, "todo", "t-2")).To(MatchError(artifact.ErrNotFound))
 		unchanged, err := h.row(a.ID)
