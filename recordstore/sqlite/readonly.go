@@ -208,18 +208,20 @@ func (b *Backend) Promote(ctx context.Context) error {
 	if err := b.createCatalog(ctx); err != nil {
 		return fmt.Errorf("sqlite record store %s: promote: %w", b.Path(), err)
 	}
-	// A table read without the columns the file lacked is reconciled again,
-	// now that the backend can add them.
-	b.tablesMu.Lock()
-	b.tables = map[string]kindTable{}
-	b.tablesMu.Unlock()
-	b.readOnly.Store(false)
 	if err := b.optimize(ctx); err != nil {
 		return fmt.Errorf("promote: %w", err)
 	}
 	if err := b.startReplicating(ctx); err != nil {
 		return fmt.Errorf("promote: %w", err)
 	}
+	// Marked a writer only once every step that can fail has succeeded, so a
+	// failed Promote leaves the backend read-only and a retry runs again.
+	// A table read without the columns the file lacked is reconciled again,
+	// now that the backend can add them.
+	b.tablesMu.Lock()
+	b.tables = map[string]kindTable{}
+	b.tablesMu.Unlock()
+	b.readOnly.Store(false)
 	b.startSweeper(b.sweepInterval)
 	return nil
 }
