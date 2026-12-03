@@ -202,6 +202,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
+          # The action downloads the latest gavel release unless pinned. From
+          # v0.0.130, gavel lints a go.work checkout's root module as one file
+          # list spanning directories, which golangci-lint rejects.
+          version: v0.0.129
           args: lint --timeout 10m
           artifact-name: gavel-lint
           comment-header: gavel-lint
