@@ -56,8 +56,11 @@ func (m *meter) describe(a *Artifact) {
 
 // blobKey is artifacts/<tenant>/<kind>/<yyyy>/<mm>/<blobID>. blobID is fresh
 // per write, so a replacement never overwrites the blob it replaces.
+// blobPrefix is the key space of the blobs the store writes; AdoptPath may not name one.
+const blobPrefix = "artifacts/"
+
 func blobKey(a *Artifact, blobID uuid.UUID, at time.Time) string {
-	return fmt.Sprintf("artifacts/%s/%s/%04d/%02d/%s", a.TenantID, a.Kind, at.Year(), int(at.Month()), blobID)
+	return fmt.Sprintf("%s%s/%s/%04d/%02d/%s", blobPrefix, a.TenantID, a.Kind, at.Year(), int(at.Month()), blobID)
 }
 
 type contentWrite struct {
