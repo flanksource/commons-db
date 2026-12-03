@@ -19,6 +19,8 @@ import (
 	"github.com/flanksource/commons-db/tracing"
 )
 
+//go:generate pnpm build
+
 //go:embed dist
 var distFS embed.FS
 

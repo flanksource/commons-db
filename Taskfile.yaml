@@ -76,7 +76,7 @@ tasks:
     dir: cmd/query/www
     deps: [www:install]
     cmds:
-      - pnpm build
+      - go generate .
 
   recordstore:build:
     desc: Build the recordstore Go module

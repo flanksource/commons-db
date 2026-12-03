@@ -1,6 +1,7 @@
 package profiles
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/query"
+	"github.com/flanksource/commons-db/query/profilestore"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -17,7 +19,7 @@ var _ = Describe("Mapping sample endpoint", func() {
 	const mappingPath = "/api/v1/profile/sample/mapping"
 	var handler *profileSampleHandler
 	BeforeEach(func() {
-		handler = newProfileSampleHandler("/api/v1", dbcontext.New(), nil, &recordingHandler{})
+		handler = newProfileSampleHandler("/api/v1", dbcontext.New(), nil, &recordingHandler{}, NewSampleStore())
 	})
 	// mapRetained previews profile over rows retained the way /profile/sample
 	// retains them, naming the sample by its id.
@@ -81,6 +83,39 @@ var _ = Describe("Mapping sample endpoint", func() {
 		Expect(sample.MappingInputRows).To(Equal([]query.Row{{"service": "api"}}))
 
 		response := post(handler, mappingPath, fmt.Sprintf(`{"profile":{"columns":[{"name":"svc","source":"service"}]},"sampleId":%q}`, sample.SampleID))
+		Expect(response.Code).To(Equal(http.StatusOK), response.Body.String())
+		Expect(decode(response).Rows).To(Equal([]query.Row{{"svc": "api"}}))
+	})
+
+	// A server that builds a Service per request, to run each under that
+	// request's context, still maps the sample an earlier request took.
+	It("maps a sample one Service retained through another sharing its Samples", func() {
+		original, err := query.GetProvider("opensearch")
+		Expect(err).ToNot(HaveOccurred())
+		query.RegisterProvider(sampleInspectionProvider{})
+		DeferCleanup(func() { query.RegisterProvider(original) })
+		samples := NewSampleStore()
+		perRequest := func() http.Handler {
+			service, err := New(Options{
+				Store:      func() (profilestore.Store, error) { return nil, nil },
+				Context:    func() dbcontext.Context { return dbcontext.New() },
+				DecodeBody: func(_ context.Context, body map[string]any) (map[string]any, error) { return body, nil },
+				Samples:    samples,
+			})
+			Expect(err).ToNot(HaveOccurred())
+			handler, err := service.Handler("/api/v1", http.NotFoundHandler())
+			Expect(err).ToNot(HaveOccurred())
+			return handler
+		}
+
+		sampled := post(perRequest(), "/api/v1/profile/sample", `{"profile":{"profile":"sample","query":"{}","provider":{"type":"opensearch"}}}`)
+		Expect(sampled.Code).To(Equal(http.StatusOK), sampled.Body.String())
+		var sample struct {
+			SampleID string `json:"sampleId"`
+		}
+		Expect(json.Unmarshal(sampled.Body.Bytes(), &sample)).To(Succeed())
+
+		response := post(perRequest(), mappingPath, fmt.Sprintf(`{"profile":{"columns":[{"name":"svc","source":"service"}]},"sampleId":%q}`, sample.SampleID))
 		Expect(response.Code).To(Equal(http.StatusOK), response.Body.String())
 		Expect(decode(response).Rows).To(Equal([]query.Row{{"svc": "api"}}))
 	})

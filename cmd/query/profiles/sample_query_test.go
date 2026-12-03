@@ -57,7 +57,7 @@ var _ = Describe("Canonical query translation endpoint", func() {
 			}
 			encoded, err := json.Marshal(providers.SpanQueryTranslation{Profile: profile, Direction: direction, Query: body})
 			Expect(err).NotTo(HaveOccurred())
-			handler := newProfileSampleHandler("/api/v1", dbcontext.New(), nil, &recordingHandler{})
+			handler := newProfileSampleHandler("/api/v1", dbcontext.New(), nil, &recordingHandler{}, NewSampleStore())
 			response := post(handler, "/api/v1/profile/sample/query", string(encoded))
 			Expect(response.Code).To(Equal(http.StatusOK), response.Body.String())
 			var result providers.TranslatedSpanQuery

@@ -13,7 +13,7 @@ var _ = Describe("retained samples", func() {
 	const ttl = 30 * time.Minute
 	var (
 		clock time.Time
-		store *sampleStore
+		store *SampleStore
 	)
 	rowsOf := func(message string) []query.Row { return []query.Row{{"message": message, "count": 3}} }
 	sizeOf := func(rows []query.Row) int {

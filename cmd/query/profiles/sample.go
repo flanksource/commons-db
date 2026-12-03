@@ -31,7 +31,7 @@ type profileSampleHandler struct {
 	// the service has no BeforeExecute hook.
 	prepare profilestore.BeforeExecuteFunc
 	// samples holds each sample's mapping input for /profile/sample/mapping.
-	samples *sampleStore
+	samples *SampleStore
 }
 
 // profileSampleResponse is a sample as the editor receives it: the result and
@@ -57,10 +57,9 @@ type samplePaginationRequest struct {
 	Cursor query.Cursor `json:"cursor,omitempty"`
 }
 
-func newProfileSampleHandler(prefix string, ctx dbcontext.Context, store profilestore.Store, next http.Handler) *profileSampleHandler {
+func newProfileSampleHandler(prefix string, ctx dbcontext.Context, store profilestore.Store, next http.Handler, samples *SampleStore) *profileSampleHandler {
 	return &profileSampleHandler{
-		prefix: strings.TrimRight(prefix, "/"), ctx: ctx, store: store, next: next,
-		samples: newSampleStore(retainedSampleBudget, retainedSampleTTL),
+		prefix: strings.TrimRight(prefix, "/"), ctx: ctx, store: store, next: next, samples: samples,
 	}
 }
 
