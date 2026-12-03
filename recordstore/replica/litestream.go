@@ -9,6 +9,9 @@
 //
 //	replicator := replica.Litestream("s3://bucket/records", replica.Options{})
 //	backend, err := sqlite.Open(sqlite.Options{Path: path, Replicator: replicator, ...})
+//
+// LitestreamClient takes a client built in code instead, such as
+// recordstore/replica/s3replica's from a commons-db S3 connection.
 package replica
 
 import (
@@ -25,10 +28,14 @@ import (
 // LitestreamReplicator replicates one file to a Litestream replica URL. It
 // implements recordstore/sqlite's Replicator.
 type LitestreamReplicator struct {
-	url     string
+	client  ClientFunc
 	options Options
 	store   *litestream.Store
 }
+
+// ClientFunc builds the replica client for name, the file's versioned path
+// such as v6/records.db, so each catalog version keeps its own copy.
+type ClientFunc func(name string) (litestream.ReplicaClient, error)
 
 // Options tune how much history the replica keeps. A zero field keeps
 // Litestream's default: a snapshot a day, kept for a day.
@@ -42,8 +49,19 @@ type Options struct {
 
 // Litestream replicates under url: <dir>/v6/records.db goes to
 // <url>/v6/records.db, so each catalog version keeps its own copy.
-func Litestream(url string, options Options) *LitestreamReplicator {
-	return &LitestreamReplicator{url: url, options: options}
+func Litestream(rawURL string, options Options) *LitestreamReplicator {
+	return LitestreamClient(func(name string) (litestream.ReplicaClient, error) {
+		base, err := url.Parse(rawURL)
+		if err != nil {
+			return nil, fmt.Errorf("litestream replica url: %w", err)
+		}
+		return litestream.NewReplicaClientFromURL(base.JoinPath(name).String())
+	}, options)
+}
+
+// LitestreamClient replicates to the clients client builds.
+func LitestreamClient(client ClientFunc, options Options) *LitestreamReplicator {
+	return &LitestreamReplicator{client: client, options: options}
 }
 
 // Restore restores path from its replica when path does not exist. A replica
@@ -95,16 +113,11 @@ func (r *LitestreamReplicator) Stop(ctx context.Context) error {
 	return err
 }
 
-// db is Litestream's handle on path, replicating to <url>/v<n>/<file>.
+// db is Litestream's handle on path, replicating to v<n>/<file>.
 func (r *LitestreamReplicator) db(path string) (*litestream.DB, error) {
-	base, err := url.Parse(r.url)
+	client, err := r.client(filepath.Base(filepath.Dir(path)) + "/" + filepath.Base(path))
 	if err != nil {
-		return nil, fmt.Errorf("litestream replica url: %w", err)
-	}
-	name := base.JoinPath(filepath.Base(filepath.Dir(path)), filepath.Base(path))
-	client, err := litestream.NewReplicaClientFromURL(name.String())
-	if err != nil {
-		return nil, fmt.Errorf("litestream replica %s: %w", r.url, err)
+		return nil, fmt.Errorf("litestream replica for %s: %w", path, err)
 	}
 	db := litestream.NewDB(path)
 	db.Replica = litestream.NewReplicaWithClient(db, client)
