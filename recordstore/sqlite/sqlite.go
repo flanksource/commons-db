@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/benbjohnson/litestream"
 	"github.com/flanksource/commons/logger"
 
 	"github.com/flanksource/commons-db/db/sqlitetable"
@@ -75,21 +76,10 @@ type Options struct {
 	// file. Without it every mutation fails with sqlite.ErrReadOnly.
 	Submit recordstore.Submitter
 
-	// Replicator replicates the file while this process writes it and
-	// restores it when a writable open finds it missing. A derived index
-	// cannot be replicated.
-	Replicator Replicator
-}
-
-// Replicator replicates a backend's versioned file, such as recordstore/replica's
-// Litestream adapter.
-type Replicator interface {
-	// Restore fills path from the replica when path does not exist.
-	Restore(ctx context.Context, path string) error
-	// Start replicates path, in the one process writing it.
-	Start(ctx context.Context, path string) error
-	// Stop sends what is left and stops; it does nothing if never started.
-	Stop(ctx context.Context) error
+	// Replica replicates the file with Litestream while this process writes
+	// it, and restores it when a writable open finds it missing. A derived
+	// index cannot be replicated.
+	Replica *Replica
 }
 
 // Backend is a recordstore.Backend over a SQLite file.
@@ -116,7 +106,10 @@ type Backend struct {
 	readOnly atomic.Bool
 	submit   recordstore.Submitter
 
-	replicator Replicator
+	// replica is the configured replica, and replicating its Litestream
+	// store once this process writes the file; lifecycle guards it.
+	replica     *Replica
+	replicating *litestream.Store
 
 	tablesMu sync.Mutex
 	tables   map[string]kindTable
@@ -141,17 +134,20 @@ func Open(options Options) (*Backend, error) {
 	if options.ReadOnly && options.Derived {
 		return nil, fmt.Errorf("sqlite record store: a derived index is rebuilt by the process that owns it, so it cannot be opened read-only")
 	}
-	if options.Replicator != nil && options.Derived {
+	if options.Replica != nil && options.Derived {
 		return nil, fmt.Errorf("sqlite record store: a derived index is rebuilt from its source, so it cannot be replicated")
+	}
+	if options.Replica != nil && options.Replica.Client == nil {
+		return nil, fmt.Errorf("sqlite record store: a replica needs a client")
 	}
 	// Restored before openPath, so the restored file wins over copying an
 	// older build's file in.
-	if options.Replicator != nil && !options.ReadOnly {
+	if options.Replica != nil && !options.ReadOnly {
 		configured, err := filepath.Abs(options.Path)
 		if err != nil {
 			return nil, fmt.Errorf("sqlite record store: resolve %s: %w", options.Path, err)
 		}
-		if err := options.Replicator.Restore(context.Background(), versionedPath(configured, catalogVersion)); err != nil {
+		if err := options.Replica.restore(context.Background(), versionedPath(configured, catalogVersion)); err != nil {
 			return nil, fmt.Errorf("sqlite record store: restore: %w", err)
 		}
 	}
@@ -170,7 +166,7 @@ func Open(options Options) (*Backend, error) {
 	backend := &Backend{
 		database: database, schema: options.Schema, ttl: options.TTL, derived: options.Derived,
 		now: now, tables: map[string]kindTable{}, sweepInterval: options.SweepInterval, submit: options.Submit,
-		trackIngestion: options.TrackIngestion && !options.Derived, replicator: options.Replicator,
+		trackIngestion: options.TrackIngestion && !options.Derived, replica: options.Replica,
 	}
 	if options.ReadOnly {
 		backend.readOnly.Store(true)
@@ -194,15 +190,17 @@ func Open(options Options) (*Backend, error) {
 	return backend, nil
 }
 
-// startReplicating starts the replicator, if one is configured, once this
+// startReplicating starts the replica, if one is configured, once this
 // process writes the file.
 func (b *Backend) startReplicating(ctx context.Context) error {
-	if b.replicator == nil {
+	if b.replica == nil {
 		return nil
 	}
-	if err := b.replicator.Start(ctx, b.Path()); err != nil {
+	store, err := b.replica.start(ctx, b.Path())
+	if err != nil {
 		return fmt.Errorf("sqlite record store %s: start replicating: %w", b.Path(), err)
 	}
+	b.replicating = store
 	return nil
 }
 
@@ -581,8 +579,8 @@ func (b *Backend) Close() error {
 		<-b.swept
 		b.closeErr = b.database.Close()
 		// Stopped after our connections close, so its last sync has every write.
-		if b.replicator != nil {
-			b.closeErr = errors.Join(b.closeErr, b.replicator.Stop(context.Background()))
+		if b.replicating != nil {
+			b.closeErr = errors.Join(b.closeErr, b.replicating.Close(context.Background()))
 		}
 	})
 	return b.closeErr

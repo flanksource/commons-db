@@ -1,7 +1,7 @@
-// Package s3replica replicates a record store to the bucket of a commons-db
-// S3 connection, with the connection's own keys rather than the process's
-// AWS environment.
-package s3replica
+// Package litestreams3 builds the Litestream S3 client a record store
+// replicates to from a commons-db S3 connection, with the connection's own
+// keys rather than the process's AWS environment.
+package litestreams3
 
 import (
 	"errors"
@@ -11,27 +11,27 @@ import (
 	"github.com/benbjohnson/litestream/s3"
 
 	"github.com/flanksource/commons-db/connection"
-	"github.com/flanksource/commons-db/recordstore/replica"
 )
 
-// New replicates to conn's bucket under conn.ObjectPath. Call conn.Populate
-// first so its keys are resolved. A connection without keys falls back to
-// the AWS default chain, such as the pod's IAM role.
+// Client returns a sqlite.Replica Client for conn's bucket, under
+// conn.ObjectPath. Call conn.Populate first so its keys are resolved. A
+// connection without keys falls back to the AWS default chain, such as the
+// pod's IAM role.
 //
 // Litestream signs with static keys only, so a connection that assumes a role
 // or carries a session token is refused rather than replicated with less
 // than it asked for.
-func New(conn connection.S3Connection, options replica.Options) (*replica.LitestreamReplicator, error) {
+func Client(conn connection.S3Connection) (func(name string) (litestream.ReplicaClient, error), error) {
 	if conn.AssumeRole != "" {
-		return nil, errors.New("s3 replica: assumeRole is not supported, Litestream signs with static keys only")
+		return nil, errors.New("litestream s3: assumeRole is not supported, Litestream signs with static keys only")
 	}
 	if !conn.SessionToken.IsEmpty() {
-		return nil, errors.New("s3 replica: sessionToken is not supported, Litestream signs with static keys only")
+		return nil, errors.New("litestream s3: sessionToken is not supported, Litestream signs with static keys only")
 	}
 	if conn.Bucket == "" {
-		return nil, errors.New("s3 replica: a bucket is required")
+		return nil, errors.New("litestream s3: a bucket is required")
 	}
-	return replica.LitestreamClient(func(name string) (litestream.ReplicaClient, error) {
+	return func(name string) (litestream.ReplicaClient, error) {
 		client := s3.NewReplicaClient()
 		client.Bucket = conn.Bucket
 		client.Path = path.Join(conn.ObjectPath, name)
@@ -47,5 +47,5 @@ func New(conn connection.S3Connection, options replica.Options) (*replica.Litest
 			client.ForcePathStyle = true
 		}
 		return client, nil
-	}, options), nil
+	}, nil
 }
