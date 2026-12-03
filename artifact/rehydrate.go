@@ -67,13 +67,14 @@ func (s *Store) refetch(ctx context.Context, rehydrator Rehydrator, a Artifact) 
 	return &fresh, nil
 }
 
-// sameContent reports whether a and b hold the same stored content. Every write of content
-// changes path or blob_deleted_at: a save stores a new blob key (UUIDv7) or inline content
-// without one and clears the tombstone, and Expire sets it. Claim and Release change neither.
+// sameContent reports whether a and b hold the same stored content. A save of a body stores
+// a new blob key (UUIDv7) or inline content without one and clears the tombstone, and Expire
+// sets it. Adopting the same key again may change only the compression it is read with.
+// Claim and Release change none of the three.
 func sameContent(a, b Artifact) bool {
 	sameTomb := (a.BlobDeletedAt == nil) == (b.BlobDeletedAt == nil) &&
 		(a.BlobDeletedAt == nil || a.BlobDeletedAt.Equal(*b.BlobDeletedAt))
-	return a.Path == b.Path && sameTomb
+	return a.Path == b.Path && a.Compression == b.Compression && sameTomb
 }
 
 // saveRehydrated writes a's refetched content, but only over the content refetch started
@@ -82,9 +83,10 @@ func (s *Store) saveRehydrated(ctx context.Context, a *Artifact, was Artifact) e
 	res := s.db(ctx).Exec(`UPDATE artifacts SET path = NULLIF(?, ''), content = ?, size = ?, checksum = ?,
 		content_type = NULLIF(?, ''), upstream_etag = NULLIF(?, ''), blob_deleted_at = NULL,
 		updated_at = ?, last_accessed_at = ?
-		WHERE id = ? AND path IS NOT DISTINCT FROM NULLIF(?, '') AND blob_deleted_at IS NOT DISTINCT FROM ?`,
+		WHERE id = ? AND path IS NOT DISTINCT FROM NULLIF(?, '') AND blob_deleted_at IS NOT DISTINCT FROM ?
+		AND compression IS NOT DISTINCT FROM NULLIF(?, '')`,
 		a.Path, a.Content, a.Size, a.Checksum, a.ContentType, a.UpstreamETag,
-		a.UpdatedAt, a.LastAccessedAt, a.ID, was.Path, was.BlobDeletedAt)
+		a.UpdatedAt, a.LastAccessedAt, a.ID, was.Path, was.BlobDeletedAt, was.Compression)
 	if res.Error != nil {
 		return fmt.Errorf("artifact %s: save rehydrated content: %w", a.ID, res.Error)
 	}

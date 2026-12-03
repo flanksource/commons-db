@@ -137,9 +137,13 @@ func (s *Store) upsert(ctx context.Context, a *Artifact, ownsBlob bool) (*Artifa
 	err := s.db(ctx).Transaction(func(tx *gorm.DB) error {
 		// FOR UPDATE cannot lock a row that does not exist yet, so two first saves of one ref
 		// would each miss the other's blob; the lock makes the second read the first's row.
-		if err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`,
-			a.TenantID.String()+"/"+a.Kind+"/"+a.Ref).Error; err != nil {
-			return fmt.Errorf("lock: %w", err)
+		if err := advisoryLock(tx, "ref:"+a.TenantID.String()+"/"+a.Kind+"/"+a.Ref); err != nil {
+			return err
+		}
+		if !ownsBlob {
+			if err := s.reserveAdopted(ctx, tx, a.Path); err != nil {
+				return err
+			}
 		}
 		if err := tx.Raw(`SELECT path FROM artifacts WHERE tenant_id = ? AND kind = ? AND ref = ? FOR UPDATE`,
 			a.TenantID, a.Kind, a.Ref).Scan(&replaced).Error; err != nil {
@@ -158,11 +162,50 @@ func (s *Store) upsert(ctx context.Context, a *Artifact, ownsBlob bool) (*Artifa
 		return nil, err
 	}
 	if replaced != nil && *replaced != "" && *replaced != saved.Path {
-		if err := s.opts.Backend.Delete(ctx, *replaced); err != nil {
+		if err := s.deleteBlob(ctx, *replaced); err != nil {
 			return &saved, fmt.Errorf("artifact %s: saved, but deleting replaced blob %s failed: %w", saved.ID, *replaced, err)
 		}
 	}
 	return &saved, nil
+}
+
+func advisoryLock(tx *gorm.DB, key string) error {
+	if err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`, key).Error; err != nil {
+		return fmt.Errorf("lock %s: %w", key, err)
+	}
+	return nil
+}
+
+// reserveAdopted takes key's path lock for the adopting transaction and checks that the
+// object is still there: deleteBlob holds the same lock, so an object that a delete had
+// already started on is gone by now, and one it has not started on is kept for this row.
+func (s *Store) reserveAdopted(ctx context.Context, tx *gorm.DB, key string) error {
+	if err := advisoryLock(tx, "path:"+key); err != nil {
+		return err
+	}
+	rc, err := s.opts.Backend.Read(ctx, key)
+	if err != nil {
+		return fmt.Errorf("adopt %s: %w", key, err)
+	}
+	return rc.Close()
+}
+
+// deleteBlob removes a backend object no artifact references any more, under its path lock,
+// so no adoption can register the object while it is deleted.
+func (s *Store) deleteBlob(ctx context.Context, key string) error {
+	return s.db(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := advisoryLock(tx, "path:"+key); err != nil {
+			return err
+		}
+		var referenced bool
+		if err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM artifacts WHERE path = ?)`, key).Scan(&referenced).Error; err != nil {
+			return fmt.Errorf("check references to %s: %w", key, err)
+		}
+		if referenced {
+			return nil
+		}
+		return s.opts.Backend.Delete(ctx, key)
+	})
 }
 
 func isPathTaken(err error) bool {

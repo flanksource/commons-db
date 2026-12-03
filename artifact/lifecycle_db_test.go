@@ -69,7 +69,7 @@ var _ = Describe("Store.Expire", Ordered, Label("db"), func() {
 		}
 	})
 
-	It("tombstones idle rows with an upstream and deletes expired rows without one, blobs first", func() {
+	It("tombstones idle rows with an upstream and deletes expired rows without one, and their blobs", func() {
 		report, err := h.store.Expire(context.Background(), artifact.ExpireOptions{Policies: policies, Batch: 1})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(report).To(Equal(want()))

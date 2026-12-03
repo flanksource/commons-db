@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -39,8 +40,9 @@ type ExpireReport struct {
 
 // Expire removes the content of every tenant's artifacts that passed
 // expires_at or sat idle beyond their kind's policy. It ignores the context
-// tenant. Blobs are deleted first; rows with an upstream URL then become
-// tombstones that Open can rehydrate, and all other rows are deleted.
+// tenant. Rows with an upstream URL become tombstones that Open can rehydrate,
+// and all other rows are deleted; their blobs are deleted once that commits,
+// so no kept row ever points at a deleted blob.
 func (s *Store) Expire(ctx context.Context, opts ExpireOptions) (ExpireReport, error) {
 	if opts.Now.IsZero() {
 		opts.Now = s.now()
@@ -95,7 +97,8 @@ func (s *Store) countExpiring(ctx context.Context, where string, args []any) (Ex
 }
 
 // expireBatch locks up to opts.Batch candidates and expires them, returning
-// how many rows it locked.
+// how many rows it locked. A blob that cannot be deleted is left behind and
+// reported; its row is expired all the same.
 func (s *Store) expireBatch(ctx context.Context, opts ExpireOptions, where string, args []any) (ExpireReport, int, error) {
 	var report ExpireReport
 	var rows []Artifact
@@ -107,11 +110,6 @@ func (s *Store) expireBatch(ctx context.Context, opts ExpireOptions, where strin
 		}
 		var tombstone, remove []uuid.UUID
 		for _, a := range rows {
-			if a.Path != "" {
-				if err := s.opts.Backend.Delete(ctx, a.Path); err != nil {
-					return fmt.Errorf("artifact %s: delete blob %s: %w", a.ID, a.Path, err)
-				}
-			}
 			report.Bytes += a.Size
 			if a.UpstreamURL != "" {
 				tombstone = append(tombstone, a.ID)
@@ -125,7 +123,16 @@ func (s *Store) expireBatch(ctx context.Context, opts ExpireOptions, where strin
 	if err != nil {
 		return ExpireReport{}, 0, err
 	}
-	return report, len(rows), nil
+	var errs []error
+	for _, a := range rows {
+		if a.Path == "" {
+			continue
+		}
+		if err := s.deleteBlob(ctx, a.Path); err != nil {
+			errs = append(errs, fmt.Errorf("artifact %s: expired, but deleting blob %s failed: %w", a.ID, a.Path, err))
+		}
+	}
+	return report, len(rows), errors.Join(errs...)
 }
 
 func applyExpiry(tx *gorm.DB, tombstone, remove []uuid.UUID, now time.Time) error {

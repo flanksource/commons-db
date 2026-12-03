@@ -12,7 +12,11 @@ import (
 
 // Claim gives the artifacts an owner and stops them expiring. Every ref must
 // exist in the context tenant, or nothing changes and ErrNotFound is returned.
+// ownerKind is required: it is what exempts an artifact from idle expiry.
 func (s *Store) Claim(ctx context.Context, kind string, refs []string, ownerKind, ownerID string) error {
+	if ownerKind == "" {
+		return fmt.Errorf("artifact: claim %s refs %v: ownerKind is required", kind, refs)
+	}
 	return s.updateRefs(ctx, kind, refs, map[string]any{
 		"expires_at": nil, "owner_kind": nullable(ownerKind), "owner_id": nullable(ownerID),
 	})
@@ -50,19 +54,20 @@ func nullable(s string) any {
 	return s
 }
 
-// Delete removes the artifact's blob, then its row.
+// Delete removes the artifact's row, then its blob. A blob that cannot be
+// deleted is left behind and reported, never referenced by a row.
 func (s *Store) Delete(ctx context.Context, id uuid.UUID) error {
 	a, err := s.find(ctx, "id = ?", id)
 	if err != nil {
 		return err
 	}
-	if a.Path != "" {
-		if err := s.opts.Backend.Delete(ctx, a.Path); err != nil {
-			return fmt.Errorf("artifact %s: delete blob %s: %w", id, a.Path, err)
-		}
-	}
 	if err := s.db(ctx).Where("id = ? AND tenant_id = ?", id, a.TenantID).Delete(&Artifact{}).Error; err != nil {
 		return fmt.Errorf("artifact %s: delete row: %w", id, err)
+	}
+	if a.Path != "" {
+		if err := s.deleteBlob(ctx, a.Path); err != nil {
+			return fmt.Errorf("artifact %s: row deleted, but deleting blob %s failed: %w", id, a.Path, err)
+		}
 	}
 	return nil
 }
