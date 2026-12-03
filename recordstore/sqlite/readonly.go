@@ -217,6 +217,9 @@ func (b *Backend) Promote(ctx context.Context) error {
 	if err := b.optimize(ctx); err != nil {
 		return fmt.Errorf("promote: %w", err)
 	}
+	if err := b.startReplicating(ctx); err != nil {
+		return fmt.Errorf("promote: %w", err)
+	}
 	b.startSweeper(b.sweepInterval)
 	return nil
 }

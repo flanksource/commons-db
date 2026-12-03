@@ -74,6 +74,22 @@ type Options struct {
 	// Submit hands a read-only backend's batches to the process writing the
 	// file. Without it every mutation fails with sqlite.ErrReadOnly.
 	Submit recordstore.Submitter
+
+	// Replicator replicates the file while this process writes it and
+	// restores it when a writable open finds it missing; the writer then
+	// leaves WAL checkpoints to it. A derived index cannot be replicated.
+	Replicator Replicator
+}
+
+// Replicator replicates a backend's versioned file, such as recordstore/replica's
+// Litestream adapter.
+type Replicator interface {
+	// Restore fills path from the replica when path does not exist.
+	Restore(ctx context.Context, path string) error
+	// Start replicates path, in the one process writing it.
+	Start(ctx context.Context, path string) error
+	// Stop sends what is left and stops; it does nothing if never started.
+	Stop(ctx context.Context) error
 }
 
 // Backend is a recordstore.Backend over a SQLite file.
@@ -100,6 +116,8 @@ type Backend struct {
 	readOnly atomic.Bool
 	submit   recordstore.Submitter
 
+	replicator Replicator
+
 	tablesMu sync.Mutex
 	tables   map[string]kindTable
 }
@@ -123,11 +141,27 @@ func Open(options Options) (*Backend, error) {
 	if options.ReadOnly && options.Derived {
 		return nil, fmt.Errorf("sqlite record store: a derived index is rebuilt by the process that owns it, so it cannot be opened read-only")
 	}
+	if options.Replicator != nil && options.Derived {
+		return nil, fmt.Errorf("sqlite record store: a derived index is rebuilt from its source, so it cannot be replicated")
+	}
+	// Restored before openPath, so the restored file wins over copying an
+	// older build's file in.
+	if options.Replicator != nil && !options.ReadOnly {
+		configured, err := filepath.Abs(options.Path)
+		if err != nil {
+			return nil, fmt.Errorf("sqlite record store: resolve %s: %w", options.Path, err)
+		}
+		if err := options.Replicator.Restore(context.Background(), versionedPath(configured, catalogVersion)); err != nil {
+			return nil, fmt.Errorf("sqlite record store: restore: %w", err)
+		}
+	}
 	path, err := openPath(options)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite record store: %w", err)
 	}
-	database, err := sqlitedb.Open(sqlitedb.Options{Path: path, ReadOnly: options.ReadOnly})
+	database, err := sqlitedb.Open(sqlitedb.Options{
+		Path: path, ReadOnly: options.ReadOnly, DisableAutoCheckpoint: options.Replicator != nil,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("sqlite record store: %w", err)
 	}
@@ -138,7 +172,7 @@ func Open(options Options) (*Backend, error) {
 	backend := &Backend{
 		database: database, schema: options.Schema, ttl: options.TTL, derived: options.Derived,
 		now: now, tables: map[string]kindTable{}, sweepInterval: options.SweepInterval, submit: options.Submit,
-		trackIngestion: options.TrackIngestion && !options.Derived,
+		trackIngestion: options.TrackIngestion && !options.Derived, replicator: options.Replicator,
 	}
 	if options.ReadOnly {
 		backend.readOnly.Store(true)
@@ -155,8 +189,23 @@ func Open(options Options) (*Backend, error) {
 	if err := backend.optimize(context.Background()); err != nil {
 		return nil, errors.Join(err, database.Close())
 	}
+	if err := backend.startReplicating(context.Background()); err != nil {
+		return nil, errors.Join(err, database.Close())
+	}
 	backend.startSweeper(options.SweepInterval)
 	return backend, nil
+}
+
+// startReplicating starts the replicator, if one is configured, once this
+// process writes the file.
+func (b *Backend) startReplicating(ctx context.Context) error {
+	if b.replicator == nil {
+		return nil
+	}
+	if err := b.replicator.Start(ctx, b.Path()); err != nil {
+		return fmt.Errorf("sqlite record store %s: start replicating: %w", b.Path(), err)
+	}
+	return nil
 }
 
 // openPath is the versioned file options open. A writer resolves it, copying
@@ -533,6 +582,10 @@ func (b *Backend) Close() error {
 		b.stopSweeper()
 		<-b.swept
 		b.closeErr = b.database.Close()
+		// Stopped after our connections close, so its last sync has every write.
+		if b.replicator != nil {
+			b.closeErr = errors.Join(b.closeErr, b.replicator.Stop(context.Background()))
+		}
 	})
 	return b.closeErr
 }
