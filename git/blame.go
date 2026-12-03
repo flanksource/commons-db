@@ -46,6 +46,9 @@ func (c *Cache) readBlame(ctx context.Context, repo *Repository, options BlameOp
 	if _, err := safeJoin(".", options.Path); err != nil {
 		return nil, err
 	}
+	if err := requireGitFeature(ctx, gitBlameRevisionContents); err != nil {
+		return nil, err
+	}
 	var out []byte
 	err = c.readRefs(ctx, repo, refReadOptions{Refs: []refOn{{repo, options.SHA}}}, func(mirror string, shas []string) error {
 		if _, err := blobAt(ctx, mirror, shas[0], options.Path); err != nil {

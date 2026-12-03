@@ -35,7 +35,7 @@ func openObjectStream(ctx context.Context, options command) (stream *objectStrea
 			finish(err, "cat-file", nil)
 		}
 	}()
-	if err := requireGit(ctx); err != nil {
+	if err := requireGitFeature(ctx, gitCatFileBatchCommand); err != nil {
 		return nil, err
 	}
 	stream = &objectStream{ctx: ctx, finish: finish, cmd: exec.CommandContext(ctx, "git", "cat-file", "--batch-command", "-Z")}
