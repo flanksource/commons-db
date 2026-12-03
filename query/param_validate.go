@@ -28,6 +28,9 @@ func (p Profile) validateParams() error {
 				p.Name, param.Name, p.Provider.Type)
 		}
 
+		if param.Hidden && param.Default == nil {
+			return fmt.Errorf("profile %q param %q is hidden, so it needs a default: no caller can set it", p.Name, param.Name)
+		}
 		if err := p.validateParamField(param); err != nil {
 			return err
 		}

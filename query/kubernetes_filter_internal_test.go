@@ -1,6 +1,7 @@
 package query
 
 import (
+	"github.com/flanksource/commons-db/context"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -161,7 +162,7 @@ var _ = Describe("Kubernetes runtime filters", func() {
 		}}
 		Expect(candidate.Validate()).To(Succeed())
 
-		resolved, filters, err := resolveParams(candidate.Params, map[string]any{
+		resolved, filters, err := resolveParams(context.New(), candidate.Params, map[string]any{
 			"applications": "api,!worker",
 		}, time.Now())
 		Expect(err).ToNot(HaveOccurred())

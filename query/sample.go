@@ -82,7 +82,7 @@ func Sample(ctx context.Context, p Profile, options SampleOptions) (*SampleResul
 		return nil, profileError(p, err)
 	}
 	filterProfile := sampleFilterProfile(p, options.FilterColumns)
-	resolved, filters, err := resolveProfileInput(filterProfile, input, time.Now())
+	resolved, filters, err := resolveProfileInput(ctx, filterProfile, input, time.Now())
 	if err != nil {
 		return nil, profileError(p, err)
 	}

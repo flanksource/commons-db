@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/query/datetime"
 	"github.com/flanksource/commons/duration"
 )
@@ -78,8 +79,15 @@ type ParamDef struct {
 	// offset roles; time-from/time-to form one server-backed date-range picker.
 	Role ParamRole `json:"role,omitempty" yaml:"role,omitempty"`
 
-	// Default is used when no value is supplied.
+	// Default is used when no value is supplied. A string default is rendered
+	// with the struct templater over the host's template values
+	// (context.WithTemplateValues), e.g. "{{ environment.namespace }}"; one that
+	// renders empty counts as no value.
 	Default any `json:"default,omitempty" yaml:"default,omitempty"`
+
+	// Hidden marks a param the host sets through its Default: it is not offered
+	// as a control, and a supplied value is refused rather than overriding it.
+	Hidden bool `json:"hidden,omitempty" yaml:"hidden,omitempty"`
 
 	// Options enumerates the allowed values (an enum). When set, a supplied value
 	// must be one of these. A list parameter validates every selected value
@@ -130,7 +138,7 @@ func (d ParamDef) DisplayLabel() string {
 // now is injected rather than read here so one paged walk resolves its date
 // math once: a rolling window that resolved afresh on every page would name a
 // different result set each time, and no cursor cut from it could be replayed.
-func resolveParams(defs []ParamDef, supplied map[string]any, now time.Time) (map[string]any, []ColumnFilterValue, error) {
+func resolveParams(ctx context.Context, defs []ParamDef, supplied map[string]any, now time.Time) (map[string]any, []ColumnFilterValue, error) {
 	resolved := make(map[string]any, len(defs))
 	var filters []ColumnFilterValue
 	for _, def := range defs {
@@ -139,13 +147,18 @@ func resolveParams(defs []ParamDef, supplied map[string]any, now time.Time) (map
 		}
 
 		raw, ok := supplied[def.Name]
+		if def.Hidden && ok && !isEmptyParam(raw) {
+			return nil, nil, fmt.Errorf("param %q is set by the host and takes no value", def.Name)
+		}
 		if !ok || isEmptyParam(raw) {
-			switch {
-			case def.Default != nil:
-				raw = def.Default
-			case def.Required:
-				return nil, nil, fmt.Errorf("param %q is required", def.Name)
-			default:
+			var err error
+			if raw, err = def.defaultValue(ctx); err != nil {
+				return nil, nil, fmt.Errorf("param %q default: %w", def.Name, err)
+			}
+			if raw == nil {
+				if def.Required {
+					return nil, nil, fmt.Errorf("param %q is required", def.Name)
+				}
 				continue
 			}
 		}
@@ -186,6 +199,29 @@ func resolveParams(defs []ParamDef, supplied map[string]any, now time.Time) (map
 		}
 	}
 	return resolved, filters, nil
+}
+
+// defaultValue is the param's Default, a templated string rendered over the
+// context's template values. A template that renders empty (a missing key
+// renders empty too) is no value, so a host value the context lacks fails a
+// required param instead of reaching the query as "".
+func (d ParamDef) defaultValue(ctx context.Context) (any, error) {
+	text, ok := d.Default.(string)
+	if !ok || !hasTemplate(text) {
+		return d.Default, nil
+	}
+	values, err := ctx.TemplateValues()
+	if err != nil {
+		return nil, err
+	}
+	rendered, err := structTemplater(ctx, values).Template(text)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(rendered) == "" {
+		return nil, nil
+	}
+	return rendered, nil
 }
 
 // IsTimeRange reports whether the param is one edge of the profile's time

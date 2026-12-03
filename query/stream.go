@@ -101,14 +101,14 @@ func ExecuteStream(ctx context.Context, reg *SessionRegistry, p Profile, params 
 	// request the profile refuses prepares no data, and after it, since it
 	// may bind params the query then reads by (profilestore.ReadRequest).
 	now := time.Now()
-	if _, _, err := resolveProfileInput(p, supplied, now); err != nil {
+	if _, _, err := resolveProfileInput(ctx, p, supplied, now); err != nil {
 		return nil, fmt.Errorf("profile %q: %w", p.Name, err)
 	}
 	release, err := reg.PrepareRead(ctx, p, supplied)
 	if err != nil {
 		return nil, err
 	}
-	resolved, filters, err := resolveProfileInput(p, supplied, now)
+	resolved, filters, err := resolveProfileInput(ctx, p, supplied, now)
 	if err != nil {
 		release()
 		return nil, fmt.Errorf("profile %q: %w", p.Name, err)

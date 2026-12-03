@@ -1,6 +1,7 @@
 package query
 
 import (
+	"github.com/flanksource/commons-db/context"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -89,7 +90,7 @@ var _ = Describe("list param coercion", func() {
 		It("applies a list default when nothing is supplied", func() {
 			def := listDef("region")
 			def.Default = []any{"us-east", "eu"}
-			resolved, _, err := resolveParams([]ParamDef{def}, nil, time.Now())
+			resolved, _, err := resolveParams(context.New(), []ParamDef{def}, nil, time.Now())
 			Expect(err).ToNot(HaveOccurred())
 			Expect(resolved["regions"]).To(Equal([]string{"us-east", "eu"}))
 		})
@@ -97,7 +98,7 @@ var _ = Describe("list param coercion", func() {
 		It("accepts a comma-joined string as the default", func() {
 			def := listDef("region")
 			def.Default = "us-east,eu"
-			resolved, _, err := resolveParams([]ParamDef{def}, nil, time.Now())
+			resolved, _, err := resolveParams(context.New(), []ParamDef{def}, nil, time.Now())
 			Expect(err).ToNot(HaveOccurred())
 			Expect(resolved["regions"]).To(Equal([]string{"us-east", "eu"}))
 		})
@@ -105,14 +106,14 @@ var _ = Describe("list param coercion", func() {
 		It("fails a required list whose supplied value holds no usable values", func() {
 			def := listDef("region")
 			def.Required = true
-			_, _, err := resolveParams([]ParamDef{def}, map[string]any{"regions": " , "}, time.Now())
+			_, _, err := resolveParams(context.New(), []ParamDef{def}, map[string]any{"regions": " , "}, time.Now())
 			Expect(err).To(MatchError(ContainSubstring("required")))
 		})
 
 		It("counts an exclude-only selection as satisfying required", func() {
 			def := listDef("region")
 			def.Required = true
-			resolved, filters, err := resolveParams([]ParamDef{def}, map[string]any{"regions": "!eu"}, time.Now())
+			resolved, filters, err := resolveParams(context.New(), []ParamDef{def}, map[string]any{"regions": "!eu"}, time.Now())
 			Expect(err).ToNot(HaveOccurred())
 			Expect(resolved["regions"]).To(Equal([]string{}))
 			Expect(filters).To(Equal([]ColumnFilterValue{{
@@ -124,7 +125,7 @@ var _ = Describe("list param coercion", func() {
 
 	Describe("resolveParams filter output", func() {
 		It("exposes only the includes to the template and routes both sides to a filter", func() {
-			resolved, filters, err := resolveParams(
+			resolved, filters, err := resolveParams(context.New(),
 				[]ParamDef{listDef("region")}, map[string]any{"regions": "us-east,!eu"}, time.Now())
 			Expect(err).ToNot(HaveOccurred())
 			Expect(resolved).To(Equal(map[string]any{"regions": []string{"us-east"}}))
@@ -135,7 +136,7 @@ var _ = Describe("list param coercion", func() {
 		})
 
 		It("contributes no filter when the param declares no backend field", func() {
-			resolved, filters, err := resolveParams(
+			resolved, filters, err := resolveParams(context.New(),
 				[]ParamDef{listDef("")}, map[string]any{"regions": "us-east,us-west"}, time.Now())
 			Expect(err).ToNot(HaveOccurred())
 			Expect(resolved).To(Equal(map[string]any{"regions": []string{"us-east", "us-west"}}))
@@ -163,7 +164,7 @@ var _ = Describe("list param coercion", func() {
 
 	Describe("scalar params are unaffected", func() {
 		It("keeps coercing the existing types as before", func() {
-			resolved, filters, err := resolveParams([]ParamDef{
+			resolved, filters, err := resolveParams(context.New(), []ParamDef{
 				{Name: "region", Type: ParamTypeEnum, Options: []string{"US", "EU"}},
 				{Name: "rows", Type: ParamTypeNumber},
 				{Name: "live", Type: ParamTypeBoolean},

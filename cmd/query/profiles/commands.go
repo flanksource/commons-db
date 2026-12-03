@@ -224,6 +224,9 @@ func profileInputs(profile query.Profile) ([]profileInput, error) {
 	declared := make(map[string]bool, len(profile.Params))
 	for _, param := range profile.Params {
 		declared[param.Name] = true
+		if param.Hidden {
+			continue
+		}
 		inputs = append(inputs, profileInput{
 			key: param.Name, defaultValue: paramDefault(param.Default), help: paramHelp(param),
 			required: param.Required && param.Default == nil, options: param.Options,

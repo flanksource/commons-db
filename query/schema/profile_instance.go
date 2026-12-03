@@ -8,6 +8,9 @@ func ProfileInstance(p query.Profile) (Schema, error) {
 	props := Schema{}
 	var required []string
 	for _, def := range p.Params {
+		if def.Hidden {
+			continue
+		}
 		props[def.Name] = paramSchema(def)
 		if def.Required {
 			required = append(required, def.Name)

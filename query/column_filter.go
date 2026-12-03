@@ -383,7 +383,7 @@ func validateSQLFilterField(providerType, owner, field string) error {
 func (p Profile) ParamFilterBindings() ([]ColumnFilterBinding, error) {
 	bindings := make([]ColumnFilterBinding, 0, len(p.Params))
 	for _, param := range p.Params {
-		if (param.Type != ParamTypeList && param.Type != ParamTypeLabels) || param.Field == "" {
+		if (param.Type != ParamTypeList && param.Type != ParamTypeLabels) || param.Field == "" || param.Hidden {
 			continue
 		}
 		translated, err := translateParamField(p, param.Name, param.Field)

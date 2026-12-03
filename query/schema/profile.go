@@ -122,13 +122,17 @@ func profileParamSchema() Schema {
 			"default":  Schema{"title": "Default", "x-clicky-order": 5},
 			"template": Schema{"type": "string", "title": "Template", "x-clicky-order": 6, "description": "Value rewrite; {value} is the supplied value"},
 			"required": Schema{"type": "boolean", "title": "Required", "x-clicky-order": 7},
+			"hidden": Schema{
+				"type": "boolean", "title": "Hidden", "x-clicky-order": 8,
+				"description": "Set by the host through its default (e.g. {{ environment.namespace }}): not offered in the filter bar, and a supplied value is refused",
+			},
 			"options": Schema{
 				"type": "array", "title": "Options", "items": Schema{"type": "string"},
-				"x-clicky-order": 8, "x-col-span": "full",
+				"x-clicky-order": 9, "x-col-span": "full",
 				"description": "Allowed values; leave empty on a bound list to offer the backend's own distinct values",
 			},
 			"description": Schema{
-				"type": "string", "title": "Description", "x-clicky-order": 9, "x-col-span": "full",
+				"type": "string", "title": "Description", "x-clicky-order": 10, "x-col-span": "full",
 				"description": "Shown as the parameter's tooltip in the filter bar",
 			},
 		},
