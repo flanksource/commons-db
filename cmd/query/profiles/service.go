@@ -55,6 +55,10 @@ type Options struct {
 	// what an interactive `query <profile>` offers when the profile leaves its
 	// connection to the caller.
 	ListConnections func(types []string) ([]*models.Connection, error)
+	// Samples retains each /profile/sample result for the mapping preview to
+	// name by id. Share one across Services built per request; nil gives the
+	// Service a store of its own.
+	Samples *SampleStore
 }
 
 type Service struct {
@@ -65,6 +69,7 @@ type Service struct {
 	openAPIExtensions []OpenAPIExtension
 	beforeExecute     profilestore.BeforeExecuteFunc
 	listConnections   func(types []string) ([]*models.Connection, error)
+	samples           *SampleStore
 	mu                sync.Mutex
 	// registered is every profile RegisterDynamic put in the entity registry,
 	// keyed by slug — what ExposeCommands aliases at the CLI root.
@@ -81,8 +86,13 @@ func New(options Options) (*Service, error) {
 	if options.DecodeBody == nil {
 		return nil, fmt.Errorf("body decoder is required")
 	}
+	samples := options.Samples
+	if samples == nil {
+		samples = NewSampleStore()
+	}
 	return &Service{
 		store: options.Store, context: options.Context, decodeBody: options.DecodeBody,
+		samples:           samples,
 		snapshots:         options.Snapshots,
 		beforeExecute:     options.BeforeExecute,
 		listConnections:   options.ListConnections,
@@ -513,7 +523,7 @@ func (s *Service) Handler(prefix string, next http.Handler) (http.Handler, error
 	filterValues := newProfileSampleFilterValuesHandler(prefix, s.context(), store, next)
 	filterValues.prepare = s.beforeExecute
 	expression := newSampleExpressionHandler(prefix, s.context(), newSampleJSONPathHandler(prefix, filterValues))
-	sample := newProfileSampleHandler(prefix, s.context(), store, expression)
+	sample := newProfileSampleHandler(prefix, s.context(), store, expression, s.samples)
 	sample.prepare = s.beforeExecute
 	exec := newExecHandler(prefix, s.context(), store, sample)
 	exec.prepare = s.beforeExecute

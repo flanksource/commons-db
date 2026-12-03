@@ -25,7 +25,7 @@ const (
 // expired, was evicted, or was issued by a server that has since restarted.
 var errSampleExpired = errors.New("the sample has expired; run the sample again")
 
-// sampleStore retains each sample's mapping input so the editor's mapping
+// SampleStore retains each sample's mapping input so the editor's mapping
 // preview can name a sample by id instead of uploading its rows on every edit.
 // The rows are the server's own output, often megabytes of documents, and
 // posting them back was what pushed the preview over its request limit.
@@ -33,7 +33,7 @@ var errSampleExpired = errors.New("the sample has expired; run the sample again"
 // Rows are kept as the JSON the sample response carried, which is exactly what
 // a client used to post back: the preview maps the same float64 numbers and
 // strings it always has, and the budget counts real bytes.
-type sampleStore struct {
+type SampleStore struct {
 	mu      sync.Mutex
 	budget  int
 	ttl     time.Duration
@@ -49,11 +49,18 @@ type retainedSample struct {
 	expires time.Time
 }
 
-func newSampleStore(budget int, ttl time.Duration) *sampleStore {
-	return &sampleStore{budget: budget, ttl: ttl, now: time.Now, order: list.New(), entries: map[string]*list.Element{}}
+// NewSampleStore is the store a server's sample previews share. A server that
+// builds a Service per request passes one through Options.Samples, or every
+// sample it retains is gone before the mapping preview asks for it.
+func NewSampleStore() *SampleStore {
+	return newSampleStore(retainedSampleBudget, retainedSampleTTL)
 }
 
-func (s *sampleStore) retain(rows []query.Row) (string, error) {
+func newSampleStore(budget int, ttl time.Duration) *SampleStore {
+	return &SampleStore{budget: budget, ttl: ttl, now: time.Now, order: list.New(), entries: map[string]*list.Element{}}
+}
+
+func (s *SampleStore) retain(rows []query.Row) (string, error) {
 	encoded, err := json.Marshal(rows)
 	if err != nil {
 		return "", fmt.Errorf("retain sample: %w", err)
@@ -75,7 +82,7 @@ func (s *sampleStore) retain(rows []query.Row) (string, error) {
 	return id, nil
 }
 
-func (s *sampleStore) rows(id string) ([]query.Row, error) {
+func (s *SampleStore) rows(id string) ([]query.Row, error) {
 	s.mu.Lock()
 	now := s.now()
 	s.dropExpired(now)
@@ -99,13 +106,13 @@ func (s *sampleStore) rows(id string) ([]query.Row, error) {
 
 // dropExpired removes expired samples from the back. Every read restarts the
 // same TTL and moves its sample to the front, so the back always expires first.
-func (s *sampleStore) dropExpired(now time.Time) {
+func (s *SampleStore) dropExpired(now time.Time) {
 	for back := s.order.Back(); back != nil && !now.Before(back.Value.(*retainedSample).expires); back = s.order.Back() {
 		s.remove(back)
 	}
 }
 
-func (s *sampleStore) remove(element *list.Element) {
+func (s *SampleStore) remove(element *list.Element) {
 	sample := s.order.Remove(element).(*retainedSample)
 	delete(s.entries, sample.id)
 	s.used -= len(sample.rows)

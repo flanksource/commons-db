@@ -53,7 +53,7 @@ func (sampleLookupProvider) LookupFilterValues(
 
 var _ = Describe("profile sampling errors", func() {
 	It("returns an Oops JSON error with context for an invalid request", func() {
-		handler := newProfileSampleHandler("/api/v1", dbcontext.New(), nil, http.NotFoundHandler())
+		handler := newProfileSampleHandler("/api/v1", dbcontext.New(), nil, http.NotFoundHandler(), NewSampleStore())
 		response := post(handler, "/api/v1/profile/sample", `{"profile":{"profile":"sample","_id":"ui-only"}}`)
 
 		Expect(response.Code).To(Equal(http.StatusBadRequest))
@@ -68,7 +68,7 @@ var _ = Describe("profile sampling errors", func() {
 	})
 
 	It("accepts the explicit processor preview mode", func() {
-		handler := newProfileSampleHandler("/api/v1", dbcontext.New(), nil, http.NotFoundHandler())
+		handler := newProfileSampleHandler("/api/v1", dbcontext.New(), nil, http.NotFoundHandler(), NewSampleStore())
 		response := post(handler, "/api/v1/profile/sample", `{
 			"profile":{"profile":"sample","provider":{"type":"custom"}},
 			"previewProcessors":true,
@@ -91,7 +91,7 @@ var _ = Describe("profile sampling errors", func() {
 		query.RegisterProvider(sampleInspectionProvider{})
 		DeferCleanup(func() { query.RegisterProvider(original) })
 
-		handler := newProfileSampleHandler("/api/v1", dbcontext.New(), nil, http.NotFoundHandler())
+		handler := newProfileSampleHandler("/api/v1", dbcontext.New(), nil, http.NotFoundHandler(), NewSampleStore())
 		response := post(handler, "/api/v1/profile/sample", `{
 			"profile":{
 				"profile":"sample",

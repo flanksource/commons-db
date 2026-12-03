@@ -45,7 +45,7 @@ var _ = Describe("Unwrap preview endpoint", func() {
 	})
 
 	It("says how many documents the rules were run over", func() {
-		handler := newProfileSampleHandler("/api/v1", dbcontext.New(), nil, http.NotFoundHandler())
+		handler := newProfileSampleHandler("/api/v1", dbcontext.New(), nil, http.NotFoundHandler(), NewSampleStore())
 		response := post(handler, "/api/v1/profile/sample/unwrap", `{"profile":{"profile":"otel","query":"{}","provider":{"type":"opentelemetry","options":{"unwrap":[{"field":"missing","as":"json"}]}}}}`)
 
 		Expect(response.Code).To(Equal(http.StatusOK))
@@ -54,7 +54,7 @@ var _ = Describe("Unwrap preview endpoint", func() {
 	})
 
 	preview := func(rules string) (int, []span.RulePreview) {
-		handler := newProfileSampleHandler("/api/v1", dbcontext.New(), nil, http.NotFoundHandler())
+		handler := newProfileSampleHandler("/api/v1", dbcontext.New(), nil, http.NotFoundHandler(), NewSampleStore())
 		response := post(handler, "/api/v1/profile/sample/unwrap", `{"profile":{"profile":"otel","query":"{}","provider":{"type":"opentelemetry","options":{"unwrap":[`+rules+`]}}}}`)
 		var payload struct {
 			Previews []span.RulePreview `json:"previews"`
@@ -91,7 +91,7 @@ var _ = Describe("Unwrap preview endpoint", func() {
 	})
 
 	It("refuses a draft whose unwrap option is not a list of rules", func() {
-		handler := newProfileSampleHandler("/api/v1", dbcontext.New(), nil, http.NotFoundHandler())
+		handler := newProfileSampleHandler("/api/v1", dbcontext.New(), nil, http.NotFoundHandler(), NewSampleStore())
 		response := post(handler, "/api/v1/profile/sample/unwrap", `{"profile":{"profile":"otel","query":"{}","provider":{"type":"opentelemetry","options":{"unwrap":"process.tags"}}}}`)
 
 		Expect(response.Code).To(Equal(http.StatusBadRequest))
