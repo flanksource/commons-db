@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,7 +32,8 @@ type SaveRequest struct {
 	Upstream  *Upstream
 	Body      io.Reader
 	// AdoptPath registers an object already stored in the Backend at this key,
-	// in place and without copying it. Body must be nil. One artifact owns each
+	// in place and without copying it. Body must be nil. The key must be canonical
+	// and outside the store's own artifacts/ key space. One artifact owns each
 	// object: adopting one another artifact owns fails with ErrPathInUse.
 	AdoptPath string
 	// MaxSize rejects bodies larger than this many bytes with ErrTooLarge; 0 is
@@ -44,6 +47,21 @@ func (r SaveRequest) validate() error {
 		return fmt.Errorf("artifact: Kind and Ref are required (kind %q, ref %q)", r.Kind, r.Ref)
 	case (r.Body == nil) == (r.AdoptPath == ""):
 		return fmt.Errorf("artifact %s/%s: exactly one of Body and AdoptPath is required", r.Kind, r.Ref)
+	case r.AdoptPath != "":
+		return validateAdoptPath(r.AdoptPath)
+	}
+	return nil
+}
+
+// validateAdoptPath accepts only a canonical relative key outside the store's own blobs, so
+// the unique path index sees every alias of an object as the same key, and no adoption can
+// claim a blob the store wrote (and may be about to delete).
+func validateAdoptPath(key string) error {
+	switch {
+	case key != path.Clean(key) || strings.HasPrefix(key, "/") || key == ".." || strings.HasPrefix(key, "../"):
+		return fmt.Errorf("artifact: AdoptPath %q is not a canonical relative key", key)
+	case strings.HasPrefix(key, blobPrefix):
+		return fmt.Errorf("artifact: AdoptPath %q is in the store's own %s key space", key, blobPrefix)
 	}
 	return nil
 }

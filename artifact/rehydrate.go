@@ -12,11 +12,6 @@ import (
 // one artifact share a single fetch, and a call arriving after it finished is
 // served what it restored.
 func (s *Store) rehydrate(ctx context.Context, a *Artifact) (*Artifact, error) {
-	rehydrator, ok := s.opts.Rehydrators[a.UpstreamKind]
-	if a.UpstreamKind == "" || !ok {
-		return nil, fmt.Errorf("%w: artifact %s (%s/%s) has no rehydrator for upstream kind %q",
-			ErrGone, a.ID, a.Kind, a.Ref, a.UpstreamKind)
-	}
 	fresh, err, _ := s.flight.Do(a.ID.String(), func() (any, error) {
 		current, err := s.find(ctx, "id = ?", a.ID)
 		if err != nil {
@@ -25,6 +20,12 @@ func (s *Store) rehydrate(ctx context.Context, a *Artifact) (*Artifact, error) {
 		// Saved or restored since the caller read it: its content is in place.
 		if current.BlobDeletedAt == nil && !sameContent(*current, *a) {
 			return current, nil
+		}
+		// The row as it is now names the upstream, not the caller's older read of it.
+		rehydrator, ok := s.opts.Rehydrators[current.UpstreamKind]
+		if current.UpstreamKind == "" || !ok {
+			return nil, fmt.Errorf("%w: artifact %s (%s/%s) has no rehydrator for upstream kind %q",
+				ErrGone, current.ID, current.Kind, current.Ref, current.UpstreamKind)
 		}
 		return s.refetch(ctx, rehydrator, *current)
 	})

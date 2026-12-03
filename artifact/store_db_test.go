@@ -125,6 +125,21 @@ var _ = Describe("Store save and open", Ordered, Label("db"), func() {
 		Expect(backendFile(key)).To(BeAnExistingFile(), "the owner's blob survives the refused adoption")
 	})
 
+	DescribeTable("refuses an AdoptPath that could alias another key or a blob the store wrote",
+		func(adoptPath string) {
+			_, err := h.store.Save(ctxA, artifact.SaveRequest{Kind: "adopted", Ref: "alias", AdoptPath: adoptPath})
+			Expect(err).To(MatchError(ContainSubstring("AdoptPath")))
+			_, _, err = h.store.OpenRef(ctxA, "adopted", "alias")
+			Expect(err).To(MatchError(artifact.ErrNotFound))
+		},
+		Entry("doubled separator", "legacy//shared.log.gz"),
+		Entry("dot segment", "legacy/./shared.log.gz"),
+		Entry("parent segment", "other/../legacy/shared.log.gz"),
+		Entry("leading slash", "/legacy/shared.log.gz"),
+		Entry("trailing slash", "legacy/"),
+		Entry("the store's own key space", "artifacts/"+tenantA.String()+"/log/2026/03/x"),
+	)
+
 	It("serializes concurrent first saves of one ref, leaving no blob without a row", func() {
 		const savers = 8
 		var wg sync.WaitGroup
