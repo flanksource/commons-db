@@ -170,6 +170,13 @@ func testConnection(ctx dbcontext.Context, c *models.Connection) testResult {
 		}
 		return testResult{OK: true, Message: info.Product + " " + info.Version}
 	}
+	if c.Type == models.ConnectionTypeJira {
+		info, err := discoverJira(ctx, ctx, c)
+		if err != nil {
+			return testResult{OK: false, Message: sanitizeConnectionError(err, c)}
+		}
+		return testResult{OK: true, Message: fmt.Sprintf("%s as %s", info.Details["site"], info.User)}
+	}
 	if c.Type == models.ConnectionTypeOpenTelemetry {
 		openTelemetry, err := dbconnection.NewOpenTelemetry(c)
 		if err != nil {

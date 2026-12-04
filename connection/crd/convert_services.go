@@ -73,6 +73,17 @@ func connectionFromServiceSpec(spec ConnectionSpec, dbObj *models.Connection) {
 		connectionFromHTTPSpec(*spec.HTTP, dbObj)
 	}
 
+	if spec.Jira != nil {
+		dbObj.Type = models.ConnectionTypeJira
+		dbObj.URL = spec.Jira.URL
+		dbObj.Username = spec.Jira.Username.String()
+		dbObj.Password = spec.Jira.Password.String()
+		dbObj.Properties = map[string]string{
+			"bearer":  spec.Jira.Bearer.String(),
+			"cloudID": spec.Jira.CloudID,
+		}
+	}
+
 	if spec.Loki != nil {
 		dbObj.Type = models.ConnectionTypeLoki
 		dbObj.URL = spec.Loki.URL

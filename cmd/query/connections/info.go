@@ -138,6 +138,8 @@ func discoverServer(ctx context.Context, connectionContext dbcontext.Context, co
 		}
 	case models.ConnectionTypePrometheus:
 		info, err = discoverPrometheus(ctx, connectionContext, connection)
+	case models.ConnectionTypeJira:
+		info, err = discoverJira(ctx, connectionContext, connection)
 	case models.ConnectionTypeRedis:
 		info, err = discoverRedis(ctx, connection)
 	case models.ConnectionTypeKubernetes:

@@ -4374,6 +4374,281 @@
       "title": "Connection: jaeger",
       "type": "object"
     },
+    "jira": {
+      "properties": {
+        "logging": {
+          "additionalProperties": false,
+          "description": "Choose which sanitized connection activity is emitted at each log level.",
+          "title": "Logging",
+          "type": "object",
+          "x-clicky-component": "connection-logging-policy",
+          "x-clicky-logging": {
+            "family": "http",
+            "slowThreshold": "1s",
+            "thresholdLabel": "Slow threshold",
+            "events": [
+              {
+                "event": "error",
+                "property": "log.level.error",
+                "label": "Errors",
+                "description": "Failed operations, including the sanitized request identity.",
+                "default": "error",
+                "captures": [
+                  "error",
+                  "operation",
+                  "duration"
+                ],
+                "example": {
+                  "connection": "search",
+                  "connection_level": "error",
+                  "duration_ms": 82,
+                  "error": "request timed out",
+                  "event": "error",
+                  "method": "POST",
+                  "provider": "jira",
+                  "rows": 0,
+                  "status": 503,
+                  "url": "https://api.example.test/_search"
+                },
+                "prettyExample": "[jira/search] ERROR \u003e=[82ms] [rows:0] POST https://api.example.test/_search [503] request timed out"
+              },
+              {
+                "event": "slow",
+                "property": "log.level.slow",
+                "label": "Slow operations",
+                "description": "Successful operations at or above the slow threshold.",
+                "default": "warn",
+                "captures": [
+                  "operation",
+                  "duration",
+                  "slow threshold"
+                ],
+                "example": {
+                  "connection": "search",
+                  "connection_level": "warn",
+                  "duration_ms": 1200,
+                  "event": "slow",
+                  "method": "POST",
+                  "provider": "jira",
+                  "rows": 1,
+                  "slow_threshold_ms": 1000,
+                  "status": 200,
+                  "url": "https://api.example.test/_search"
+                },
+                "prettyExample": "[jira/search] SLOW \u003e= [1200ms] [rows:1] POST https://api.example.test/_search [200]"
+              },
+              {
+                "event": "http",
+                "property": "log.level.http",
+                "label": "Access summary",
+                "description": "One method, sanitized URL, status and duration record per request.",
+                "default": "debug",
+                "captures": [
+                  "method",
+                  "URL",
+                  "status",
+                  "duration"
+                ],
+                "example": {
+                  "connection": "search",
+                  "connection_level": "debug",
+                  "duration_ms": 86,
+                  "event": "http",
+                  "method": "POST",
+                  "provider": "jira",
+                  "rows": 1,
+                  "status": 200,
+                  "url": "https://api.example.test/_search"
+                },
+                "prettyExample": "[jira/search] POST https://api.example.test/_search 200 OK 86ms 512B"
+              },
+              {
+                "event": "http_headers",
+                "property": "log.level.http.headers",
+                "label": "Headers and parameters",
+                "description": "Sanitized request and response headers plus query parameters.",
+                "default": "trace",
+                "captures": [
+                  "headers",
+                  "query parameters"
+                ],
+                "example": {
+                  "connection": "search",
+                  "connection_level": "trace",
+                  "duration_ms": 86,
+                  "event": "http_headers",
+                  "method": "POST",
+                  "provider": "jira",
+                  "query": [
+                    {
+                      "name": "namespace",
+                      "value": "tenant-x"
+                    }
+                  ],
+                  "request_headers": [
+                    {
+                      "name": "Authorization",
+                      "value": "Bearer ********"
+                    },
+                    {
+                      "name": "Content-Type",
+                      "value": "application/json"
+                    }
+                  ],
+                  "response_headers": [
+                    {
+                      "name": "Content-Type",
+                      "value": "application/json"
+                    }
+                  ],
+                  "rows": 1,
+                  "status": 200,
+                  "url": "https://api.example.test/_search"
+                },
+                "prettyExample": "[jira/search] POST https://api.example.test/_search 200 OK 86ms 512B\nRequest Headers\nAuthorization: Bearer ********, Content-Type: application/json\nQuery Parameters\nnamespace: tenant-x\nResponse Headers\nContent-Type: application/json"
+              },
+              {
+                "event": "http_request_body",
+                "property": "log.level.http.request.body",
+                "label": "Request body",
+                "description": "A bounded sanitized request body.",
+                "default": "trace1",
+                "captures": [
+                  "request body"
+                ],
+                "example": {
+                  "body_size": 68,
+                  "connection": "search",
+                  "connection_level": "trace1",
+                  "duration_ms": 86,
+                  "event": "http_request_body",
+                  "method": "POST",
+                  "provider": "jira",
+                  "request_body": "{\"query\":{\"match_all\":{}},\"token\":\"********\"}",
+                  "rows": 1,
+                  "status": 200,
+                  "url": "https://api.example.test/_search"
+                },
+                "prettyExample": "[jira/search] POST https://api.example.test/_search 200 OK 86ms 512B\nRequest Body\n{\n  \"query\": {\n    \"match_all\": {}\n  },\n  \"token\": \"********\"\n}"
+              },
+              {
+                "event": "http_response_body",
+                "property": "log.level.http.response.body",
+                "label": "Response body",
+                "description": "A bounded sanitized response body with explicit truncation metadata.",
+                "default": "trace2",
+                "captures": [
+                  "response body"
+                ],
+                "example": {
+                  "body_size": 512,
+                  "connection": "search",
+                  "connection_level": "trace2",
+                  "duration_ms": 86,
+                  "event": "http_response_body",
+                  "method": "POST",
+                  "provider": "jira",
+                  "response_body": "{\"hits\":[\"...\"]}",
+                  "rows": 1,
+                  "status": 200,
+                  "truncated": true,
+                  "url": "https://api.example.test/_search"
+                },
+                "prettyExample": "[jira/search] POST https://api.example.test/_search 200 OK 86ms 512B\nResponse Body (truncated)\n{\n  \"hits\": [\n    \"...\"\n  ]\n}"
+              }
+            ]
+          },
+          "x-clicky-order": 8
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string",
+          "x-clicky-order": 0
+        },
+        "namespace": {
+          "title": "Namespace",
+          "type": "string",
+          "x-clicky-component": "k8s-namespace-selector",
+          "x-clicky-order": 1
+        },
+        "password": {
+          "description": "With the account email",
+          "format": "password",
+          "title": "API token",
+          "type": "string",
+          "x-clicky-component": "k8s-secret-selector",
+          "x-clicky-default-source": "secret",
+          "x-clicky-order": 5
+        },
+        "properties": {
+          "properties": {
+            "bearer": {
+              "description": "Instead of an email and API token",
+              "format": "password",
+              "title": "OAuth access token",
+              "type": "string",
+              "x-clicky-component": "k8s-secret-selector",
+              "x-clicky-default-source": "secret",
+              "x-clicky-order": 6,
+              "x-col-span": "full"
+            },
+            "cloudID": {
+              "description": "Routes requests through api.atlassian.com; required by scoped API tokens",
+              "title": "Cloud ID",
+              "type": "string",
+              "x-clicky-order": 7,
+              "x-col-span": "full"
+            },
+            "kubeconfig": {
+              "description": "Optional path on the server. Leave empty to use normal Kubernetes configuration discovery.",
+              "title": "Kubeconfig file",
+              "type": "string",
+              "x-clicky-component": "k8s-kubeconfig-selector",
+              "x-clicky-order": -2
+            },
+            "kubecontext": {
+              "description": "Optional context in the selected kubeconfig. Leave empty to use its current context.",
+              "title": "Kubecontext",
+              "type": "string",
+              "x-clicky-component": "k8s-context-selector",
+              "x-clicky-order": -1
+            }
+          },
+          "title": "Properties",
+          "type": "object",
+          "x-clicky-order": 7,
+          "x-columns": 2
+        },
+        "type": {
+          "const": "jira",
+          "title": "Type",
+          "type": "string"
+        },
+        "url": {
+          "description": "https://acme.atlassian.net. Required for an API token; an OAuth token discovers it when empty",
+          "title": "Site URL",
+          "type": "string",
+          "x-clicky-component": "k8s-url-selector",
+          "x-clicky-default-source": "value",
+          "x-clicky-order": 2
+        },
+        "username": {
+          "description": "With an API token",
+          "title": "Account email",
+          "type": "string",
+          "x-clicky-component": "k8s-secret-selector",
+          "x-clicky-default-source": "value",
+          "x-clicky-order": 4
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "title": "Connection: jira",
+      "type": "object"
+    },
     "jmeter": {
       "properties": {
         "logging": {
@@ -10783,6 +11058,21 @@
       "if": {
         "properties": {
           "type": {
+            "const": "jira"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "$ref": "#/$defs/jira"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
             "const": "jmeter"
           }
         },
@@ -11321,6 +11611,7 @@
         "http",
         "ifttt",
         "jaeger",
+        "jira",
         "jmeter",
         "kubernetes",
         "ldap",
@@ -11383,6 +11674,7 @@
         "http": "http",
         "ifttt": "ifttt",
         "jaeger": "jaeger",
+        "jira": "jira",
         "jmeter": "jmeter",
         "kubernetes": "kubernetes",
         "ldap": "ldap",
