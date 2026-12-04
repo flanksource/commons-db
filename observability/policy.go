@@ -221,7 +221,7 @@ func familyFor(connectionType string) ProviderFamily {
 		return ProviderSQL
 	case models.ConnectionTypeHTTP, models.ConnectionTypeOpenSearch, models.ConnectionTypeOpenTelemetry,
 		models.ConnectionTypePrometheus, models.ConnectionTypeLoki, models.ConnectionTypeJaeger,
-		models.ConnectionTypeKubernetes:
+		models.ConnectionTypeJira, models.ConnectionTypeKubernetes:
 		return ProviderHTTP
 	default:
 		return ProviderGeneric

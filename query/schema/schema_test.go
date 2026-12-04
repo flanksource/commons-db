@@ -66,7 +66,7 @@ var _ = Describe("Connection schema", func() {
 		// guards against drift from the models.ConnectionType* constant set
 		Expect(enum).To(ContainElement(models.ConnectionTypeOpenTelemetry))
 		Expect(enum).To(ContainElement(models.ConnectionTypeSQLite))
-		Expect(enum).To(HaveLen(57))
+		Expect(enum).To(HaveLen(58))
 	})
 
 	It("keeps the base form to name/namespace/type/properties", func() {
@@ -88,7 +88,7 @@ var _ = Describe("Connection schema", func() {
 		typeProp := s["properties"].(schema.Schema)["type"].(schema.Schema)
 		Expect(typeProp["x-enum-display"]).To(Equal("combobox"))
 		icons := typeProp["x-enum-icons"].(map[string]string)
-		Expect(icons).To(HaveLen(57))
+		Expect(icons).To(HaveLen(58))
 		Expect(icons[models.ConnectionTypePostgres]).To(Equal("postgres"))
 		Expect(icons[models.ConnectionTypeSQLite]).To(Equal("database"))
 	})
@@ -264,14 +264,14 @@ var _ = Describe("Connection schema", func() {
 		}
 	})
 
-	It("emits external source refs and a local-ref bundle for all 57 components", func() {
-		Expect(schema.ConnectionComponents()).To(HaveLen(57))
+	It("emits external source refs and a local-ref bundle for all 58 components", func() {
+		Expect(schema.ConnectionComponents()).To(HaveLen(58))
 		source := schema.ConnectionSource()
 		firstSourceBranch := source["allOf"].([]any)[0].(schema.Schema)
 		Expect(firstSourceBranch["then"].(schema.Schema)["$ref"]).To(HavePrefix("connections/"))
 
 		bundled := schema.Connection(schema.ConnectionOptions{})
-		Expect(bundled["$defs"].(schema.Schema)).To(HaveLen(57))
+		Expect(bundled["$defs"].(schema.Schema)).To(HaveLen(58))
 		firstBundledBranch := bundled["allOf"].([]any)[0].(schema.Schema)
 		Expect(firstBundledBranch["then"].(schema.Schema)["$ref"]).To(HavePrefix("#/$defs/"))
 	})
@@ -357,12 +357,12 @@ var _ = Describe("Connection schema under an app's policy", func() {
 	It("leaves out a hint the policy does not set, and every type when it allows them all", func() {
 		open := schema.Connection(schema.ConnectionOptions{SecretSources: []string{"secret"}})
 		Expect(open).ToNot(HaveKey("x-clicky-url-sources"))
-		Expect(branchTypes(open)).To(HaveLen(57))
+		Expect(branchTypes(open)).To(HaveLen(58))
 		Expect(schema.Connection(schema.ConnectionOptions{})).ToNot(HaveKey("x-clicky-secret-sources"))
 	})
 
 	It("lists every connection type a policy may name", func() {
-		Expect(schema.ConnectionTypes()).To(HaveLen(57))
+		Expect(schema.ConnectionTypes()).To(HaveLen(58))
 		Expect(schema.ConnectionTypes()).To(ContainElement(models.ConnectionTypeSQLite))
 	})
 })

@@ -206,6 +206,10 @@ func BuildConnectionFromFlags(flags *ConnectionFlags) (models.Connection, error)
 	case models.ConnectionTypePrometheus:
 		props["bearer"] = flags.Bearer
 
+	case models.ConnectionTypeJira:
+		props["bearer"] = flags.Bearer
+		props["cloudID"] = flags.CloudID
+
 	case models.ConnectionTypeSQLite, models.ConnectionTypeClickHouse, models.ConnectionTypeOpenTelemetry, models.ConnectionTypeOpenSearch, models.ConnectionTypeJaeger, models.ConnectionTypeLoki:
 		// URL, username, password already set
 
@@ -440,6 +444,13 @@ func addTypeSpecificFlags(cmd *cobra.Command, flags *ConnectionFlags, connType s
 		cmd.Flags().StringVar(&flags.Password, "password", "", "Basic auth password")
 		cmd.Flags().StringVar(&flags.Bearer, "bearer", "", "Bearer token")
 
+	case models.ConnectionTypeJira:
+		cmd.Flags().StringVar(&flags.URL, "url", "", "Jira site URL (optional with --bearer, which discovers it)")
+		cmd.Flags().StringVar(&flags.Username, "username", "", "Account email, with an API token")
+		cmd.Flags().StringVar(&flags.Password, "password", "", "API token, with the account email")
+		cmd.Flags().StringVar(&flags.Bearer, "bearer", "", "OAuth access token, instead of an email and API token")
+		cmd.Flags().StringVar(&flags.CloudID, "cloud-id", "", "Atlassian cloud ID, to route requests through api.atlassian.com")
+
 	case models.ConnectionTypeSQLite, models.ConnectionTypeClickHouse, models.ConnectionTypeOpenTelemetry, models.ConnectionTypeOpenSearch, models.ConnectionTypeJaeger, models.ConnectionTypeLoki:
 		cmd.Flags().StringVar(&flags.URL, "url", "", "Loki URL")
 		cmd.Flags().StringVar(&flags.Username, "username", "", "Basic auth username")
@@ -572,6 +583,9 @@ type ConnectionFlags struct {
 	TLSCert           string
 	TLSKey            string
 
+	// Jira
+	CloudID string
+
 	// Facet
 	TimestampURL string
 
@@ -702,6 +716,14 @@ func validateConnectionFlags(flags *ConnectionFlags) error {
 	case models.ConnectionTypeFacet:
 		if flags.URL == "" {
 			return fmt.Errorf("--url is required for Facet connections")
+		}
+
+	case models.ConnectionTypeJira:
+		if flags.Bearer == "" && (flags.URL == "" || flags.Username == "" || flags.Password == "") {
+			return fmt.Errorf("--bearer, or --url with --username and --password, is required for Jira connections")
+		}
+		if flags.Bearer != "" && (flags.Username != "" || flags.Password != "") {
+			return fmt.Errorf("--bearer cannot be combined with --username or --password for Jira connections")
 		}
 	}
 

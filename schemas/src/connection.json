@@ -365,6 +365,21 @@
       "if": {
         "properties": {
           "type": {
+            "const": "jira"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "$ref": "connections/jira.json"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
             "const": "jmeter"
           }
         },
@@ -903,6 +918,7 @@
         "http",
         "ifttt",
         "jaeger",
+        "jira",
         "jmeter",
         "kubernetes",
         "ldap",
@@ -965,6 +981,7 @@
         "http": "http",
         "ifttt": "ifttt",
         "jaeger": "jaeger",
+        "jira": "jira",
         "jmeter": "jmeter",
         "kubernetes": "kubernetes",
         "ldap": "ldap",

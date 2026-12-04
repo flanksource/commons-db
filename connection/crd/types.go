@@ -322,6 +322,16 @@ type ConnectionOpenSearch struct {
 	InsecureSkipVerify  bool     `json:"insecureSkipVerify,omitempty" yaml:"insecureSkipVerify,omitempty"`
 }
 
+// ConnectionJira is duty's connection.JiraConnection: a Jira site and either an
+// API token (username = account email, password = token) or an OAuth bearer.
+type ConnectionJira struct {
+	URL      string       `json:"url,omitempty"`
+	Username types.EnvVar `json:"username,omitempty"`
+	Password types.EnvVar `json:"password,omitempty"`
+	Bearer   types.EnvVar `json:"bearer,omitempty"`
+	CloudID  string       `json:"cloudID,omitempty"`
+}
+
 // ConnectionSpec defines the desired state of Connection
 type ConnectionSpec struct {
 	Properties types.JSONStringMap `json:"properties,omitempty"`
@@ -353,6 +363,7 @@ type ConnectionSpec struct {
 	GitHub        *ConnectionGitHub        `json:"github,omitempty"`
 	GitLab        *ConnectionGitLab        `json:"gitlab,omitempty"`
 	HTTP          *ConnectionHTTP          `json:"http,omitempty"`
+	Jira          *ConnectionJira          `json:"jira,omitempty"`
 	Kubernetes    *ConnectionKubernetes    `json:"kubernetes,omitempty"`
 	Loki          *ConnectionLoki          `json:"loki,omitempty"`
 	MSSQL         *ConnectionMSSQL         `json:"mssql,omitempty"`

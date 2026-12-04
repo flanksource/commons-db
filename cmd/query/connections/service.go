@@ -504,6 +504,11 @@ func validateConnection(ctx dbcontext.Context, candidate *models.Connection) err
 			return err
 		}
 	}
+	if candidate.Type == models.ConnectionTypeJira {
+		if err := validateJiraConnection(candidate); err != nil {
+			return err
+		}
+	}
 	if _, err := observability.PolicyFor(candidate); err != nil {
 		return err
 	}

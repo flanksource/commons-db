@@ -82,6 +82,18 @@ var _ = Describe("converting a typed connection", func() {
 		Entry("loki",
 			"  loki:\n    url: http://loki:3100\n    username: {value: admin}\n",
 			models.Connection{Type: models.ConnectionTypeLoki, URL: "http://loki:3100", Username: "admin"}),
+		Entry("jira, an api token and its cloud id",
+			"  jira:\n    url: https://acme.atlassian.net\n    username: {value: dev@example.com}\n    password: {valueFrom: {secretKeyRef: {name: jira, key: token}}}\n    cloudID: cloud-1\n",
+			models.Connection{
+				Type: models.ConnectionTypeJira, URL: "https://acme.atlassian.net", Username: "dev@example.com", Password: "secret://jira/token",
+				Properties: types.JSONStringMap{"bearer": "", "cloudID": "cloud-1"},
+			}),
+		Entry("jira, an oauth bearer",
+			"  jira:\n    bearer: {valueFrom: {secretKeyRef: {name: jira, key: oauth}}}\n",
+			models.Connection{
+				Type:       models.ConnectionTypeJira,
+				Properties: types.JSONStringMap{"bearer": "secret://jira/oauth", "cloudID": ""},
+			}),
 		Entry("aws, its region and role as properties",
 			"  aws:\n    region: eu-west-1\n    accessKey: {value: AKIA}\n    secretKey: {valueFrom: {secretKeyRef: {name: aws, key: secret}}}\n    assumeRole: arn:aws:iam::1:role/r\n",
 			models.Connection{

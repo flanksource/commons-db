@@ -50,6 +50,7 @@ const (
 	ConnectionTypeHTTP           = "http"
 	ConnectionTypeIFTTT          = "ifttt"
 	ConnectionTypeJaeger         = "jaeger"
+	ConnectionTypeJira           = "jira"
 	ConnectionTypeJMeter         = "jmeter"
 	ConnectionTypeKubernetes     = "kubernetes"
 	ConnectionTypeLDAP           = "ldap"

@@ -181,6 +181,17 @@ type AzureDevopsProvider struct {
 	Password types.EnvVar `json:"password" clicky:"type=k8s-secret-selector,title=Personal Access Token,format=password,source=secret,required,order=5"`
 }
 
+// JiraProvider models a Jira site with one of two credentials: an API token
+// (username = account email, password = token) or an OAuth access token, in
+// which case the site may be left empty to be discovered from the token.
+type JiraProvider struct {
+	URL      types.EnvVar `json:"url"      clicky:"type=k8s-url-selector,title=Site URL,source=value,order=2,desc=https://acme.atlassian.net. Required for an API token; an OAuth token discovers it when empty"`
+	Username types.EnvVar `json:"username" clicky:"type=k8s-secret-selector,title=Account email,source=value,order=4,desc=With an API token"`
+	Password types.EnvVar `json:"password" clicky:"type=k8s-secret-selector,title=API token,format=password,source=secret,order=5,desc=With the account email"`
+	Bearer   types.EnvVar `json:"bearer"   clicky:"property=bearer,type=k8s-secret-selector,title=OAuth access token,format=password,source=secret,order=6,desc=Instead of an email and API token"`
+	CloudID  string       `json:"cloudID"  clicky:"property=cloudID,title=Cloud ID,order=7,desc=Routes requests through api.atlassian.com; required by scoped API tokens"`
+}
+
 // S3Provider uses AWS credentials and region, optionally scoped to a bucket.
 type S3Provider struct {
 	AWSProvider
@@ -218,6 +229,7 @@ var tailoredProviders = map[string]any{
 	models.ConnectionTypeGCS:           GCSProvider{},
 	models.ConnectionTypeGCPKMS:        GCPKMSProvider{},
 	models.ConnectionTypeGit:           GitProvider{},
+	models.ConnectionTypeJira:          JiraProvider{},
 	models.ConnectionTypeGithub:        GithubProvider{},
 	models.ConnectionTypeGitlab:        GitlabProvider{},
 	models.ConnectionTypeAzureDevops:   AzureDevopsProvider{},
