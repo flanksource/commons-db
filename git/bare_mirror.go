@@ -43,13 +43,17 @@ func cloneWhole(ctx context.Context, dir string, env []string, args ...string) (
 }
 
 // FetchMirror brings b, a mirror CloneMirror made of remote, up to date with it: every ref remote
-// has, and none it deleted.
+// has, and none it deleted. It fetches from remote's URL as it is now, so a remote that moved, such
+// as a renamed repository, is fetched where it went.
 func (b *Bare) FetchMirror(ctx context.Context, remote *Repository) error {
 	env, cleanup, err := commandEnv(ctx, remote, foregroundMaintenance...)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
+	if _, err := run(ctx, command{dir: b.Dir, args: []string{"remote", "set-url", "--end-of-options", "origin", remote.URL.Clone}}); err != nil {
+		return fmt.Errorf("point %s's origin at %s: %w", b.Dir, remote.URL.Redacted(), err)
+	}
 	if _, err := run(ctx, command{dir: b.Dir, env: env, args: []string{"fetch", "--quiet", "--prune", "origin"}}); err != nil {
 		return fmt.Errorf("fetch %s into %s: %w", remote.URL.Redacted(), b.Dir, err)
 	}
