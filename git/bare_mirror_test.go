@@ -1,5 +1,5 @@
-// Tests that a Bare mirror of a remote is cloned whole or not at all, fetched with credentials that
-// never reach argv or config, and maintained as it is fetched.
+// Tests that a Bare mirror of a remote is cloned whole or not at all, fetched from the remote's current
+// URL with credentials that never reach argv or config, and maintained as it is fetched.
 package git_test
 
 import (
@@ -65,6 +65,23 @@ var _ = Describe("Bare mirror", func() {
 		Expect(mirror.Resolve(ctx, "refs/heads/added")).To(Equal(fixture.First))
 		_, err = mirror.Resolve(ctx, "refs/heads/feature")
 		Expect(err).To(MatchError(git.ErrRevisionNotFound))
+	})
+
+	It("fetches from the remote's current URL, once it moved, without its credentials in config", func(ctx SpecContext) {
+		mirror, err := git.CloneMirror(ctx, dir, repo)
+		Expect(err).NotTo(HaveOccurred())
+		renamed := fixture
+		renamed.Path = filepath.Join(fixture.Root, "renamed.git")
+		Expect(os.Rename(fixture.Path, renamed.Path)).To(Succeed())
+		gitFixture(renamed.Path, "branch", "added", fixture.First)
+		moved := newRepository(remote.URL(renamed), git.Auth{Username: remote.User, Password: remote.Password})
+
+		Expect(mirror.FetchMirror(ctx, moved)).To(Succeed())
+		Expect(mirror.Resolve(ctx, "refs/heads/added")).To(Equal(fixture.First))
+		Expect(gitFixture(dir, "remote", "get-url", "origin")).To(Equal(moved.URL.Clone))
+		config, err := os.ReadFile(filepath.Join(dir, "config"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(config)).NotTo(ContainSubstring(remote.Password))
 	})
 
 	It("maintains itself before a fetch that leaves it due returns", func(ctx SpecContext) {
