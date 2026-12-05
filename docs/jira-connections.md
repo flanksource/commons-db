@@ -1,17 +1,17 @@
 # Jira connections
 
-A `jira` connection is a Jira Cloud or Data Center site and the credentials to call its REST API v3. It is created like any other connection (the Connections page, `connections add jira`, or a `Connection` resource) and used from Go through `connection.JiraConnection` and the `jira` client package.
+A `jira` connection is a Jira Cloud site and the credentials to call its REST API v3. It is created like any other connection (the Connections page, `connections add jira`, or a `Connection` resource) and used from Go through `connection.JiraConnection` and the `jira` client package.
 
 ## Fields
 
 | Field | Meaning |
 | --- | --- |
-| `url` | The Jira site, `https://acme.atlassian.net`. A bare name (`acme`) becomes `https://acme.atlassian.net`. `http` is accepted only for `localhost`, `127.0.0.1` and `::1`. A path (a Data Center context path) is kept; a query, fragment or embedded credentials are refused. |
+| `url` | The Jira site, `https://acme.atlassian.net`. A bare name (`acme`) becomes `https://acme.atlassian.net`. `http` is accepted only for `localhost`, `127.0.0.1` and `::1`. The URL may include a path. A query, fragment or embedded credentials are refused. |
 | `username`, `password` | Basic auth: the account email and an API token. |
 | `bearer` | An OAuth access token. |
 | `cloudID` | An Atlassian cloud id. Requests then go through `https://api.atlassian.com/ex/jira/<cloudID>`, which scoped API tokens and OAuth tokens need. |
 
-Values accept the usual references (`secret://name/key`, `configmap://name/key`, ...).
+`url`, `username`, `password` and `bearer` accept references such as `secret://name/key` and `configmap://name/key`. Use a literal value for `cloudID`.
 
 ## Two ways to authenticate
 
@@ -33,7 +33,7 @@ spec:
     password: {valueFrom: {secretKeyRef: {name: jira, key: token}}}
 ```
 
-Another connection can point at it with `connection://tracker`: `JiraConnection{ConnectionName: "connection://tracker"}.Hydrate(ctx)` fills the fields the caller left empty from the stored connection and resolves every reference. A referenced connection of another type is refused. A caller that sets its own credentials keeps them; the stored credentials are not mixed in.
+Another connection can point at it with `connection://tracker`. `JiraConnection{ConnectionName: "connection://tracker"}.Hydrate(ctx)` fills the fields the caller left empty from the stored Jira connection and resolves references for the fields listed above. If the caller supplies credentials, the client uses those credentials as a set.
 
 ## Test
 

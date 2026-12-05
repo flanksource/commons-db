@@ -1,7 +1,6 @@
 package jira
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -41,24 +40,55 @@ func (c *Client) UploadAttachments(ctx context.Context, key string, files []stri
 	if key == "" || len(files) == 0 {
 		return nil, fmt.Errorf("attachment upload requires an issue key and files")
 	}
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	for _, path := range files {
-		if err := addFormFile(writer, path); err != nil {
-			return nil, err
-		}
-	}
-	if err := writer.Close(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	for _, path := range files {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("attachment %q must be a regular file", path)
+		}
+	}
+
+	body, pipe := io.Pipe()
+	writer := multipart.NewWriter(pipe)
+	contentType := writer.FormDataContentType()
+	stop := context.AfterFunc(ctx, func() { _ = body.CloseWithError(ctx.Err()) })
+	defer stop()
+	done := make(chan error, 1)
+	go func() {
+		err := writeAttachments(ctx, writer, files)
+		_ = pipe.CloseWithError(err)
+		done <- err
+	}()
+
 	var raw json.RawMessage
 	err := c.JSON(ctx, RequestOptions{
 		Method:  http.MethodPost,
 		Path:    "/issue/" + url.PathEscape(key) + "/attachments",
-		Body:    body.Bytes(),
-		Headers: map[string]string{"Content-Type": writer.FormDataContentType(), "X-Atlassian-Token": "no-check"},
+		Body:    streamingBody{body},
+		Headers: map[string]string{"Content-Type": contentType, "X-Atlassian-Token": "no-check"},
 	}, &raw)
+	_ = body.Close()
+	if writeErr := <-done; writeErr != nil && !errors.Is(err, writeErr) {
+		err = errors.Join(err, writeErr)
+	}
 	return raw, err
+}
+
+func writeAttachments(ctx context.Context, writer *multipart.Writer, files []string) error {
+	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := addFormFile(writer, path); err != nil {
+			return fmt.Errorf("write attachment %q: %w", path, err)
+		}
+	}
+	return writer.Close()
 }
 
 func addFormFile(writer *multipart.Writer, path string) error {

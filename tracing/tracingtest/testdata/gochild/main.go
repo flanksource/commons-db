@@ -13,6 +13,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ func main() {
 	serve := flag.Bool("pprof", false, "serve net/http/pprof")
 	gops := flag.String("gops", "", "run a gops agent, keeping its port file in this dir")
 	cpuProfile := flag.String("cpuprofile", "", "burn CPU into this CPU profile, then exit")
+	heap := flag.Bool("heap", false, "retain an allocation for live heap profiles")
 	hold := flag.String("hold", "", "hold this file open")
 	listen := flag.Bool("listen", false, "listen on a TCP port and dial it")
 	flag.Parse()
@@ -32,8 +34,15 @@ func main() {
 		must(profileCPU(*cpuProfile))
 		return
 	}
-	go parkedForever(make(chan struct{}))
 	var held []any
+	if *heap {
+		runtime.MemProfileRate = 1
+		held = append(held, holdHeapAllocation())
+		// The memory profile can lag by up to two GC cycles.
+		runtime.GC()
+		runtime.GC()
+	}
+	go parkedForever(make(chan struct{}))
 	if *serve {
 		listener := mustListen()
 		go func() { must(http.Serve(listener, nil)) }()
@@ -55,7 +64,11 @@ func main() {
 	}
 	announce("ready", fmt.Sprint(len(held)))
 	commands(held)
+	runtime.KeepAlive(held)
 }
+
+//go:noinline
+func holdHeapAllocation() []byte { return make([]byte, 64*1024) }
 
 // commands opens the file each "open <path>" line names until stdin closes.
 func commands(held []any) {

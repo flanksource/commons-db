@@ -2,8 +2,8 @@ package jira
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/flanksource/commons-db/connection"
 	"github.com/flanksource/commons-db/models"
@@ -41,14 +41,17 @@ func Probe(ctx context.Context, resolver connection.ConnectionContext, model mod
 	if err != nil {
 		return Identity{}, err
 	}
-	raw, err := client.Myself(ctx)
-	if err != nil {
+	return client.identity(ctx)
+}
+
+func (c *Client) identity(ctx context.Context) (Identity, error) {
+	var identity Identity
+	if err := c.JSON(ctx, RequestOptions{Path: "/myself"}, &identity); err != nil {
 		return Identity{}, err
 	}
-	var identity Identity
-	if err := json.Unmarshal(raw, &identity); err != nil {
-		return Identity{}, fmt.Errorf("decode Jira myself: %w", err)
+	if strings.TrimSpace(identity.AccountID) == "" {
+		return Identity{}, fmt.Errorf("jira myself response has no account ID")
 	}
-	identity.Site = client.Site()
+	identity.Site = c.Site()
 	return identity, nil
 }

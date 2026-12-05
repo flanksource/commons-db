@@ -137,8 +137,11 @@ var _ = Describe("Client authentication", func() {
 			})
 			return server
 		}
-		one := `[{"id":"cloud-1","url":"https://acme.atlassian.net/"}]`
-		two := `[{"id":"cloud-1","url":"https://acme.atlassian.net"},{"id":"cloud-2","url":"https://beta.atlassian.net"}]`
+		classic := `{"id":"cloud-1","url":"https://acme.atlassian.net/","scopes":["read:jira-work"]}`
+		granular := `{"id":"cloud-1","url":"https://acme.atlassian.net","scopes":["read:user:jira"]}`
+		confluence := `{"id":"cloud-1","url":"https://acme.atlassian.net","scopes":["read:page:confluence"]}`
+		one := `[` + classic + `]`
+		two := `[` + classic + `,{"id":"cloud-2","url":"https://beta.atlassian.net","scopes":["read:issue:jira"]}]`
 
 		It("discovers the only accessible site and sends the bearer header", func() {
 			server, rec := serve(func(w http.ResponseWriter, r *http.Request) {
@@ -173,6 +176,20 @@ var _ = Describe("Client authentication", func() {
 			Expect(byID.Site()).To(Equal("https://acme.atlassian.net"))
 		})
 
+		DescribeTable("discovers a distinct Jira site in a mixed response",
+			func(body, cloudID string) {
+				conn := bearer("")
+				conn.CloudID = cloudID
+				client, err := jira.NewClient(ctx, conn, jira.WithHTTPClient(sendTo(resources(body))))
+				Expect(err).ToNot(HaveOccurred())
+				Expect(client.CloudID()).To(Equal("cloud-1"))
+				Expect(client.Site()).To(Equal("https://acme.atlassian.net"))
+			},
+			Entry("selected ID shared by Jira and Confluence", `[`+confluence+`,`+classic+`]`, "cloud-1"),
+			Entry("duplicate Jira containers and a different Confluence site", `[`+classic+`,`+granular+`,`+
+				`{"id":"cloud-2","url":"https://beta.atlassian.net","scopes":["read:page:confluence"]}]`, ""),
+		)
+
 		DescribeTable("refuses a selection that is not exactly one site",
 			func(body string, conn connection.JiraConnection, message string) {
 				_, err := jira.NewClient(ctx, conn, jira.WithHTTPClient(sendTo(resources(body))))
@@ -180,6 +197,7 @@ var _ = Describe("Client authentication", func() {
 			},
 			Entry("several sites, none selected", two, bearer(""), "multiple Jira OAuth sites"),
 			Entry("the URL names an unreachable site", one, bearer("other.atlassian.net"), "not available to the OAuth credentials"),
+			Entry("the URL names a Confluence-only site", `[`+confluence+`]`, bearer("acme"), "not available to the OAuth credentials"),
 			Entry("no accessible site", `[]`, bearer(""), "not available to the OAuth credentials"),
 		)
 	})
@@ -188,6 +206,26 @@ var _ = Describe("Client authentication", func() {
 		_, err := jira.NewClient(ctx, connection.JiraConnection{URL: "https://acme.atlassian.net"})
 		Expect(err).To(MatchError(ContainSubstring("credentials require")))
 	})
+
+	DescribeTable("rejects an invalid authenticated endpoint before sending the request", func(endpoint, message string) {
+		sent := false
+		transport := httpclient.NewClient().Use(func(http.RoundTripper) http.RoundTripper {
+			return roundTripFunc(func(*http.Request) (*http.Response, error) {
+				sent = true
+				return nil, nil
+			})
+		})
+		client, err := jira.NewClient(ctx, basic("acme"), jira.WithHTTPClient(transport))
+		Expect(err).ToNot(HaveOccurred())
+		_, err = client.Request(ctx, jira.RequestOptions{URL: endpoint})
+		Expect(sent).To(BeFalse())
+		Expect(err).To(MatchError(ContainSubstring(message)))
+	},
+		Entry("cleartext remote host", "http://jira.example.com/rest/api/3/myself", "HTTPS"),
+		Entry("cleartext remote host with loopback userinfo", "http://localhost@jira.example.com/rest/api/3/myself", "invalid Jira request URL"),
+		Entry("another scheme", "ftp://localhost/myself", "HTTPS"),
+		Entry("relative URL", "/myself", "invalid Jira request URL"),
+	)
 })
 
 var _ = Describe("Client errors", func() {
@@ -216,7 +254,7 @@ var _ = Describe("Client errors", func() {
 	It("redacts a bearer token", func() {
 		server, _ := serve(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, "/accessible-resources") {
-				_, _ = io.WriteString(w, `[{"id":"c","url":"https://acme.atlassian.net"}]`)
+				_, _ = io.WriteString(w, `[{"id":"c","url":"https://acme.atlassian.net","scopes":["read:jira-user"]}]`)
 				return
 			}
 			w.WriteHeader(http.StatusForbidden)
@@ -227,6 +265,27 @@ var _ = Describe("Client errors", func() {
 		_, err = client.Myself(ctx)
 		Expect(err).To(MatchError(And(ContainSubstring("token [REDACTED] rejected"), Not(ContainSubstring(oauthTok)))))
 	})
+
+	DescribeTable("redacts a credential that straddles the error body limit", func(token string, conn connection.JiraConnection) {
+		const limit = 4096
+		filler := strings.Repeat("x", limit-12)
+		server, _ := serve(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/accessible-resources") {
+				_, _ = io.WriteString(w, `[{"id":"c","url":"https://acme.atlassian.net","scopes":["read:jira-user"]}]`)
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, filler+token+" beyond the preview")
+		})
+		client, err := jira.NewClient(ctx, conn, jira.WithHTTPClient(sendTo(server)))
+		Expect(err).ToNot(HaveOccurred())
+		_, err = client.Myself(ctx)
+		Expect(err).To(MatchError("jira GET /myself: HTTP 403: " + filler + "[REDACTED]"))
+	},
+		Entry("raw API token", apiToken, basic("acme")),
+		Entry("encoded basic auth", base64.StdEncoding.EncodeToString([]byte(email+":"+apiToken)), basic("acme")),
+		Entry("OAuth token", oauthTok, bearer("")),
+	)
 })
 
 var _ = Describe("Client reads", func() {

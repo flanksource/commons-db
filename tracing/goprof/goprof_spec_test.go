@@ -93,15 +93,18 @@ var _ = Describe("goprof", func() {
 	})
 
 	It("reads a live heap profile over pprof and gops", func() {
-		child := tracingtest.StartGoChild(goChild, "-pprof", "-gops", GinkgoT().TempDir())
+		child := tracingtest.StartGoChild(goChild, "-heap", "-pprof", "-gops", GinkgoT().TempDir())
 		addresses := map[string]string{goprof.SourcePProf: child.Announced["pprof"], goprof.SourceGops: child.Announced["gops"]}
 		for source, addr := range addresses {
 			env := tracingtest.NewEnv(map[string]tracing.TracePlugin{goprof.Kind: goprof.NewKind(func(pid int) (string, bool) { return addr, pid == child.PID })})
 			managed, err := env.Runtime.Start(dbcontext.New(), tracing.StartRequest{Kind: goprof.Kind, Params: json.RawMessage(`{"rootPid": ` + strconv.Itoa(child.PID) + `}`)})
 			Expect(err).ToNot(HaveOccurred())
 			Expect(checkpoint(env, managed, `{"source": "`+source+`", "profile": "heap", "reason": "manual"}`)).To(Succeed())
-			_, order := totals(profiled(env, managed))
+			records := profiled(env, managed)
+			_, order := totals(records)
 			Expect(order).To(Equal([]string{"alloc_objects", "alloc_space", "inuse_objects", "inuse_space"}), "read over %s", source)
+			Expect(records).To(ContainElement(And(HaveField("SampleType", "inuse_space"),
+				HaveField("Frames", ContainElement(HaveField("Func", "main.holdHeapAllocation"))))), "retained fixture allocation over %s", source)
 		}
 	})
 

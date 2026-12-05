@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -110,8 +112,9 @@ func (c *Client) CloudID() string { return c.cloudID }
 // URL and cloud id, so a token that reaches several sites must be narrowed.
 func (c *Client) resolveOAuthSite(ctx context.Context, conn connection.JiraConnection) error {
 	var resources []struct {
-		ID  string `json:"id"`
-		URL string `json:"url"`
+		ID     string   `json:"id"`
+		URL    string   `json:"url"`
+		Scopes []string `json:"scopes"`
 	}
 	if err := c.JSON(ctx, RequestOptions{URL: accessibleResources}, &resources); err != nil {
 		return fmt.Errorf("discover Jira OAuth sites: %w", err)
@@ -123,24 +126,41 @@ func (c *Client) resolveOAuthSite(ctx context.Context, conn connection.JiraConne
 			return err
 		}
 	}
-	type match struct{ id, site string }
-	var matches []match
+	matches := make(map[string]string)
 	for _, resource := range resources {
 		site := strings.TrimRight(resource.URL, "/")
-		if resource.ID == "" || site == "" || (target != "" && !strings.EqualFold(site, target)) || (c.cloudID != "" && resource.ID != c.cloudID) {
+		if resource.ID == "" || site == "" || (target != "" && !strings.EqualFold(site, target)) ||
+			(c.cloudID != "" && resource.ID != c.cloudID) || !slices.ContainsFunc(resource.Scopes, jiraScope) {
 			continue
 		}
-		matches = append(matches, match{resource.ID, site})
+		if _, seen := matches[resource.ID]; !seen {
+			matches[resource.ID] = site
+		}
 	}
 	switch len(matches) {
 	case 0:
 		return fmt.Errorf("selected Jira site is not available to the OAuth credentials")
 	case 1:
-		c.site, c.cloudID = matches[0].site, matches[0].id
+		for id, site := range matches {
+			c.cloudID, c.site = id, site
+		}
 		c.baseURL = cloudBaseURL(c.cloudID)
 		return nil
 	default:
 		return fmt.Errorf("multiple Jira OAuth sites are available; select one with the connection url or cloudID")
+	}
+}
+
+func jiraScope(scope string) bool {
+	_, name, _ := strings.Cut(scope, ":")
+	if strings.Contains(name, ":") {
+		return strings.HasSuffix(name, ":jira")
+	}
+	switch name {
+	case "jira-work", "jira-user", "jira-project", "jira-configuration", "jira-webhook":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -170,43 +190,77 @@ func (o RequestOptions) label() string {
 // the caller closes its body. Any other status is an error carrying the
 // truncated, redacted response body.
 func (c *Client) Request(ctx context.Context, opts RequestOptions) (*http.Response, error) {
-	method := opts.Method
-	if method == "" {
-		method = http.MethodGet
+	if opts.Method == "" {
+		opts.Method = http.MethodGet
 	}
 	label := opts.label()
 	endpoint := opts.URL
 	if endpoint == "" {
 		endpoint = c.baseURL + "/rest/api/3" + opts.Path
 	}
-	request := c.http.R(ctx).Header("Accept", "application/json").Header("Authorization", c.authorization())
-	for key, values := range opts.Query {
-		for _, value := range values {
-			request.QueryParamAdd(key, value)
-		}
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil {
+		return nil, fmt.Errorf("invalid Jira request URL")
 	}
-	for key, value := range opts.Headers {
-		request.Header(key, value)
+	host := parsed.Hostname()
+	if parsed.Scheme != "https" &&
+		(parsed.Scheme != "http" || (!strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") && !net.ParseIP(host).IsLoopback())) {
+		return nil, fmt.Errorf("jira request URL requires HTTPS")
 	}
-	if opts.Body != nil {
-		if opts.Headers["Content-Type"] == "" {
-			request.Header("Content-Type", "application/json")
-		}
-		if err := request.Body(opts.Body); err != nil {
-			return nil, fmt.Errorf("prepare Jira %s: %w", label, err)
-		}
-	}
-	response, err := request.Do(method, endpoint)
+	response, err := c.send(ctx, endpoint, opts)
 	if err != nil {
 		return nil, fmt.Errorf("jira %s: %w", label, err)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		defer response.Body.Close()
-		body, readErr := io.ReadAll(io.LimitReader(response.Body, errorBodyLimit))
-		if readErr != nil {
-			return nil, fmt.Errorf("jira %s: HTTP %d; read error response: %w", label, response.StatusCode, readErr)
+		body, err := c.readErrorBody(response.Body)
+		if err != nil {
+			return nil, fmt.Errorf("jira %s: HTTP %d; read error response: %w", label, response.StatusCode, err)
 		}
-		return nil, fmt.Errorf("jira %s: HTTP %d: %s", label, response.StatusCode, strings.TrimSpace(c.redact(string(body))))
+		return nil, fmt.Errorf("jira %s: HTTP %d: %s", label, response.StatusCode, body)
+	}
+	return response, nil
+}
+
+type streamingBody struct{ io.ReadCloser }
+
+func (c *Client) send(ctx context.Context, endpoint string, opts RequestOptions) (*http.Response, error) {
+	headers := make(http.Header)
+	headers.Set("Accept", "application/json")
+	headers.Set("Authorization", c.authorization())
+	for key, value := range opts.Headers {
+		headers.Set(key, value)
+	}
+	if opts.Body != nil && headers.Get("Content-Type") == "" {
+		headers.Set("Content-Type", "application/json")
+	}
+	if body, ok := opts.Body.(streamingBody); ok {
+		request, err := http.NewRequestWithContext(ctx, opts.Method, endpoint, body)
+		if err != nil {
+			return nil, err
+		}
+		request.Header = headers
+		// RoundTrip uses the configured commons transport without pre-reading
+		// the body for retries. A partial attachment upload cannot be replayed.
+		return c.http.RoundTrip(request)
+	}
+	request := c.http.R(ctx)
+	for key, values := range headers {
+		request.Header(key, values[0])
+	}
+	for key, values := range opts.Query {
+		for _, value := range values {
+			request.QueryParamAdd(key, value)
+		}
+	}
+	if opts.Body != nil {
+		if err := request.Body(opts.Body); err != nil {
+			return nil, fmt.Errorf("prepare request body: %w", err)
+		}
+	}
+	response, err := request.Do(opts.Method, endpoint)
+	if err != nil {
+		return nil, err
 	}
 	return response.Response, nil
 }
@@ -235,17 +289,40 @@ func (c *Client) authorization() string {
 	return "Basic " + basicToken(c.username, c.password)
 }
 
-func (c *Client) redact(message string) string {
-	secrets := []string{c.password, c.bearer}
-	if c.password != "" {
-		secrets = append(secrets, basicToken(c.username, c.password))
+func (c *Client) readErrorBody(reader io.Reader) (string, error) {
+	secrets := []string{c.bearer}
+	if c.bearer == "" {
+		secrets = []string{basicToken(c.username, c.password), c.password}
 	}
+	// Look far enough past the cut to match any credential that starts in the
+	// preview. Never emit text that starts in the lookahead.
+	lookahead := 0
 	for _, secret := range secrets {
-		if secret != "" {
-			message = strings.ReplaceAll(message, secret, redactedPlaceholder)
+		lookahead = max(lookahead, len(secret)-1)
+	}
+	data, err := io.ReadAll(io.LimitReader(reader, int64(errorBodyLimit)+int64(lookahead)))
+	if err != nil {
+		return "", err
+	}
+	message := string(data)
+	var preview strings.Builder
+	for pos := 0; pos < min(len(message), errorBodyLimit) && preview.Len() < errorBodyLimit; {
+		pos = appendRedacted(&preview, message, pos, secrets)
+	}
+	return strings.TrimSpace(preview.String()), nil
+}
+
+func appendRedacted(preview *strings.Builder, message string, pos int, secrets []string) int {
+	for _, secret := range secrets {
+		if secret != "" && strings.HasPrefix(message[pos:], secret) {
+			if preview.Len()+len(redactedPlaceholder) <= errorBodyLimit {
+				preview.WriteString(redactedPlaceholder)
+			}
+			return pos + len(secret)
 		}
 	}
-	return message
+	preview.WriteByte(message[pos])
+	return pos + 1
 }
 
 func basicToken(user, token string) string {

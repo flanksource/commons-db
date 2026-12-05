@@ -23,20 +23,11 @@ func (c *Client) Account(ctx context.Context) (string, error) {
 	if c.account != "" {
 		return c.account, nil
 	}
-	raw, err := c.Myself(ctx)
+	identity, err := c.identity(ctx)
 	if err != nil {
 		return "", err
 	}
-	var identity struct {
-		ID string `json:"accountId"`
-	}
-	if err := json.Unmarshal(raw, &identity); err != nil {
-		return "", fmt.Errorf("decode Jira myself: %w", err)
-	}
-	if identity.ID == "" {
-		return "", fmt.Errorf("jira myself response has no account ID")
-	}
-	c.account = identity.ID
+	c.account = identity.AccountID
 	return c.account, nil
 }
 
