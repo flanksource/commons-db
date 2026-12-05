@@ -8,8 +8,8 @@ require (
 	github.com/elazarl/goproxy v1.7.2
 	github.com/flanksource/clicky v1.21.102-0.20261129140204-82bb1bf45d4a
 	github.com/flanksource/commons v1.65.0
-	github.com/flanksource/commons-db v0.1.111
-	github.com/flanksource/commons-db/recordstore v0.1.111
+	github.com/flanksource/commons-db v0.1.112
+	github.com/flanksource/commons-db/recordstore v0.1.112
 	github.com/flanksource/sqlglot-go v1.7.4
 	github.com/google/gops v0.3.29
 	github.com/google/pprof v0.0.0-20260802141513-ef3492d7dac3
