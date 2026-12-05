@@ -10,7 +10,7 @@ import (
 	"github.com/flanksource/commons-db/types"
 )
 
-// JiraConnection is a Jira Cloud or Data Center site and the credentials to
+// JiraConnection is a Jira Cloud site and the credentials to
 // call its REST API. It authenticates in one of two shapes: basic auth
 // (username = account email, password = API token) or a Bearer OAuth access
 // token. A bearer connection may omit the URL, in which case the site is
@@ -63,7 +63,7 @@ func (c *JiraConnection) fillFromModel(conn models.Connection) error {
 }
 
 // Hydrate fills fields the caller left empty from the connection named by
-// ConnectionName, then resolves every value reference.
+// ConnectionName, then resolves references for the site URL and credentials.
 func (c *JiraConnection) Hydrate(ctx ConnectionContext) error {
 	if c.ConnectionName != "" {
 		conn, err := ctx.HydrateConnectionByURL(c.ConnectionName)

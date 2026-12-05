@@ -10,11 +10,15 @@ describe("connection schema Monaco compatibility", () => {
     expect(result.schema).toBeDefined();
 
     const definitions = result.schema?.definitions as Record<string, unknown>;
-    expect(Object.keys(definitions)).toHaveLength(57);
-    expect(definitions).toHaveProperty("sqlite");
+    expect(Object.keys(definitions).sort()).toEqual(Object.keys(connectionSchema.$defs).sort());
+    expect(result.schema?.allOf).toEqual(
+      connectionSchema.allOf.map((rule) => ({
+        ...rule,
+        then: { ...rule.then, $ref: rule.then.$ref.replace("#/$defs/", "#/definitions/") },
+      })),
+    );
 
     const serialized = JSON.stringify(result.schema);
     expect(serialized).not.toContain("#/$defs/");
-    expect(serialized.match(/#\/definitions\//g)).toHaveLength(57);
   });
 });
