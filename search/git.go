@@ -12,7 +12,7 @@ import (
 )
 
 // Repository is one repository to search: Ref is the branch whose history commits are matched in (empty is the
-// remote HEAD), Name labels its sources (default the repository's full name), Labels are copied onto every hit.
+// remote HEAD), Name labels its sources (default the repository's host and full name), Labels are copied onto every hit.
 type Repository struct {
 	Name       string
 	Repository *git.Repository
@@ -21,7 +21,16 @@ type Repository struct {
 	Labels     map[string]string
 }
 
-func (r Repository) name() string { return cmpOr(r.Name, r.Repository.URL.FullName()) }
+func (r Repository) name() string {
+	if r.Name != "" {
+		return r.Name
+	}
+	repo := r.Repository.URL
+	if host := repo.WebHost(); host != "" {
+		return strings.ToLower(host) + "/" + repo.FullName()
+	}
+	return repo.FullName()
+}
 
 // label copies the repository's labels onto each hit.
 func (r Repository) label(hits []Hit) []Hit {
@@ -52,7 +61,7 @@ func (s PullRequestSource) Search(ctx context.Context, query Query) ([]Hit, erro
 	repo := s.Repository.Repository.URL
 	var hits []Hit
 	if ref, ok := query.Ref(RefPullRequest, RefPullRequestURL); ok {
-		if ref.Repo != nil && !sameRepository(*ref.Repo, repo) {
+		if ref.Repo != nil && (ref.Repo.Provider != repo.Provider || !sameRepository(*ref.Repo, repo)) {
 			return nil, nil
 		}
 		pr, err := provider.GetPullRequest(ctx, repo, ref.Number)

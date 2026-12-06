@@ -207,8 +207,8 @@ func Matches(text string, values ...string) bool {
 	return folded != "" && slices.ContainsFunc(values, func(value string) bool { return strings.Contains(strings.ToLower(value), folded) })
 }
 
-// rankHits orders hits by rank, ties by ID, dropping a later duplicate of the same kind, source and ID (a live
-// lookup that a free-text match also found).
+// rankHits orders hits by rank, ties by ID, dropping later duplicates of the same kind and source using the
+// full SHA for commits and the ID for other hits.
 func rankHits(hits []Hit, text string) []Hit {
 	folded := strings.ToLower(text)
 	rank := func(hit Hit) int {
@@ -233,7 +233,11 @@ func rankHits(hits []Hit, text string) []Hit {
 	})
 	seen := map[string]bool{}
 	return slices.DeleteFunc(hits, func(hit Hit) bool {
-		key := string(hit.Kind) + "\x00" + hit.Source + "\x00" + hit.ID
+		id := hit.ID
+		if hit.Kind == KindCommit && hit.SHA != "" {
+			id = strings.ToLower(hit.SHA)
+		}
+		key := string(hit.Kind) + "\x00" + hit.Source + "\x00" + id
 		if seen[key] {
 			return true
 		}

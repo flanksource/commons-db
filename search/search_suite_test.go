@@ -6,10 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/flanksource/commons-db/git"
+	"github.com/flanksource/commons-db/search"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -40,6 +42,17 @@ func (f fakeProvider) GetPullRequest(_ context.Context, _ git.RepoURL, number in
 
 func (f fakeProvider) ListPullRequests(context.Context, git.RepoURL, git.ListPullRequestsOptions) ([]git.PullRequest, error) {
 	return f.pulls, f.listErr
+}
+
+type commitHits struct {
+	name string
+	hits []search.Hit
+}
+
+func (s commitHits) Name() string      { return s.name }
+func (s commitHits) Kind() search.Kind { return search.KindCommit }
+func (s commitHits) Search(context.Context, search.Query) ([]search.Hit, error) {
+	return slices.Clone(s.hits), nil
 }
 
 // commitFixture is a bare repository whose main branch holds the commits made with these subjects, oldest first;
