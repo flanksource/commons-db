@@ -5,12 +5,14 @@
 package search
 
 import (
+	"errors"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/flanksource/commons-db/git"
+	"github.com/flanksource/commons-db/models"
 )
 
 // RefKind is what a piece of text was detected to name.
@@ -65,10 +67,15 @@ func Classify(text string) []Ref {
 		return []Ref{{Kind: RefSHA, Value: strings.ToLower(text)}}
 	}
 	if match := pullRequestRef.FindStringSubmatch(text); match != nil {
-		number, _ := strconv.Atoi(match[1])
-		return []Ref{{Kind: RefPullRequest, Value: match[1], Number: number}}
+		if number, err := strconv.Atoi(match[1]); err == nil {
+			return []Ref{{Kind: RefPullRequest, Value: match[1], Number: number}}
+		}
 	}
-	if repo, number, err := git.ParsePullRequestURL(text, ""); err == nil {
+	repo, number, err := git.ParsePullRequestURL(text, "")
+	if errors.Is(err, git.ErrNoPullRequestView) {
+		repo, number, err = git.ParsePullRequestURL(text, models.ConnectionTypeGitlab)
+	}
+	if err == nil {
 		return []Ref{{Kind: RefPullRequestURL, Value: strconv.Itoa(number), Number: number, Repo: &repo}}
 	}
 	if match := commitPath.FindStringSubmatch(text); match != nil {
@@ -79,11 +86,10 @@ func Classify(text string) []Ref {
 	return nil
 }
 
-// sameRepository reports whether two repository URLs name the same repository, ignoring scheme, credentials,
-// case and a .git suffix.
+// sameRepository compares repository URLs by web host and provider path, ignoring case and a .git suffix.
 func sameRepository(a, b git.RepoURL) bool {
 	norm := func(u git.RepoURL) string {
-		return strings.ToLower(strings.Join([]string{u.Host, u.Owner, u.Project, strings.TrimSuffix(u.Name, ".git")}, "/"))
+		return strings.ToLower(strings.Join([]string{u.WebHost(), u.Owner, u.Project, strings.TrimSuffix(u.Name, ".git")}, "/"))
 	}
 	return norm(a) == norm(b)
 }

@@ -3,6 +3,7 @@ package git
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 
@@ -66,25 +67,39 @@ func (u RepoURL) webScheme() string {
 	return "https"
 }
 
-// webBase is scheme://host/owner/name; an SSH clone's port is the SSH port,
-// not the web one, so it is dropped.
-func (u RepoURL) webBase() string {
+// WebHost returns the repository's web hostname and any explicit web port.
+func (u RepoURL) WebHost() string {
 	host := u.Host
 	if u.Scheme == "ssh" {
-		host = hostOnly(host)
+		if _, port, err := net.SplitHostPort(host); err == nil {
+			host = strings.TrimSuffix(host, ":"+port)
+		}
 	}
-	return u.webScheme() + "://" + host + "/" + escapePath(u.Owner+"/"+u.Name)
+	if u.Provider == models.ConnectionTypeAzureDevops {
+		switch hostname := hostOnly(host); strings.ToLower(hostname) {
+		case "ssh.dev.azure.com":
+			return "dev.azure.com" + host[len(hostname):]
+		case "vs-ssh.visualstudio.com":
+			return u.Owner + ".visualstudio.com" + host[len(hostname):]
+		}
+	}
+	return host
+}
+
+func (u RepoURL) webBase() string {
+	return u.webScheme() + "://" + u.WebHost() + "/" + escapePath(u.Owner+"/"+u.Name)
 }
 
 func (u RepoURL) azureWebBase() string {
 	repo := "/" + url.PathEscape(u.Project) + "/_git/" + url.PathEscape(u.Name)
-	switch hostname := strings.ToLower(hostOnly(u.Host)); {
-	case hostname == "dev.azure.com" || hostname == "ssh.dev.azure.com":
-		return "https://dev.azure.com/" + url.PathEscape(u.Owner) + repo
-	case hostname == "vs-ssh.visualstudio.com" || strings.HasSuffix(hostname, ".visualstudio.com"):
-		return "https://" + url.PathEscape(u.Owner) + ".visualstudio.com" + repo
+	host := u.WebHost()
+	switch hostname := strings.ToLower(hostOnly(host)); {
+	case hostname == "dev.azure.com":
+		return "https://" + strings.ToLower(host) + "/" + url.PathEscape(u.Owner) + repo
+	case strings.HasSuffix(hostname, ".visualstudio.com"):
+		return "https://" + strings.ToLower(host) + repo
 	}
-	return u.webScheme() + "://" + u.Host + "/" + escapePath(u.Owner) + repo
+	return u.webScheme() + "://" + host + "/" + escapePath(u.Owner) + repo
 }
 
 func escapePath(path string) string {
