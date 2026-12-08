@@ -1,13 +1,9 @@
-// Package www embeds the built clicky-ui single-page app and serves it with an
-// index.html fallback for client-side routes. The real assets are produced by
-// `vite build` into dist/, which is gitignored: run `make ui-build` (or
-// `task www:build`) before a source checkout compiles. Release tags point at a
-// commit off main that carries the built dist/, so module consumers compile.
+// Package www serves the query single-page app from a disk bundle or the
+// assets embedded by release CI.
 package www
 
 import (
 	"bytes"
-	"embed"
 	"fmt"
 	"html"
 	"io/fs"
@@ -21,16 +17,13 @@ import (
 
 //go:generate pnpm build
 
-//go:embed dist
-var distFS embed.FS
-
 // baseTag is index.html's <base>, which the app resolves its assets, its API
 // and its routes against. Serving the page rewrites it to the path the app is
 // mounted at, so one build serves at / and under a host's prefix alike.
 const baseTag = `<base href="/" />`
 
-// Handler returns an http.Handler that serves the embedded SPA. Existing files
-// under dist/ are served directly; unknown non-asset paths fall back to
+// Handler returns an http.Handler that serves the SPA. Existing files in the
+// asset bundle are served directly; unknown non-asset paths fall back to
 // index.html so client-side routing works. GET /traces/{kind} links to a
 // trace window (?stream, ?afterSeq, ?toSeq) and redirects to the app's page
 // for the kind's result profile, so a host links to a window without knowing
@@ -42,13 +35,13 @@ const baseTag = `<base href="/" />`
 // host serving it over a trace store (traceserve.Handler) routes /api/ to the
 // store under the same prefix and everything else here.
 func Handler() (http.Handler, error) {
-	dist, err := fs.Sub(distFS, "dist")
+	dist, err := queryAssets()
 	if err != nil {
 		return nil, err
 	}
 	index, err := fs.ReadFile(dist, "index.html")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read query UI index.html: %w", err)
 	}
 	if !bytes.Contains(index, []byte(baseTag)) {
 		return nil, fmt.Errorf("query app index.html has no %s to mount it by; rebuild www", baseTag)

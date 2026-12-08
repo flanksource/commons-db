@@ -2,3 +2,5 @@ node_modules/
 .vite/
 *.tsbuildinfo
 dist/
+assets-release.json
+embed_release.go

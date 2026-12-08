@@ -7,7 +7,7 @@ serves the web UI.
 See [connection addresses and storage](../../docs/connection-storage.md) for Host/Database or URL inputs, storage layers, moving a saved connection, and the KEK status indicator.
 
 ```bash
-go -C cmd/query run . serve --port 8080 --profiles-dir ../../profiles
+go -C cmd/query run . serve --dev --port 8080 --profiles-dir ../../profiles
 # UI:      http://localhost:8080/
 # OpenAPI: http://localhost:8080/api/openapi.json
 ```
@@ -205,14 +205,9 @@ restart); a nil `Authorize` allows everything.
 
 ### Serving the explorer app over a store
 
-The explorer app is `www.Handler()`; `query serve` mounts it at `/`. A host
-that wants the app over an embedded store composes it under the same mount as
-the store's API, sending `/api/` to `traceserve.Handler` and everything else to
-`www.Handler()`. Linking `www` embeds the built app, which only release tags
-carry (see `www/embed.go`). The app adds `GET /traces/{kind}`, which redirects
-to its page for a window, keeping `stream`/`afterSeq`/`toSeq`. That link lives
-with the app because it names the app's pages, and without the app it would
-point at nothing.
+The explorer app is `www.Handler()`. `query serve` mounts it at `/`. A host that wants the app over an embedded store composes it under the same mount as the store's API, sending `/api/` to `traceserve.Handler` and everything else to `www.Handler()`. Release tags carry an embedded bundle. Source builds read the directory named by `QUERY_ASSETS_DIR` or the local `www/dist` bundle.
+
+The app adds `GET /traces/{kind}`, which redirects to its page for a window, keeping `stream`/`afterSeq`/`toSeq`. That link lives with the app because it names the app's pages.
 
 The app works under any mount path: the served `index.html` carries
 `<base href>` set to the path it was reached under, and the app prefixes its
@@ -300,16 +295,22 @@ a profile is added, the UI refreshes its OpenAPI
 discovery data and exposes the profile as a runnable sidebar surface without a
 server restart.
 
-A Vite + React app using `@flanksource/clicky-ui`'s `EntityExplorerApp`, embedded
-via `go:embed` (`www/embed.go`). `www/dist/` is not committed: run `task www:build`
-(or `make -C cmd/query ui-build`) before anything that imports `www` compiles.
+A Vite + React app using `@flanksource/clicky-ui`'s `EntityExplorerApp`. Local Go builds and tests compile independently of `www/dist`. Vite serves the checkout directly in dev mode. The static handler serves a local or pinned bundle, including the matching JavaScript source maps.
 
 ```bash
-task www:build           # pnpm install && vite build → www/dist
-task query:build         # build the binary with the embedded UI
-# dev: run the API, then `pnpm --dir cmd/query/www dev` (proxies /api → :8080)
-go -C cmd/query run . serve --dev   # serves the Vite dev server through the binary
+task query:build         # build the Go binary
+task query:dev           # serve the Go API and Vite from the checkout
+task www:build           # build a static preview into www/dist
+./.bin/query serve       # use that preview from the repository root
 ```
+
+`task www:build` reuses its existing output when the frontend inputs are unchanged. To serve a published bundle, set `QUERY_ASSETS_DIR` to the path printed by `make -s -C cmd/query ui-fetch UI_ASSET_REF=cmd/query/v<release>`. A checkout of a release containing the pin can omit `UI_ASSET_REF`. The first release with this workflow bootstraps the pin. The install is unpacked once on the pnpm store's volume, with its integrity pinned by the release. Set `QUERY_ASSETS_CACHE` to choose the cache directory explicitly. Fetching a private package requires registry credentials. [GitHub Packages authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#authenticating-to-github-packages)
+
+#### Reusing a build in release CI
+
+`.github/scripts/query-assets.mjs` hashes the query frontend files, dependency pins, and build toolchain before invoking Vite. CI looks up the resulting private npm package version. A verified hit skips the frontend build, and a miss publishes the resulting `dist`. CI stages the bundle and embed provider on the release-only commit so downstream Go builds from the tag remain self-contained. Backend-only changes reuse the same asset pin.
+
+To repeat this pattern, declare the frontend build inputs, publish an immutable package per input fingerprint, and wire the pinned package path into the app's asset resolver. Remove unpacked cache installs after servers using those paths have stopped. `pnpm store prune` can reclaim shared files once they are unreferenced. Retain package versions pinned by supported releases.
 
 > Note: the per-resource schema endpoints (`Accept: application/schema+json`) are
 > the contract that drives the connection if/then form, the profile-setup form,
