@@ -2,21 +2,22 @@ ROOT := ../..
 BIN_DIR ?= $(ROOT)/.bin
 PNPM ?= pnpm
 UI_BUILD_MODE ?= production
+UI_ASSET_REF ?= HEAD
 
-.PHONY: build install lint test ui-build ui-install
+.PHONY: build install lint test ui-build ui-install ui-fetch
 
-build: ui-build
+build:
 	mkdir -p $(BIN_DIR)
-	go build -o $(BIN_DIR)/query .
+	go build -trimpath -o $(BIN_DIR)/query .
 
-install: ui-build
-	go install .
+install:
+	go install -trimpath .
 
-lint: ui-build
+lint:
 	go vet ./...
 	$(PNPM) --dir www typecheck
 
-test: ui-build
+test:
 	go test ./...
 	$(PNPM) --dir www test
 
@@ -25,3 +26,6 @@ ui-build:
 
 ui-install:
 	$(PNPM) --dir www install --frozen-lockfile
+
+ui-fetch:
+	@PNPM="$(PNPM)" node $(ROOT)/.github/scripts/query-assets.mjs fetch "$(UI_ASSET_REF)"

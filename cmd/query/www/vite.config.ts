@@ -79,6 +79,7 @@ export default defineConfig(({ command, mode }) => ({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    sourcemap: true,
   },
   server: {
     fs: {

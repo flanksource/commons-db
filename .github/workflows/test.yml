@@ -54,15 +54,13 @@ jobs:
         with:
           node-version: "22"
 
-      # cmd/query/www/embed.go go:embeds dist/, so the bundle has to exist before
-      # anything in that module compiles.
-      - name: Build the web UI
+      - name: Install web test dependencies
         run: |
           set -euo pipefail
           corepack enable pnpm
           corepack prepare pnpm@11.22.0 --activate
           pnpm --dir cmd/query/www install --frozen-lockfile
-          pnpm --dir cmd/query/www build
+          node --test .github/scripts/query-assets.test.mjs
 
       - name: Install deps-start
         run: |

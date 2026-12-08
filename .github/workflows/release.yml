@@ -19,6 +19,7 @@ jobs:
     if: "!startsWith(github.event.head_commit.message, 'chore(release):')"
     permissions:
       contents: write
+      packages: write
     steps:
       # Authenticate as a GitHub App so the release commit can be pushed to the
       # protected main branch. The App must be on the branch ruleset's bypass list
@@ -42,9 +43,9 @@ jobs:
       - name: Verify main does not track the built query UI
         run: |
           set -euo pipefail
-          tracked="$(git ls-files cmd/query/www/dist)"
+          tracked="$(git ls-files cmd/query/www/dist cmd/query/www/assets-release.json cmd/query/www/embed_release.go)"
           if [ -n "$tracked" ]; then
-            echo "::error::main tracks cmd/query/www/dist; built UI assets belong only in release tags"
+            echo "::error::main tracks generated query assets; these files belong on release tags"
             echo "$tracked"
             exit 1
           fi
@@ -74,14 +75,15 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Build the web UI
+      - name: Reuse or publish the query web UI
         if: steps.version.outputs.changed == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           corepack enable pnpm
           corepack prepare pnpm@11.22.0 --activate
-          pnpm --dir cmd/query/www install --frozen-lockfile
-          pnpm --dir cmd/query/www build
+          node .github/scripts/query-assets.mjs release
 
       - name: Align and verify module requirements
         if: steps.version.outputs.changed == 'true'
@@ -110,12 +112,9 @@ jobs:
             git commit -m "chore(release): align modules for ${RELEASE_VERSION}"
           fi
           main_sha="$(git rev-parse HEAD)"
-          # cmd/query/www embeds dist/, which is gitignored. The tags point at a
-          # commit on top of main that force-adds the bundle built above, so the
-          # tagged cmd/query module compiles for consumers while main never
-          # tracks dist/. svu lists every tag (--tag.mode=all), so tags off main
-          # still drive the next version.
-          git add -f cmd/query/www/dist
+          # Release tags carry the pinned bundle and its embed provider so Go
+          # module consumers still get a self-contained query UI.
+          git add -f cmd/query/www/dist cmd/query/www/assets-release.json cmd/query/www/embed_release.go
           git commit -m "chore(release): embed query UI for ${RELEASE_VERSION}"
           git tag "$RELEASE_VERSION"
           git tag "recordstore/$RELEASE_VERSION"
