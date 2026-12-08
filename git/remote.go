@@ -52,6 +52,9 @@ func NewRepository(options RepositoryOptions) (*Repository, error) {
 	if err := options.Auth.Validate(); err != nil {
 		return nil, fmt.Errorf("repository %s: %w", parsed.Redacted(), err)
 	}
+	if options.Auth.installation != nil && parsed.Scheme != "https" {
+		return nil, fmt.Errorf("repository %s: GitHub App authentication requires an HTTPS clone URL", parsed.Redacted())
+	}
 	return &Repository{URL: parsed, Auth: options.Auth, Provider: options.Provider}, nil
 }
 
@@ -78,7 +81,7 @@ func (r *Repository) lsRemote(ctx context.Context) (refs RemoteRefs, err error) 
 	finish := startGitTiming(ctx, "ls_remote")
 	defer func() { finish(err, "", nil) }()
 	ctx = timing.WithClientTimings(ctx)
-	auth, err := r.Auth.goGitAuth(r.URL)
+	auth, err := r.Auth.goGitAuth(ctx, r.URL)
 	if err != nil {
 		return RemoteRefs{}, fmt.Errorf("ls-remote %s: %w", r.URL.Redacted(), err)
 	}
@@ -173,7 +176,7 @@ type fetchOptions struct {
 // newer than the SHA ls-remote reported.
 func fetch(ctx context.Context, options fetchOptions) (sha string, err error) {
 	repo, ref := options.Repo, options.Ref
-	env, cleanup, err := commandEnv(ctx, repo)
+	env, cleanup, err := commandEnv(ctx, repo, gitRead)
 	if err != nil {
 		return "", err
 	}

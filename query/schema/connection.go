@@ -175,6 +175,7 @@ func connectionComponents(kubernetes bool) map[string]Schema {
 		props["logging"] = connectionLoggingSchema(typ)
 		required := []string{"name", "type"}
 		var addressOptions any
+		var authentication Schema
 		if cfg, ok := tailoredProviders[typ]; ok {
 			branch := tailoredBranch(typ, cfg)["then"].(Schema)
 			addressOptions = branch["anyOf"]
@@ -182,6 +183,9 @@ func connectionComponents(kubernetes bool) map[string]Schema {
 				props[name] = raw
 			}
 			required = appendUnique(required, stringSlice(branch["required"])...)
+		}
+		if typ == models.ConnectionTypeGithub {
+			authentication = githubAuthentication(props)
 		}
 		if kubernetes || typ == "kubernetes" {
 			addKubernetesSelection(props)
@@ -197,6 +201,9 @@ func connectionComponents(kubernetes bool) map[string]Schema {
 		}
 		if addressOptions != nil {
 			components[typ]["anyOf"] = addressOptions
+		}
+		if authentication != nil {
+			components[typ]["allOf"] = []any{authentication}
 		}
 		if typ == "kubernetes" {
 			components[typ]["not"] = Schema{"description": "Choose either a kubeconfig file or a kubeconfig value, not both.", "required": []string{"certificate", "properties"}, "properties": Schema{

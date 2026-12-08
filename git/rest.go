@@ -37,9 +37,10 @@ func (e *APIError) Error() string {
 
 // restClient is an HTTPS-only JSON client for one provider API base URL.
 type restClient struct {
-	provider string
-	base     *url.URL
-	http     *commonshttp.Client
+	provider     string
+	base         *url.URL
+	http         *commonshttp.Client
+	installation *githubInstallation
 }
 
 // restClientOptions configures newRESTClient for one Provider API at BaseURL,
@@ -51,6 +52,7 @@ type restClientOptions struct {
 	TLS           TLS
 	Authorization string
 	Client        ClientOptions
+	Installation  *githubInstallation
 }
 
 // newRESTClient refuses a non-HTTPS base URL, verifies TLS (unless the
@@ -73,10 +75,14 @@ func newRESTClient(options restClientOptions) (*restClient, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s API TLS: %w", provider, err)
 	}
-	client.Timeout(restTimeout).Use(requireHTTPS(provider)).Header("Accept", "application/json")
+	var credentialHost string
+	if options.Client.TokenSource != nil || options.Installation != nil {
+		credentialHost = base.Host
+	}
+	client.Timeout(restTimeout).Use(requireAPIOrigin(provider, credentialHost)).Header("Accept", "application/json")
 	if source := options.Client.TokenSource; source != nil {
 		client.Use(bearerFrom(provider, source))
-	} else {
+	} else if options.Installation == nil {
 		client.Header("Authorization", authorization)
 	}
 	client.Use(func(next http.RoundTripper) http.RoundTripper {
@@ -89,7 +95,7 @@ func newRESTClient(options restClientOptions) (*restClient, error) {
 		// sits innermost.
 		client.Use(commonshttp.Defensive(commonshttp.DefensiveOptions{Public: true, Redirect: true}))
 	}
-	return &restClient{provider: provider, base: base, http: client}, nil
+	return &restClient{provider: provider, base: base, http: client, installation: options.Installation}, nil
 }
 
 // bearerFrom authenticates each request with a bearer token source hands out for it.
@@ -107,12 +113,15 @@ func bearerFrom(provider string, source func(context.Context) (string, error)) m
 	}
 }
 
-// requireHTTPS refuses every hop, including redirects, that is not HTTPS.
-func requireHTTPS(provider string) middlewares.Middleware {
+// requireAPIOrigin requires HTTPS on every hop and keeps dynamic credentials on their host.
+func requireAPIOrigin(provider, credentialHost string) middlewares.Middleware {
 	return func(next http.RoundTripper) http.RoundTripper {
 		return middlewares.RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Scheme != "https" {
 				return nil, fmt.Errorf("%s API redirected to a non-HTTPS URL", provider)
+			}
+			if credentialHost != "" && !strings.EqualFold(req.URL.Host, credentialHost) {
+				return nil, fmt.Errorf("%s API redirected outside %s", provider, credentialHost)
 			}
 			return next.RoundTrip(req)
 		})
@@ -147,6 +156,16 @@ func (c *restClient) do(ctx context.Context, options restRequest) (headers http.
 		return nil, fmt.Errorf("%s API URL %q is not on %s", c.provider, endpoint, c.base.Host)
 	}
 	request := c.http.R(ctx)
+	if c.installation != nil {
+		if target.Scheme != "https" {
+			return nil, fmt.Errorf("%s API requires HTTPS", c.provider)
+		}
+		token, err := c.installation.apiToken(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		request.Header("Authorization", "Bearer "+token)
+	}
 	if body != nil {
 		request.Header("Content-Type", "application/json")
 		if err := request.Body(body); err != nil {

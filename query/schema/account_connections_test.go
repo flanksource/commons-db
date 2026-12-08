@@ -9,18 +9,15 @@ import (
 
 var _ = Describe("account connection schemas", func() {
 	DescribeTable("exposes the endpoint and credential needed to test a service",
-		func(connectionType string, requiredURL bool) {
+		func(connectionType string) {
 			component := schema.ConnectionComponents()[connectionType]
 			fields := component["properties"].(schema.Schema)
 			Expect(fields).To(HaveKey("url"))
 			Expect(fields).To(HaveKey("password"))
-			if requiredURL {
-				Expect(component["required"]).To(ContainElement("url"))
-			}
+			Expect(component["required"]).To(ContainElement("url"))
 		},
-		Entry("GitHub", models.ConnectionTypeGithub, false),
-		Entry("GitLab", models.ConnectionTypeGitlab, true),
-		Entry("Azure DevOps", models.ConnectionTypeAzureDevops, true),
+		Entry("GitLab", models.ConnectionTypeGitlab),
+		Entry("Azure DevOps", models.ConnectionTypeAzureDevops),
 	)
 
 	It("allows an optional bucket for scoped S3 access", func() {

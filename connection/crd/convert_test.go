@@ -79,6 +79,12 @@ var _ = Describe("converting a typed connection", func() {
 				Type: models.ConnectionTypeAzureDevops, URL: "https://tfs.example.com/collection",
 				Username: "collection", Password: "pat",
 			}),
+		Entry("GitHub App installation with a private key reference",
+			"  github:\n    app:\n      id: 123\n      installationID: 42\n      privateKey: {valueFrom: {secretKeyRef: {name: rules, key: private-key.pem}}}\n",
+			models.Connection{
+				Type: models.ConnectionTypeGithub, Certificate: "secret://rules/private-key.pem",
+				Properties: types.JSONStringMap{"authType": "github-app", "appID": "123", "installationID": "42"},
+			}),
 		Entry("loki",
 			"  loki:\n    url: http://loki:3100\n    username: {value: admin}\n",
 			models.Connection{Type: models.ConnectionTypeLoki, URL: "http://loki:3100", Username: "admin"}),

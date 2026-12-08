@@ -22,7 +22,7 @@ type configPair struct{ key, value string }
 // defensive repository's remote must pass defensiveRemote, and git may follow
 // no redirect and speak no protocol but https and ssh. extra is further config
 // the command runs with.
-func commandEnv(ctx context.Context, repo *Repository, extra ...configPair) (env []string, cleanup func(), err error) {
+func commandEnv(ctx context.Context, repo *Repository, access gitAccess, extra ...configPair) (env []string, cleanup func(), err error) {
 	secrets := &secretFiles{}
 	cleanup = secrets.remove
 	defer func() {
@@ -41,7 +41,7 @@ func commandEnv(ctx context.Context, repo *Repository, extra ...configPair) (env
 	var variables []string
 	switch repo.URL.Scheme {
 	case "http", "https":
-		httpPairs, err := httpConfig(repo, secrets)
+		httpPairs, err := httpConfig(ctx, repo, secrets, access)
 		if err != nil {
 			return nil, cleanup, err
 		}
@@ -61,15 +61,19 @@ func commandEnv(ctx context.Context, repo *Repository, extra ...configPair) (env
 // (see commandEnv). cleanup removes the temporary key and certificate files once the command is
 // done.
 func (r *Repository) CommandEnv(ctx context.Context) (env []string, cleanup func(), err error) {
-	return commandEnv(ctx, r)
+	return commandEnv(ctx, r, gitWrite)
 }
 
 // httpConfig scopes Authorization and TLS settings to the repository's
 // scheme://host/ so a redirect to another host never receives them.
-func httpConfig(repo *Repository, secrets *secretFiles) ([]configPair, error) {
+func httpConfig(ctx context.Context, repo *Repository, secrets *secretFiles, access gitAccess) ([]configPair, error) {
 	scope := "http." + repo.URL.Scheme + "://" + repo.URL.Host + "/."
 	var pairs []configPair
-	if user, password, ok := repo.Auth.basic(repo.URL.Provider); ok {
+	user, password, ok, err := repo.Auth.basic(ctx, repo.URL, access)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
 		header := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
 		pairs = append(pairs, configPair{scope + "extraHeader", "Authorization: Basic " + header})
 	}

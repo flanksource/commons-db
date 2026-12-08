@@ -48,9 +48,9 @@ type ClientOptions struct {
 // FromConnection builds a Client from a hydrated connection (URL, username,
 // password and certificate already resolved). Type git uses
 // Username/Password, with Certificate as the SSH private key, and its URL is
-// the repository. github, gitlab and azure_devops carry a PAT in Password and
-// the API URL in URL; the namespace comes from Properties organization,
-// group or project respectively.
+// the repository. Hosted providers use Password as an access token and URL as
+// the API endpoint. GitHub also supports minting installation tokens from a
+// GitHub App private key in Certificate.
 func FromConnection(ctx dbcontext.Context, conn models.Connection, options ...ClientOptions) (*Client, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -96,17 +96,34 @@ func gitClient(conn models.Connection, scope ConnectionScope, tls TLS) (*Client,
 
 func providerClient(conn models.Connection, scope ConnectionScope, tls TLS, options ClientOptions) (*Client, error) {
 	auth := Auth{Username: conn.Username, Token: conn.Password, TLS: tls}
-	var authorization string
+	apiOptions := restClientOptions{Provider: conn.Type, BaseURL: scope.API.String(), TLS: tls, Client: options}
+	if conn.Type == models.ConnectionTypeGithub {
+		switch conn.Properties["authType"] {
+		case "", "token":
+		case "github-app":
+			if options.TokenSource != nil {
+				return nil, fmt.Errorf("GitHub App authentication cannot use a separate token source")
+			}
+			installation, err := newGitHubInstallation(conn, apiOptions)
+			if err != nil {
+				return nil, err
+			}
+			auth = Auth{TLS: tls, installation: installation}
+			apiOptions.Installation = installation
+		default:
+			return nil, fmt.Errorf("unsupported GitHub authentication type %q", conn.Properties["authType"])
+		}
+	}
 	switch {
-	case options.TokenSource != nil:
+	case apiOptions.Client.TokenSource != nil || apiOptions.Installation != nil:
 	case strings.TrimSpace(conn.Password) == "":
 		return nil, fmt.Errorf("%s access token is required", conn.Type)
 	case conn.Type == models.ConnectionTypeAzureDevops:
-		authorization = "Basic " + base64.StdEncoding.EncodeToString([]byte(":"+conn.Password))
+		apiOptions.Authorization = "Basic " + base64.StdEncoding.EncodeToString([]byte(":"+conn.Password))
 	default:
-		authorization = "Bearer " + conn.Password
+		apiOptions.Authorization = "Bearer " + conn.Password
 	}
-	api, err := newRESTClient(restClientOptions{Provider: conn.Type, BaseURL: scope.API.String(), TLS: tls, Authorization: authorization, Client: options})
+	api, err := newRESTClient(apiOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +131,7 @@ func providerClient(conn models.Connection, scope ConnectionScope, tls TLS, opti
 	client.readCache, client.securityNamespace = options.ReadCache, options.SecurityNamespace
 	switch conn.Type {
 	case models.ConnectionTypeGithub:
-		client.Provider = &githubProvider{api: api, namespace: scope.Namespace}
+		client.Provider = &githubProvider{api: api, namespace: scope.Namespace, installation: auth.installation != nil}
 	case models.ConnectionTypeGitlab:
 		client.Provider = &gitlabProvider{api: api, namespace: scope.Namespace}
 	default:
