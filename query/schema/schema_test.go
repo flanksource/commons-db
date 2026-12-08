@@ -141,9 +141,16 @@ var _ = Describe("Connection schema", func() {
 
 	DescribeTable("offers a git provider's access token from a secret reference",
 		func(connectionType string) {
-			token := branchFor(s, connectionType)["properties"].(schema.Schema)["password"].(schema.Schema)
-			Expect(token["x-clicky-component"]).To(Equal("k8s-secret-selector"))
-			Expect(token["x-clicky-default-source"]).To(Equal("secret"))
+			branch := branchFor(s, connectionType)
+			tokenField := HaveKeyWithValue("properties", HaveKeyWithValue("password", And(
+				HaveKeyWithValue("x-clicky-component", "k8s-secret-selector"),
+				HaveKeyWithValue("x-clicky-default-source", "secret"),
+			)))
+			if connectionType == models.ConnectionTypeGithub {
+				Expect(branch).To(HaveKeyWithValue("allOf", ContainElement(HaveKeyWithValue("else", tokenField))))
+				return
+			}
+			Expect(branch).To(tokenField)
 		},
 		Entry("azure devops", models.ConnectionTypeAzureDevops),
 		Entry("github", models.ConnectionTypeGithub),
