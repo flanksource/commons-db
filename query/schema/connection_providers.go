@@ -162,11 +162,9 @@ type GitProvider struct {
 	Certificate types.EnvVar `json:"certificate" clicky:"type=k8s-secret-selector,title=SSH Private Key,source=secret,order=6"`
 }
 
-// GithubProvider uses a token against the GitHub API. The endpoint is optional
-// for github.com and can be set for an enterprise installation.
+// GithubProvider targets GitHub.com by default or a GitHub Enterprise API URL.
 type GithubProvider struct {
-	URL      types.EnvVar `json:"url" clicky:"title=API URL,order=2,desc=Defaults to https://api.github.com"`
-	Password types.EnvVar `json:"password" clicky:"type=k8s-secret-selector,title=Access Token,format=password,source=secret,required,order=5"`
+	URL types.EnvVar `json:"url" clicky:"title=API URL,order=2,desc=Defaults to https://api.github.com"`
 }
 
 // GitlabProvider uses a token against a GitLab instance.

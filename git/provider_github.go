@@ -20,8 +20,9 @@ var linkNextPattern = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 
 // githubProvider is the GitHub (or GitHub Enterprise) REST API v3.
 type githubProvider struct {
-	api       *restClient
-	namespace string
+	api          *restClient
+	namespace    string
+	installation bool
 }
 
 type githubRepo struct {
@@ -69,7 +70,11 @@ func (p *githubProvider) Type() string               { return models.ConnectionT
 func (p *githubProvider) SupportsPullRequests() bool { return true }
 
 func (p *githubProvider) Verify(ctx context.Context) error {
-	_, err := p.api.do(ctx, restRequest{Method: http.MethodGet, Endpoint: p.api.endpoint("/user", nil)})
+	endpoint := p.api.endpoint("/user", nil)
+	if p.installation {
+		endpoint = p.api.endpoint("/installation/repositories", url.Values{"per_page": {"1"}})
+	}
+	_, err := p.api.do(ctx, restRequest{Method: http.MethodGet, Endpoint: endpoint})
 	return err
 }
 
@@ -79,26 +84,41 @@ func (p *githubProvider) Verify(ctx context.Context) error {
 func (p *githubProvider) ListRepositories(ctx context.Context, options ListRepositoriesOptions) ([]RepositoryInfo, error) {
 	namespace := cmp.Or(options.Namespace, p.namespace)
 	query := url.Values{"per_page": {"100"}}
-	if namespace == "" {
-		return p.listPages(ctx, p.api.endpoint("/user/repos", query))
+	if p.installation {
+		if p.namespace != "" && !strings.EqualFold(namespace, p.namespace) {
+			return nil, fmt.Errorf("GitHub repository owner %q is outside the connection's namespace %q", namespace, p.namespace)
+		}
+		return p.listPages(ctx, p.api.endpoint("/installation/repositories", query), namespace)
 	}
-	repos, err := p.listPages(ctx, p.api.endpoint("/orgs/"+url.PathEscape(namespace)+"/repos", query))
+	if namespace == "" {
+		return p.listPages(ctx, p.api.endpoint("/user/repos", query), "")
+	}
+	repos, err := p.listPages(ctx, p.api.endpoint("/orgs/"+url.PathEscape(namespace)+"/repos", query), "")
 	if isStatus(err, http.StatusNotFound) {
-		return p.listPages(ctx, p.api.endpoint("/users/"+url.PathEscape(namespace)+"/repos", query))
+		return p.listPages(ctx, p.api.endpoint("/users/"+url.PathEscape(namespace)+"/repos", query), "")
 	}
 	return repos, err
 }
 
-func (p *githubProvider) listPages(ctx context.Context, next string) ([]RepositoryInfo, error) {
+func (p *githubProvider) listPages(ctx context.Context, next, owner string) ([]RepositoryInfo, error) {
 	var repos []RepositoryInfo
 	for next != "" {
-		var page []githubRepo
-		headers, err := p.api.do(ctx, restRequest{Method: http.MethodGet, Endpoint: next, Out: &page})
+		var page struct {
+			Repositories []githubRepo `json:"repositories"`
+		}
+		var body any = &page.Repositories
+		if p.installation {
+			body = &page
+		}
+		headers, err := p.api.do(ctx, restRequest{Method: http.MethodGet, Endpoint: next, Out: body})
 		if err != nil {
 			return nil, err
 		}
-		for _, repo := range page {
+		for _, repo := range page.Repositories {
 			namespace, _, _ := strings.Cut(repo.FullName, "/")
+			if owner != "" && !strings.EqualFold(owner, namespace) {
+				continue
+			}
 			repos = append(repos, RepositoryInfo{ID: strconv.FormatInt(repo.ID, 10), Name: repo.Name, FullName: repo.FullName, Namespace: namespace,
 				CloneURL: repo.CloneURL, SSHURL: repo.SSHURL, WebURL: repo.HTMLURL, DefaultBranch: repo.DefaultBranch,
 				Private: repo.Private, Archived: repo.Archived})
@@ -248,7 +268,11 @@ func (p *githubProvider) ClosePullRequest(ctx context.Context, repo RepoURL, num
 }
 
 func (p *githubProvider) repoEndpoint(repo RepoURL, path string) string {
-	return p.api.endpoint("/repos/"+url.PathEscape(repo.Owner)+"/"+url.PathEscape(repo.Name)+path, nil)
+	return p.api.endpoint(githubRepositoryPath(repo.Owner, repo.Name)+path, nil)
+}
+
+func githubRepositoryPath(owner, name string) string {
+	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
 }
 
 func (pull githubPull) toPullRequest() PullRequest {

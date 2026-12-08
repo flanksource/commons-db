@@ -214,7 +214,14 @@ type ConnectionKubernetes struct {
 
 type ConnectionGitHub struct {
 	URL                 string       `json:"url,omitempty"`
-	PersonalAccessToken types.EnvVar `json:"personalAccessToken"`
+	PersonalAccessToken types.EnvVar `json:"personalAccessToken,omitempty"`
+	App                 *GitHubApp   `json:"app,omitempty"`
+}
+
+type GitHubApp struct {
+	ID             int64        `json:"id"`
+	InstallationID int64        `json:"installationID"`
+	PrivateKey     types.EnvVar `json:"privateKey"`
 }
 
 type ConnectionGitLab struct {

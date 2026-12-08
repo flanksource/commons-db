@@ -65,7 +65,7 @@ func publicAddress(ip net.IP) error {
 // lsRemoteDefensive lists a defensive repository's remote with the git binary, whose network
 // access commandEnv limits, instead of go-git's process-wide transports.
 func lsRemoteDefensive(ctx context.Context, repo *Repository) (RemoteRefs, error) {
-	env, cleanup, err := commandEnv(ctx, repo)
+	env, cleanup, err := commandEnv(ctx, repo, gitRead)
 	if err != nil {
 		return RemoteRefs{}, fmt.Errorf("ls-remote %w", err)
 	}

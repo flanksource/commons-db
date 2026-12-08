@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -33,6 +34,8 @@ type Auth struct {
 	Token      string
 	PrivateKey string
 	TLS        TLS
+
+	installation *githubInstallation
 }
 
 // Validate rejects ambiguous or malformed credentials.
@@ -51,17 +54,28 @@ func (a Auth) Validate() error {
 	return nil
 }
 
+type gitAccess uint8
+
+const (
+	gitWrite gitAccess = iota
+	gitRead
+)
+
 // basic returns the HTTP Basic credentials, if any. A token is sent with the
 // provider's token user unless Username is set.
-func (a Auth) basic(provider string) (user, password string, ok bool) {
+func (a Auth) basic(ctx context.Context, repo RepoURL, access gitAccess) (user, password string, ok bool, err error) {
+	if a.installation != nil {
+		token, err := a.installation.repositoryToken(ctx, repo, access == gitRead)
+		return tokenUser(models.ConnectionTypeGithub), token, err == nil, err
+	}
 	if a.Token != "" {
 		user = a.Username
 		if user == "" {
-			user = tokenUser(provider)
+			user = tokenUser(repo.Provider)
 		}
-		return user, a.Token, true
+		return user, a.Token, true, nil
 	}
-	return a.Username, a.Password, a.Username != "" || a.Password != ""
+	return a.Username, a.Password, a.Username != "" || a.Password != "", nil
 }
 
 // tokenUser is the Basic-auth user each provider expects alongside a PAT.
@@ -94,10 +108,14 @@ func (a Auth) signer() (ssh.Signer, error) {
 }
 
 // goGitAuth is the go-git auth method for LsRemote.
-func (a Auth) goGitAuth(u RepoURL) (transport.AuthMethod, error) {
+func (a Auth) goGitAuth(ctx context.Context, u RepoURL) (transport.AuthMethod, error) {
 	switch u.Scheme {
 	case "http", "https":
-		if user, password, ok := a.basic(u.Provider); ok {
+		user, password, ok, err := a.basic(ctx, u, gitRead)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
 			return &gogithttp.BasicAuth{Username: user, Password: password}, nil
 		}
 	case "ssh":

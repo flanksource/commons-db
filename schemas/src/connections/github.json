@@ -1,6 +1,59 @@
 {
   "$id": "github.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "allOf": [
+    {
+      "else": {
+        "properties": {
+          "password": {
+            "format": "password",
+            "minLength": 1,
+            "title": "Access Token",
+            "type": "string",
+            "x-clicky-component": "k8s-secret-selector",
+            "x-clicky-default-source": "secret",
+            "x-clicky-order": 5
+          }
+        },
+        "required": [
+          "password"
+        ]
+      },
+      "if": {
+        "properties": {
+          "properties": {
+            "properties": {
+              "authType": {
+                "const": "github-app"
+              }
+            },
+            "required": [
+              "authType"
+            ]
+          }
+        },
+        "required": [
+          "properties"
+        ]
+      },
+      "then": {
+        "properties": {
+          "certificate": {
+            "format": "password",
+            "minLength": 1,
+            "title": "GitHub App Private Key",
+            "type": "string",
+            "x-clicky-component": "k8s-secret-selector",
+            "x-clicky-default-source": "secret",
+            "x-clicky-order": 6
+          }
+        },
+        "required": [
+          "certificate"
+        ]
+      }
+    }
+  ],
   "properties": {
     "logging": {
       "additionalProperties": false,
@@ -97,19 +150,60 @@
       "x-clicky-component": "k8s-namespace-selector",
       "x-clicky-order": 1
     },
-    "password": {
-      "format": "password",
-      "title": "Access Token",
-      "type": "string",
-      "x-clicky-component": "k8s-secret-selector",
-      "x-clicky-default-source": "secret",
-      "x-clicky-order": 5
-    },
     "properties": {
-      "additionalProperties": {
-        "type": "string"
-      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "authType": {
+                "const": "github-app"
+              }
+            },
+            "required": [
+              "authType"
+            ]
+          },
+          "then": {
+            "properties": {
+              "appID": {
+                "pattern": "^[1-9][0-9]*$",
+                "title": "App ID",
+                "type": "string",
+                "x-clicky-order": 1,
+                "x-col-span": "full"
+              },
+              "installationID": {
+                "pattern": "^[1-9][0-9]*$",
+                "title": "Installation ID",
+                "type": "string",
+                "x-clicky-order": 2,
+                "x-col-span": "full"
+              }
+            },
+            "required": [
+              "appID",
+              "installationID"
+            ]
+          }
+        }
+      ],
       "properties": {
+        "authType": {
+          "default": "token",
+          "enum": [
+            "token",
+            "github-app"
+          ],
+          "title": "Authentication method",
+          "type": "string",
+          "x-clicky-order": 0,
+          "x-col-span": "full",
+          "x-enum-display": "segmented",
+          "x-enum-labels": {
+            "github-app": "GitHub App installation",
+            "token": "Access token"
+          }
+        },
         "kubeconfig": {
           "description": "Optional path on the server. Leave empty to use normal Kubernetes configuration discovery.",
           "title": "Kubeconfig file",
@@ -123,11 +217,17 @@
           "type": "string",
           "x-clicky-component": "k8s-context-selector",
           "x-clicky-order": -1
+        },
+        "organization": {
+          "title": "Repository owner",
+          "type": "string",
+          "x-clicky-order": 3,
+          "x-col-span": "full"
         }
       },
-      "title": "Properties",
+      "title": "Authentication",
       "type": "object",
-      "x-clicky-order": 7,
+      "x-clicky-order": 3,
       "x-columns": 2
     },
     "type": {
@@ -144,8 +244,7 @@
   },
   "required": [
     "name",
-    "type",
-    "password"
+    "type"
   ],
   "title": "Connection: github",
   "type": "object"

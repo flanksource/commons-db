@@ -55,3 +55,31 @@ The upper-right KEK indicator shows **ready**, **missing**, **unavailable** or *
 ```bash
 gavel connections kek init
 ```
+
+## GitHub App connections
+
+Select **GitHub App installation** when creating a `github` connection that runs as an installed app. Register the app, install it on the repository owner, and grant access to the repositories and operations the connection needs. Store the app's PEM private key in a Kubernetes Secret or another supported credential store. [GitHub App installation setup](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app)
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: rules-github
+  namespace: example
+spec:
+  type: github
+  certificate:
+    valueFrom:
+      secretKeyRef:
+        name: rules-github-app
+        key: private-key.pem
+  properties:
+    authType: github-app
+    appID: "12345"
+    installationID: "67890"
+    organization: acme
+```
+
+The connection uses GitHub.com by default. Set `spec.url` to the API base for GitHub Enterprise. Verification, repository discovery, and repository ID lookup use a metadata-only token. Repository API calls and Git over HTTPS use tokens limited to the target repository. Clone, fetch, and ref listing request **Contents: Read-only**. Push and repository API operations use the App's granted permissions. [GitHub installation token permissions](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation)
+
+The connection caches tokens in memory by installation, repository ID, and permissions. It requests a replacement with the same scope when an operation needs a token with five minutes or less remaining.

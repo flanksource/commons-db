@@ -115,7 +115,7 @@ func push(ctx context.Context, dir string, repo *Repository, options PushOptions
 	if err != nil {
 		return err
 	}
-	env, cleanup, err := commandEnv(ctx, repo)
+	env, cleanup, err := commandEnv(ctx, repo, gitWrite)
 	if err != nil {
 		return err
 	}

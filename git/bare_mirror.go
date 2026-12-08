@@ -13,7 +13,7 @@ import (
 // CloneMirror clones every ref of remote into a new mirror at dir. The clone is made beside dir and
 // moved into place once complete, so a clone cut off partway never leaves dir half made.
 func CloneMirror(ctx context.Context, dir string, remote *Repository) (*Bare, error) {
-	env, cleanup, err := commandEnv(ctx, remote, foregroundMaintenance...)
+	env, cleanup, err := commandEnv(ctx, remote, gitRead, foregroundMaintenance...)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +46,7 @@ func cloneWhole(ctx context.Context, dir string, env []string, args ...string) (
 // has, and none it deleted. It fetches from remote's URL as it is now, so a remote that moved, such
 // as a renamed repository, is fetched where it went.
 func (b *Bare) FetchMirror(ctx context.Context, remote *Repository) error {
-	env, cleanup, err := commandEnv(ctx, remote, foregroundMaintenance...)
+	env, cleanup, err := commandEnv(ctx, remote, gitRead, foregroundMaintenance...)
 	if err != nil {
 		return err
 	}

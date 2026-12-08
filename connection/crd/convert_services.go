@@ -61,6 +61,14 @@ func connectionFromServiceSpec(spec ConnectionSpec, dbObj *models.Connection) {
 		dbObj.URL = spec.GitHub.URL
 		dbObj.Type = models.ConnectionTypeGithub
 		dbObj.Password = spec.GitHub.PersonalAccessToken.String()
+		if app := spec.GitHub.App; app != nil {
+			dbObj.Certificate = app.PrivateKey.String()
+			dbObj.Properties = map[string]string{
+				"authType":       "github-app",
+				"appID":          strconv.FormatInt(app.ID, 10),
+				"installationID": strconv.FormatInt(app.InstallationID, 10),
+			}
+		}
 	}
 
 	if spec.GitLab != nil {
