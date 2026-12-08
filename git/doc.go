@@ -27,8 +27,10 @@
 //   - bare*.go and sync_detached.go serve a server's own repositories, outside
 //     the cache: a Bare (a mirror of a remote, or a repository pushed to the
 //     server) is read, compared, bundled, restored and pushed from in place,
-//     and SyncDetached keeps a read-only working tree of one at a commit. git
-//     maintains these as it writes, in the foreground. locks.go removes the
+//     and SyncDetached keeps a read-only working tree of one at a commit.
+//     Bare also measures object usage, lists ref tips, deletes matching refs
+//     as a transaction, and runs foreground GC under caller coordination.
+//     Git maintains bare repositories as it writes, in the foreground. locks.go removes the
 //     lock files a killed git left in any repository (RemoveLocks).
 //   - provider*.go and rest.go talk to the hosting provider's REST API.
 //   - factory.go builds a Client from a hydrated models.Connection.

@@ -140,22 +140,9 @@ func (c *Cache) inventoryEntry(ctx context.Context, key string) CacheEntry {
 }
 
 func mirrorState(ctx context.Context, paths mirrorPaths) (*MirrorState, error) {
-	out, err := run(ctx, command{dir: paths.git, args: []string{"count-objects", "-v"}})
+	counts, err := (&Bare{Dir: paths.git}).countObjects(ctx)
 	if err != nil {
 		return nil, err
-	}
-	counts := map[string]int64{}
-	for _, line := range lines(out) {
-		name, value, ok := strings.Cut(line, ": ")
-		if !ok {
-			return nil, fmt.Errorf("unexpected count-objects line %q in %s", line, paths.git)
-		}
-		if name == "alternate" || name == "warning" {
-			continue
-		}
-		if counts[name], err = strconv.ParseInt(value, 10, 64); err != nil {
-			return nil, fmt.Errorf("unexpected count-objects line %q in %s", line, paths.git)
-		}
 	}
 	state := &MirrorState{SizeBytes: (counts["size"] + counts["size-pack"]) * 1024, Objects: counts["count"] + counts["in-pack"], Packs: counts["packs"]}
 	if _, err := os.Stat(filepath.Join(paths.git, "shallow")); err == nil {

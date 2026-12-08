@@ -23,6 +23,7 @@ type gitFeature struct {
 var (
 	// gitBaseline covers every command run without its own gate.
 	gitBaseline              = gitFeature{"maintenance run and --end-of-options", 2, 29}
+	gitRevListDiskUsage      = gitFeature{"rev-list --disk-usage", 2, 31}
 	gitWorktreeListNUL       = gitFeature{"worktree list --porcelain -z", 2, 36}
 	gitCatFileBatchCommand   = gitFeature{"cat-file --batch-command -Z", 2, 38}
 	gitMergeTreeNameOnly     = gitFeature{"merge-tree --write-tree --name-only", 2, 40}
@@ -74,7 +75,7 @@ func requireGitFeature(ctx context.Context, feature gitFeature) error {
 // baseline work except for the commands whose feature they lack.
 func RecommendedVersion() (major, minor int, feature string) {
 	newest := gitBaseline
-	for _, f := range []gitFeature{gitWorktreeListNUL, gitCatFileBatchCommand, gitMergeTreeNameOnly, gitBlameRevisionContents} {
+	for _, f := range []gitFeature{gitRevListDiskUsage, gitWorktreeListNUL, gitCatFileBatchCommand, gitMergeTreeNameOnly, gitBlameRevisionContents} {
 		if f.major > newest.major || f.major == newest.major && f.minor > newest.minor {
 			newest = f
 		}
