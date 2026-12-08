@@ -136,8 +136,11 @@ func (w *Worktree) materialize(ctx context.Context) (err error) {
 }
 
 func (w *Worktree) reset(ctx context.Context) error {
+	if !fullSHAPattern.MatchString(w.Ref.SHA) {
+		return fmt.Errorf("reset worktree requires a full commit SHA, got %q", w.Ref.SHA)
+	}
 	if _, err := run(ctx, command{dir: w.Dir, args: []string{"checkout", "--quiet", "--force", "--detach",
-		"--end-of-options", w.Ref.SHA}}); err != nil {
+		w.Ref.SHA, "--"}}); err != nil {
 		return err
 	}
 	_, err := run(ctx, command{dir: w.Dir, args: []string{"clean", "-ffdxq"}})
