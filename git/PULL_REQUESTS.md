@@ -36,3 +36,61 @@ Run the provider fixture tests with:
 ```bash
 go test ./git -ginkgo.focus='pull request listing metadata' -ginkgo.no-color
 ```
+
+## Publishing pull request checks
+
+Use the `git.PullRequestCheckWriter` capability of a hosted provider. Pass the base repository, PR number, and the full head SHA your service evaluated. Choose the check kind explicitly. Each call returns the provider ID of the written check.
+
+| Provider | Kind | How to publish an update |
+| --- | --- | --- |
+| GitHub | `PullRequestCheckRun` | Use the returned `ID` as `CheckRunID`. The connection needs a GitHub App token with Checks write permission. |
+| GitHub | `PullRequestCheckCommitStatus` | Reuse the SHA and `Status.Context`. The token needs Commit statuses write permission. |
+| Azure DevOps | `PullRequestCheckAzureStatus` | Reuse `Status.Context` and the evaluated SHA. The connection needs Code status write access. The last slash in the context separates the genre from the name. |
+| GitLab | `PullRequestCheckCommitStatus` | Reuse the SHA, `Status.Context`, and `PipelineID` when supplied. The API token needs permission to post commit statuses in the source project. Pass a pipeline ID when several pipelines share a SHA. Retry the same request on a concurrent-update `409`. |
+| GitLab | `PullRequestCheckExternalStatus` | Reuse the preconfigured project `ExternalCheckID` and evaluated SHA. This mode requires GitLab Ultimate and a token with permission to respond to the target project's check. Supply only `Status.State` in the status payload. A stale SHA returns `409`. |
+
+For a revision-independent Azure check, omit `HeadSHA` to publish on the whole PR. Supplying a SHA binds the result to the matching current iteration. Azure status policies can be configured to reset on new changes.
+
+Create a pending GitHub Check Run and save its ID to report the final result:
+
+```go
+writer, ok := provider.(git.PullRequestCheckWriter)
+if !ok {
+    return fmt.Errorf("provider %s cannot write pull request checks", provider.Type())
+}
+options := git.PullRequestCheckOptions{
+    Number: pull.Number,
+    Kind: git.PullRequestCheckRun,
+    HeadSHA: evaluatedSHA,
+    Status: git.CommitStatus{
+        Context: "ci/integration",
+        State: git.CommitStatePending,
+        Description: "Integration tests queued",
+        TargetURL: runURL,
+    },
+}
+run, err := writer.SetPullRequestCheck(ctx, repository, options)
+if err != nil {
+    return err
+}
+
+// After the integration tests succeed, update this run.
+options.CheckRunID = run.ID
+options.Status.State = git.CommitStateSuccess
+options.Status.Description = "Integration tests passed"
+_, err = writer.SetPullRequestCheck(ctx, repository, options)
+return err
+```
+
+For the GitLab external-check widget, publish the outcome using the ID from the project's status check settings:
+
+```go
+_, err := writer.SetPullRequestCheck(ctx, repository, git.PullRequestCheckOptions{
+    Number: pull.Number,
+    Kind: git.PullRequestCheckExternalStatus,
+    HeadSHA: evaluatedSHA,
+    ExternalCheckID: configuredCheckID,
+    Status: git.CommitStatus{State: git.CommitStateSuccess},
+})
+return err
+```

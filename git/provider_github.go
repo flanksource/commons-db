@@ -299,13 +299,21 @@ var githubCommitStates = map[CommitState]string{CommitStatePending: "pending", C
 	CommitStateFailure: "failure", CommitStateError: "error"}
 
 func (p *githubProvider) SetCommitStatus(ctx context.Context, repo RepoURL, sha string, status CommitStatus) error {
-	state, err := validateCommitStatus(sha, status, githubCommitStates)
+	request, err := p.commitStatusRequest(repo, sha, status)
 	if err != nil {
 		return err
 	}
-	body := status.optionalFields(map[string]any{"state": state, "context": status.Context}, "description", "target_url")
-	_, err = p.api.do(ctx, restRequest{Method: http.MethodPost, Endpoint: p.repoEndpoint(repo, "/statuses/"+url.PathEscape(sha)), Body: body})
+	_, err = p.api.do(ctx, request)
 	return err
+}
+
+func (p *githubProvider) commitStatusRequest(repo RepoURL, sha string, status CommitStatus) (restRequest, error) {
+	state, err := validateCommitStatus(sha, status, githubCommitStates)
+	if err != nil {
+		return restRequest{}, err
+	}
+	body := status.optionalFields(map[string]any{"state": state, "context": status.Context}, "description", "target_url")
+	return restRequest{Method: http.MethodPost, Endpoint: p.repoEndpoint(repo, "/statuses/"+url.PathEscape(sha)), Body: body}, nil
 }
 
 // CommentPullRequest adds an issue comment (the pull request's conversation)

@@ -72,11 +72,12 @@ func checkState(state string) (string, error) {
 }
 
 type azurePullStatus struct {
-	ID        int       `json:"id"`
-	UpdatedAt time.Time `json:"updatedDate"`
-	State     string    `json:"state"`
-	URL       string    `json:"targetUrl"`
-	Context   struct {
+	ID          int       `json:"id"`
+	IterationID int       `json:"iterationId"`
+	UpdatedAt   time.Time `json:"updatedDate"`
+	State       string    `json:"state"`
+	URL         string    `json:"targetUrl"`
+	Context     struct {
 		Genre string `json:"genre"`
 		Name  string `json:"name"`
 	} `json:"context"`
@@ -89,6 +90,10 @@ func (p *azureProvider) PullRequestChecks(ctx context.Context, repo RepoURL, pr 
 	if _, err := p.api.do(ctx, restRequest{Method: http.MethodGet, Endpoint: p.pullEndpoint(repo, fmt.Sprintf("/%d/statuses", pr.Number)), Out: &result}); err != nil {
 		return nil, err
 	}
+	iteration, err := p.statusIteration(ctx, repo, pr, result.Value)
+	if err != nil {
+		return nil, err
+	}
 	slices.SortStableFunc(result.Value, func(a, b azurePullStatus) int {
 		if order := b.UpdatedAt.Compare(a.UpdatedAt); order != 0 {
 			return order
@@ -97,6 +102,9 @@ func (p *azureProvider) PullRequestChecks(ctx context.Context, repo RepoURL, pr 
 	})
 	checks, seen := []PullRequestCheck{}, map[string]bool{}
 	for _, status := range result.Value {
+		if status.IterationID != 0 && status.IterationID != iteration {
+			continue
+		}
 		name := status.Context.Name
 		if status.Context.Genre != "" {
 			name = status.Context.Genre + "/" + name
@@ -112,6 +120,23 @@ func (p *azureProvider) PullRequestChecks(ctx context.Context, repo RepoURL, pr 
 		seen[name] = true
 	}
 	return p.azurePolicyChecks(ctx, repo, pr.Number, checks)
+}
+
+func (p *azureProvider) statusIteration(ctx context.Context, repo RepoURL, pr PullRequest, statuses []azurePullStatus) (int, error) {
+	if pr.HeadSHA == "" || !slices.ContainsFunc(statuses, func(s azurePullStatus) bool { return s.IterationID > 0 }) {
+		return 0, nil
+	}
+	iterations, err := p.pullIterations(ctx, repo, pr.Number)
+	if err != nil {
+		return 0, err
+	}
+	current := 0
+	for _, iteration := range iterations {
+		if iteration.Source.ID == pr.HeadSHA {
+			current = max(current, iteration.ID)
+		}
+	}
+	return current, nil
 }
 
 func (p *azureProvider) azurePolicyChecks(ctx context.Context, repo RepoURL, number int, checks []PullRequestCheck) ([]PullRequestCheck, error) {
