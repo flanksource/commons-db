@@ -298,10 +298,19 @@ func withCursors(scope CursorScope, pages iter.Seq2[Page, error]) iter.Seq2[Page
 
 // providerPages dispatches to a provider's native paging, or slices a buffered
 // result for one that has none.
+type requestPagingProvider interface {
+	PagesForRequest(ctx context.Context, req ProviderRequest, page PageRequest) (iter.Seq2[Page, error], bool)
+}
+
 func providerPages(ctx context.Context, p Profile, req ProviderRequest, page PageRequest) iter.Seq2[Page, error] {
 	provider, err := GetProvider(p.Provider.Type)
 	if err != nil {
 		return ErrorPage(err)
+	}
+	if paging, ok := provider.(requestPagingProvider); ok {
+		if pages, supported := paging.PagesForRequest(ctx, req, page); supported {
+			return withProviderTiming(ctx, pages)
+		}
 	}
 	if paging, ok := provider.(PagingProvider); ok {
 		return withProviderTiming(ctx, paging.Pages(ctx, req, page))
