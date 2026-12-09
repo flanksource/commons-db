@@ -43,13 +43,13 @@ Use the `git.PullRequestCheckWriter` capability of a hosted provider. Pass the b
 
 | Provider | Kind | How to publish an update |
 | --- | --- | --- |
-| GitHub | `PullRequestCheckRun` | Use the returned `ID` as `CheckRunID`. The connection needs a GitHub App token with Checks write permission. For private repositories, the token also needs either Pull requests read or Contents read permission to verify the PR head. |
-| GitHub | `PullRequestCheckCommitStatus` | Reuse the SHA and `Status.Context`. The token needs Commit statuses write permission. For private repositories, a fine-grained token also needs either Pull requests read or Contents read permission to verify the PR head. |
-| Azure DevOps | `PullRequestCheckAzureStatus` | Reuse `Status.Context` and the evaluated SHA. The connection needs Code status write access (`vso.code_status`). Supplying `HeadSHA` also requires Code read access (`vso.code`) to list PR iterations. The last slash in the context separates the genre from the name. |
+| GitHub | `PullRequestCheckRun` | Use the returned `ID` as `CheckRunID`. The connection needs a GitHub App token with Checks write permission. |
+| GitHub | `PullRequestCheckCommitStatus` | Reuse the SHA and `Status.Context`. The token needs Commit statuses write permission. |
+| Azure DevOps | `PullRequestCheckAzureStatus` | Reuse `Status.Context` and the evaluated SHA. The connection needs Code status write access. The last slash in the context separates the genre from the name. |
 | GitLab | `PullRequestCheckCommitStatus` | Reuse the SHA, `Status.Context`, and `PipelineID` when supplied. The API token needs permission to post commit statuses in the source project. Pass a pipeline ID when several pipelines share a SHA. Retry the same request on a concurrent-update `409`. |
 | GitLab | `PullRequestCheckExternalStatus` | Reuse the preconfigured project `ExternalCheckID` and evaluated SHA. This mode requires GitLab Ultimate and a token with permission to respond to the target project's check. Supply only `Status.State` in the status payload. A stale SHA returns `409`. |
 
-For a revision-independent Azure check, omit `HeadSHA` to publish on the whole PR. This skips iteration retrieval, so Code status write access is sufficient. Supplying a SHA binds the result to the matching current iteration. Azure status policies can be configured to reset on new changes.
+For a revision-independent Azure check, omit `HeadSHA` to publish on the whole PR. Supplying a SHA binds the result to the matching current iteration. Azure status policies can be configured to reset on new changes.
 
 Create a pending GitHub Check Run and save its ID to report the final result:
 

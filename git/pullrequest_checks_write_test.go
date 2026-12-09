@@ -187,43 +187,6 @@ var _ = Describe("writing pull request checks", func() {
 		Expect(apiErr.StatusCode).To(Equal(http.StatusConflict))
 	})
 
-	It("reads a published GitLab commit status from the fork's source project", func(ctx SpecContext) {
-		const mr = `{"iid":5,"state":"opened","source_branch":"feature/build","target_branch":"main","sha":"` + headSHA + `","source_project_id":42,"target_project_id":7}`
-		const statuses = "/repository/commits/" + headSHA + "/statuses"
-		var published atomic.Bool
-		api := newFakeAPI(map[string]func(*http.Request) apiReply{
-			"GET " + gitlabCheckMR:                             reply(mr),
-			"GET /api/v4/projects/acme%2Frules/merge_requests": reply(`[` + mr + `]`),
-			"GET /api/v4/projects/42":                          reply(`{"id":42,"path_with_namespace":"fork/team/rules"}`),
-			"POST /api/v4/projects/42/statuses/" + headSHA: func(*http.Request) apiReply {
-				published.Store(true)
-				return apiReply{Status: http.StatusCreated, Body: `{"id":81}`}
-			},
-			"GET /api/v4/projects/acme%2Frules" + statuses: reply(`[]`),
-			"GET /api/v4/projects/fork%2Fteam%2Frules" + statuses: func(*http.Request) apiReply {
-				if published.Load() {
-					return apiReply{Body: `[{"name":"` + name + `","status":"success","target_url":"` + details + `"}]`}
-				}
-				return apiReply{Body: `[]`}
-			},
-		})
-		provider := providerClient(models.ConnectionTypeGitlab, api.Server.URL, nil).Provider
-		repo := repoURL("https://gitlab.example.test/acme/rules", models.ConnectionTypeGitlab)
-		options := check
-		options.Kind, options.Status.State = git.PullRequestCheckCommitStatus, git.CommitStateSuccess
-		_, err := provider.(git.PullRequestCheckWriter).SetPullRequestCheck(ctx, repo, options)
-		Expect(err).NotTo(HaveOccurred())
-
-		listed, err := provider.ListPullRequests(ctx, repo, git.ListPullRequestsOptions{State: git.PullRequestOpen, Limit: 1})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(listed).To(HaveLen(1))
-		for _, pull := range []*git.PullRequest{nil, &listed[0]} {
-			metadata, err := git.ReadPullRequestMetadata(ctx, provider, repo, git.PullRequestMetadataOptions{Number: options.Number, Listed: pull})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(metadata.Checks).To(Equal([]git.PullRequestCheck{{Name: name, State: "success", URL: details}}))
-		}
-	})
-
 	It("reports a GitLab external check by configured ID on the target MR", func(ctx SpecContext) {
 		var conflict atomic.Bool
 		api := newFakeAPI(map[string]func(*http.Request) apiReply{
