@@ -11,6 +11,7 @@ package exec
 import (
 	gocontext "context"
 	"fmt"
+	"io"
 	"os"
 	osexec "os/exec"
 	"slices"
@@ -133,7 +134,10 @@ func (execProvider) Execute(ctx context.Context, req query.ProviderRequest) ([]q
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := runCommand(ctx, opts)
+	if opts.format() == formatNDJSON {
+		return query.CollectRows(query.Rows(commandPages(ctx, opts, query.PageRequest{Limit: query.DefaultMaxPageSize})))
+	}
+	stdout, err := runCommand(ctx, opts, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +148,7 @@ func (execProvider) Execute(ctx context.Context, req query.ProviderRequest) ([]q
 	return rows, nil
 }
 
-func runCommand(ctx context.Context, opts ExecOptions) (string, error) {
+func runCommand(ctx context.Context, opts ExecOptions, stdout io.Writer) (string, error) {
 	runCtx := gocontext.Context(ctx)
 	if opts.Timeout != "" {
 		timeout, err := time.ParseDuration(opts.Timeout)
@@ -163,15 +167,30 @@ func runCommand(ctx context.Context, opts ExecOptions) (string, error) {
 	defer cleanup()
 
 	cmd := osexec.CommandContext(runCtx, opts.Command, opts.Args...)
+	cmd.Stdout, cmd.Stderr = stdout, stderrFrom(ctx)
+	var diagnostics diagnosticTail
+	var captureLimit int
+	if stdout != nil {
+		captureLimit = maxReportedStderr
+		if cmd.Stderr == nil {
+			cmd.Stderr = &diagnostics
+		} else {
+			cmd.Stderr = io.MultiWriter(&diagnostics, cmd.Stderr)
+		}
+	}
 	result, err := shell.RunCmd(ctx.Wrap(runCtx), shell.Exec{
 		EnvVars:        opts.Env,
 		PassthroughEnv: opts.PassthroughEnv,
 		Chroot:         dir,
+		CaptureLimit:   captureLimit,
 	}, cmd)
+	if result != nil && stdout != nil {
+		result.Stderr = string(diagnostics)
+	}
 	if err != nil {
 		return "", commandError(opts, result, err)
 	}
-	if opts.hasEnv() && strings.Contains(result.Stdout, shellRedactionMarker) {
+	if stdout == nil && opts.hasEnv() && strings.Contains(result.Stdout, shellRedactionMarker) {
 		return "", fmt.Errorf("exec %q: stdout contains a value redacted by the shell runner because it matches an env or passthroughEnv value; the row data would be corrupted", opts.Command)
 	}
 	return result.Stdout, nil

@@ -1,6 +1,7 @@
 package exec_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -82,6 +83,64 @@ var _ = Describe("exec provider", func() {
 		properties.Set(execprovider.EnabledProperty, "true")
 		DeferCleanup(properties.Unset, execprovider.EnabledProperty)
 	})
+
+	It("delivers NDJSON rows before the process exits and forwards stderr", func() {
+		marker := filepath.Join(GinkgoT().TempDir(), "next")
+		var stderr bytes.Buffer
+		profile := query.Profile{Name: "exec-stream", Provider: query.ProviderConfig{Type: "exec", Options: map[string]any{
+			"format": "ndjson", "command": "sh", "timeout": "5s",
+			"args": []string{"-c", `printf '%s\n' '::progress::1/2' >&2
+printf '%s\n' '{"name":"first"}'
+while [ ! -f "$1" ]; do sleep 0.01; done
+printf '%s\n' '{"name":"second"}'`, "exec-test", marker},
+		}}}
+		var rows []query.Row
+		ctx := execprovider.WithStderr(context.New(), &stderr)
+		for page, err := range query.ExecutePages(ctx, profile, query.PageRequest{Limit: 50, ReadAll: true}) {
+			Expect(err).NotTo(HaveOccurred())
+			rows = append(rows, page.Rows...)
+			if len(rows) == 1 {
+				Expect(os.WriteFile(marker, nil, 0o600)).To(Succeed())
+			}
+		}
+		Expect(rows).To(Equal([]query.Row{{"name": "first"}, {"name": "second"}}))
+		Expect(stderr.String()).To(ContainSubstring("::progress::1/2"))
+	})
+
+	It("redacts streamed diagnostics and refuses to deliver a row containing an environment value", func() {
+		GinkgoT().Setenv(secretEnv, envValue)
+		var stderr bytes.Buffer
+		profile := query.Profile{Name: "exec-redaction", Provider: query.ProviderConfig{Type: "exec", Options: map[string]any{
+			"format": "ndjson", "command": "sh", "passthroughEnv": []string{secretEnv},
+			"args": []string{"-c", `printf '%s\n' "$COMMONS_DB_EXEC_TEST_PASSTHROUGH" >&2
+printf '{"name":"%s"}\n' "$COMMONS_DB_EXEC_TEST_PASSTHROUGH"`},
+		}}}
+		ctx := execprovider.WithStderr(context.New(), &stderr)
+		rows, err := query.CollectRows(query.Rows(query.ExecutePages(ctx, profile, query.PageRequest{Limit: 50, ReadAll: true})))
+		Expect(err).To(MatchError(ContainSubstring("value redacted")))
+		Expect(err.Error()).NotTo(ContainSubstring(envValue))
+		Expect(rows).To(BeEmpty())
+		Expect(stderr.String()).To(Equal("[REDACTED]\n"))
+	})
+
+	DescribeTable("marks an NDJSON row ceiling as truncated only when there are additional rows",
+		func(output string, truncated bool) {
+			profile := query.Profile{Name: "exec-stream", Provider: query.ProviderConfig{
+				Type: "exec", Options: printf(output, map[string]any{"format": "ndjson"}),
+			}}
+			var rows []query.Row
+			var gotTruncated bool
+			for page, err := range query.ExecutePages(context.New(), profile, query.PageRequest{Limit: 1, Ceiling: 1, ReadAll: true}) {
+				Expect(err).NotTo(HaveOccurred())
+				rows = append(rows, page.Rows...)
+				gotTruncated = gotTruncated || page.Truncated
+			}
+			Expect(rows).To(Equal([]query.Row{{"name": "dev"}}))
+			Expect(gotTruncated).To(Equal(truncated))
+		},
+		Entry("at the ceiling", "{\"name\":\"dev\"}\n", false),
+		Entry("above the ceiling", ndjsonOutput, true),
+	)
 
 	DescribeTable("parses stdout into rows",
 		func(options map[string]any, names []string) {

@@ -74,6 +74,7 @@ type Exec struct {
 
 	PassthroughEnv   []string
 	SuccessExitCodes []int
+	CaptureLimit     int
 	DisplayPath      string
 	DisplayArgs      []string
 
@@ -165,6 +166,7 @@ func RunCmd(ctx context.Context, exec Exec, cmd *osExec.Cmd) (*ExecDetails, erro
 	result, runErr := setup.Run(ctx, cmd, RunOptions{
 		Wrap:             exec.Wrap,
 		SuccessExitCodes: exec.SuccessExitCodes,
+		CaptureLimit:     exec.CaptureLimit,
 		DisplayPath:      exec.DisplayPath,
 		DisplayArgs:      exec.DisplayArgs,
 	})
@@ -177,6 +179,7 @@ type RunOptions struct {
 	// the prepared environment.
 	Wrap             WrapFunc
 	SuccessExitCodes []int
+	CaptureLimit     int
 	DisplayPath      string
 	DisplayArgs      []string
 }
@@ -202,6 +205,7 @@ func (s *SetupResult) Run(ctx context.Context, cmd *osExec.Cmd, opts RunOptions)
 		env:              env,
 		sensitiveValues:  s.sensitiveValues,
 		successExitCodes: opts.SuccessExitCodes,
+		captureLimit:     opts.CaptureLimit,
 		displayPath:      opts.DisplayPath,
 		displayArgs:      opts.DisplayArgs,
 	})
@@ -255,6 +259,7 @@ type commandContext struct {
 	env              []string
 	sensitiveValues  []string
 	successExitCodes []int
+	captureLimit     int
 	displayPath      string
 	displayArgs      []string
 	envs             []string
@@ -278,6 +283,9 @@ func runCmd(ctx context.Context, command *commandContext) (*ExecDetails, error) 
 		WithStdin(command.cmd.Stdin).
 		WithLogger(logger.NewWithWriter(io.Discard)).
 		Stream(stdoutLive, stderrLive)
+	if command.captureLimit > 0 {
+		process.WithCaptureLimit(command.captureLimit)
+	}
 
 	processResult, executionErr := runProcess(ctx, process)
 	closeErr := closeRedactors(stdoutLive, stderrLive)

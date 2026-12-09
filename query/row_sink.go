@@ -2,6 +2,7 @@ package query
 
 import (
 	gocontext "context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -126,7 +127,11 @@ func drainToSink(ctx context.Context, p Profile, req ProviderRequest, attached *
 	}
 	for page, err := range pages {
 		if err != nil {
-			return drainedPages{}, err
+			if !drain.opened {
+				return drainedPages{}, err
+			}
+			drain.drained.Truncated = true
+			return drain.drained, errors.Join(err, drain.sink.Close(gocontext.WithoutCancel(ctx), true))
 		}
 		if err := drain.add(ctx, page); err != nil {
 			return drainedPages{}, err

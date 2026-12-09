@@ -150,7 +150,7 @@ func executeResolved(ctx context.Context, p Profile, resolved map[string]any, fi
 		drained, err = drainPages(ctx, p, req)
 	}
 	operation.Finish(max(len(drained.Rows), int(drained.RowCount)), err)
-	if err != nil {
+	if err != nil && !drained.Recorded {
 		return nil, err
 	}
 
@@ -160,6 +160,9 @@ func executeResolved(ctx context.Context, p Profile, resolved map[string]any, fi
 		if result.Columns == nil {
 			result.Columns = recordedColumns(p, nil)
 		}
+	}
+	if err != nil {
+		return result, err
 	}
 	if len(req.MetricMetadata.Sources) > 0 || len(req.MetricMetadata.Notices) > 0 {
 		result.Metrics = req.MetricMetadata
