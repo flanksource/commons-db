@@ -74,7 +74,7 @@ var _ = Describe("provisioned ephemeral databases", Label("integration"), Ordere
 
 	BeforeAll(func() {
 		var err error
-		adminURL, err = startSharedEmbedded("")
+		adminURL, err = integrationAdminURL()
 		Expect(err).NotTo(HaveOccurred())
 	})
 
