@@ -2,9 +2,11 @@ package git
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,16 +26,13 @@ type githubInstallation struct {
 	repositoryIDs readcache.Cache
 	id            int64
 
-	mu     sync.Mutex
-	tokens map[githubInstallationScope]githubInstallationToken
-}
-
-type githubInstallationScope struct {
-	repositoryID   int64
-	readPermission string
+	mu sync.Mutex
+	// tokens caches minted tokens by their JSON-encoded request.
+	tokens map[string]githubInstallationToken
 }
 
 type githubInstallationTokenRequest struct {
+	Repositories  []string          `json:"repositories,omitempty"`
 	RepositoryIDs []int64           `json:"repository_ids,omitempty"`
 	Permissions   map[string]string `json:"permissions,omitempty"`
 }
@@ -41,6 +40,62 @@ type githubInstallationTokenRequest struct {
 type githubInstallationToken struct {
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// GitHubAppTokenScope limits the installation tokens a GitHubAppTokenSource
+// mints. Repositories are names without the owner; RepositoryIDs are numeric
+// IDs. Permissions maps a GitHub App permission, such as "contents", to
+// "read" or "write". An empty field leaves that limit to the installation's
+// grant, so the zero scope mints tokens with the installation's full access.
+type GitHubAppTokenScope struct {
+	Repositories  []string
+	RepositoryIDs []int64
+	Permissions   map[string]string
+}
+
+// GitHubAppTokenSource returns a token source for a hydrated github
+// connection with properties.authType github-app. Each call returns a current
+// installation token limited to scope, minting one only when the cached token
+// expires within five minutes. It is safe for concurrent use, and its result
+// has the type of ClientOptions.TokenSource.
+func GitHubAppTokenSource(conn models.Connection, scope GitHubAppTokenScope) (func(context.Context) (string, error), error) {
+	if conn.Type != models.ConnectionTypeGithub || conn.Properties["authType"] != "github-app" {
+		return nil, fmt.Errorf("connection %q is not a GitHub App connection", conn.Name)
+	}
+	request := githubInstallationTokenRequest{
+		Repositories:  slices.Sorted(slices.Values(scope.Repositories)),
+		RepositoryIDs: slices.Sorted(slices.Values(scope.RepositoryIDs)),
+	}
+	for _, name := range request.Repositories {
+		if name == "" || strings.ContainsAny(name, "/\\") {
+			return nil, fmt.Errorf("GitHub App token scope repository %q must be a repository name without its owner", name)
+		}
+	}
+	for _, id := range request.RepositoryIDs {
+		if id <= 0 {
+			return nil, fmt.Errorf("GitHub App token scope repository ID %d must be positive", id)
+		}
+	}
+	if len(scope.Permissions) > 0 {
+		request.Permissions = make(map[string]string, len(scope.Permissions))
+		for permission, access := range scope.Permissions {
+			if permission == "" || access == "" {
+				return nil, fmt.Errorf("GitHub App token scope permission %q needs a name and an access level", permission)
+			}
+			request.Permissions[permission] = access
+		}
+	}
+	connScope, err := ScopeOf(conn)
+	if err != nil {
+		return nil, err
+	}
+	installation, err := newGitHubInstallation(conn, restClientOptions{
+		Provider: conn.Type, BaseURL: connScope.API.String(), TLS: TLS{InsecureSkipVerify: conn.InsecureTLS},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) (string, error) { return installation.token(ctx, request) }, nil
 }
 
 func newGitHubInstallation(conn models.Connection, options restClientOptions) (*githubInstallation, error) {
@@ -71,7 +126,7 @@ func newGitHubInstallation(conn models.Connection, options restClientOptions) (*
 	installation := &githubInstallation{
 		api: api, id: installationID,
 		repositoryIDs: readcache.Cache{Store: &readcache.Memory{}},
-		tokens:        make(map[githubInstallationScope]githubInstallationToken),
+		tokens:        make(map[string]githubInstallationToken),
 	}
 	options.Client.TokenSource = installation.metadataToken
 	installation.metadata, err = newRESTClient(options)
@@ -82,7 +137,7 @@ func newGitHubInstallation(conn models.Connection, options restClientOptions) (*
 }
 
 func (i *githubInstallation) metadataToken(ctx context.Context) (string, error) {
-	return i.token(ctx, githubInstallationScope{readPermission: "metadata"})
+	return i.token(ctx, githubInstallationTokenRequest{Permissions: map[string]string{"metadata": "read"}})
 }
 
 func (i *githubInstallation) repositoryToken(ctx context.Context, repo RepoURL, readOnly bool) (string, error) {
@@ -90,11 +145,11 @@ func (i *githubInstallation) repositoryToken(ctx context.Context, repo RepoURL, 
 	if err != nil {
 		return "", err
 	}
-	scope := githubInstallationScope{repositoryID: id}
+	request := githubInstallationTokenRequest{RepositoryIDs: []int64{id}}
 	if readOnly {
-		scope.readPermission = "contents"
+		request.Permissions = map[string]string{"contents": "read"}
 	}
-	return i.token(ctx, scope)
+	return i.token(ctx, request)
 }
 
 func (i *githubInstallation) apiToken(ctx context.Context, target *url.URL) (string, error) {
@@ -123,7 +178,7 @@ func (i *githubInstallation) apiToken(ctx context.Context, target *url.URL) (str
 		if err != nil || id <= 0 {
 			return "", fmt.Errorf("GitHub App API request has an invalid repository ID")
 		}
-		return i.token(ctx, githubInstallationScope{repositoryID: id})
+		return i.token(ctx, githubInstallationTokenRequest{RepositoryIDs: []int64{id}})
 	}
 	return "", fmt.Errorf("GitHub App API request does not identify a repository")
 }
@@ -150,23 +205,19 @@ func (i *githubInstallation) repositoryID(ctx context.Context, owner, name strin
 	return strconv.ParseInt(string(id), 10, 64)
 }
 
-func (i *githubInstallation) token(ctx context.Context, scope githubInstallationScope) (string, error) {
+func (i *githubInstallation) token(ctx context.Context, request githubInstallationTokenRequest) (string, error) {
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		return "", err
+	}
+	key := string(encoded)
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if cached := i.tokens[scope]; time.Until(cached.ExpiresAt) > installationTokenRefreshMargin {
+	if cached := i.tokens[key]; time.Until(cached.ExpiresAt) > installationTokenRefreshMargin {
 		return cached.Token, nil
-	}
-	request := githubInstallationTokenRequest{}
-	if scope.repositoryID > 0 {
-		request.RepositoryIDs = []int64{scope.repositoryID}
-	} else if scope.readPermission != "metadata" {
-		return "", fmt.Errorf("GitHub App operation token requires a repository ID")
-	}
-	if scope.readPermission != "" {
-		request.Permissions = map[string]string{scope.readPermission: "read"}
 	}
 	var minted githubInstallationToken
 	path := fmt.Sprintf("/app/installations/%d/access_tokens", i.id)
@@ -177,11 +228,11 @@ func (i *githubInstallation) token(ctx context.Context, scope githubInstallation
 	if strings.TrimSpace(minted.Token) == "" || !minted.ExpiresAt.After(now) {
 		return "", fmt.Errorf("GitHub App installation %d returned an empty or expired token", i.id)
 	}
-	for scope, cached := range i.tokens {
+	for key, cached := range i.tokens {
 		if !cached.ExpiresAt.After(now) {
-			delete(i.tokens, scope)
+			delete(i.tokens, key)
 		}
 	}
-	i.tokens[scope] = minted
+	i.tokens[key] = minted
 	return minted.Token, nil
 }
