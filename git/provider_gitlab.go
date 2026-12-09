@@ -163,11 +163,17 @@ func (p *gitlabProvider) userIDs(ctx context.Context, usernames []string) ([]int
 }
 
 func (p *gitlabProvider) GetPullRequest(ctx context.Context, repo RepoURL, number int) (PullRequest, error) {
-	var mr gitlabMergeRequest
-	if _, err := p.api.do(ctx, restRequest{Method: http.MethodGet, Endpoint: p.mrEndpoint(repo, fmt.Sprintf("/%d", number)), Out: &mr}); err != nil {
+	mr, err := p.getMergeRequest(ctx, repo, number)
+	if err != nil {
 		return PullRequest{}, err
 	}
 	return p.pullRequest(ctx, repo, mr)
+}
+
+func (p *gitlabProvider) getMergeRequest(ctx context.Context, repo RepoURL, number int) (gitlabMergeRequest, error) {
+	var mr gitlabMergeRequest
+	_, err := p.api.do(ctx, restRequest{Method: http.MethodGet, Endpoint: p.mrEndpoint(repo, fmt.Sprintf("/%d", number)), Out: &mr})
+	return mr, err
 }
 
 func (p *gitlabProvider) ListPullRequestActivity(ctx context.Context, repo RepoURL, number int) ([]PullRequestActivity, error) {
@@ -305,9 +311,13 @@ func (p *gitlabProvider) SetCommitStatus(ctx context.Context, repo RepoURL, sha 
 	if err != nil {
 		return err
 	}
-	body := status.optionalFields(map[string]any{"state": state, "name": status.Context}, "description", "target_url")
+	body := gitlabStatusBody(status, state)
 	_, err = p.api.do(ctx, restRequest{Method: http.MethodPost, Endpoint: p.projectEndpoint(repo, "/statuses/"+url.PathEscape(sha)), Body: body})
 	return err
+}
+
+func gitlabStatusBody(status CommitStatus, state string) map[string]any {
+	return status.optionalFields(map[string]any{"state": state, "name": status.Context}, "description", "target_url")
 }
 
 // CommentPullRequest adds a merge request note and returns the merge

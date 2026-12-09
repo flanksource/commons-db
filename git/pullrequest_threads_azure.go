@@ -211,23 +211,12 @@ func (p *azureProvider) threadChange(ctx context.Context, repo RepoURL, number i
 	if pull.LastMergeSourceCommit.CommitID != request.HeadSHA {
 		return nil, fmt.Errorf("%w: its head is %s, not %s", ErrThreadTargetMoved, pull.LastMergeSourceCommit.CommitID, request.HeadSHA)
 	}
-	var iterations struct {
-		Value []struct {
-			ID     int `json:"id"`
-			Source struct {
-				ID string `json:"commitId"`
-			} `json:"sourceRefCommit"`
-			Common struct {
-				ID string `json:"commitId"`
-			} `json:"commonRefCommit"`
-		} `json:"value"`
-	}
-	path := fmt.Sprintf("/%d/iterations", number)
-	if _, err := p.api.do(ctx, restRequest{Method: http.MethodGet, Endpoint: p.pullEndpoint(repo, path), Out: &iterations}); err != nil {
+	iterations, err := p.pullIterations(ctx, repo, number)
+	if err != nil {
 		return nil, err
 	}
 	iteration := 0
-	for _, candidate := range iterations.Value {
+	for _, candidate := range iterations {
 		if candidate.Source.ID == request.HeadSHA && candidate.Common.ID == request.BaseSHA && candidate.ID > iteration {
 			iteration = candidate.ID
 		}
@@ -235,6 +224,7 @@ func (p *azureProvider) threadChange(ctx context.Context, repo RepoURL, number i
 	if iteration == 0 {
 		return nil, fmt.Errorf("%w: no iteration has head %s and base %s", ErrThreadTargetMoved, request.HeadSHA, request.BaseSHA)
 	}
+	path := fmt.Sprintf("/%d/iterations", number)
 	want := "/" + strings.TrimPrefix(request.Path, "/")
 	for skip := 0; ; {
 		var changes struct {

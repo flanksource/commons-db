@@ -255,6 +255,25 @@ func (p *azureProvider) pullEndpoint(repo RepoURL, suffix string) string {
 	return p.repoEndpoint(repo, "/pullrequests"+suffix)
 }
 
+type azurePullIteration struct {
+	ID     int `json:"id"`
+	Source struct {
+		ID string `json:"commitId"`
+	} `json:"sourceRefCommit"`
+	Common struct {
+		ID string `json:"commitId"`
+	} `json:"commonRefCommit"`
+}
+
+func (p *azureProvider) pullIterations(ctx context.Context, repo RepoURL, number int) ([]azurePullIteration, error) {
+	var result struct {
+		Value []azurePullIteration `json:"value"`
+	}
+	endpoint := p.pullEndpoint(repo, fmt.Sprintf("/%d/iterations", number))
+	_, err := p.api.do(ctx, restRequest{Method: http.MethodGet, Endpoint: endpoint, Out: &result})
+	return result.Value, err
+}
+
 func (p *azureProvider) repoEndpoint(repo RepoURL, suffix string) string {
 	return p.endpoint("/" + url.PathEscape(repo.Project) + "/_apis/git/repositories/" + url.PathEscape(repo.Name) + suffix)
 }
@@ -343,13 +362,17 @@ func (p *azureProvider) SetCommitStatus(ctx context.Context, repo RepoURL, sha s
 	if err != nil {
 		return err
 	}
+	body := azureStatusBody(status, state)
+	_, err = p.api.do(ctx, restRequest{Method: http.MethodPost, Endpoint: p.repoEndpoint(repo, "/commits/"+url.PathEscape(sha)+"/statuses"), Body: body})
+	return err
+}
+
+func azureStatusBody(status CommitStatus, state string) map[string]any {
 	statusContext := map[string]string{"name": status.Context}
 	if slash := strings.LastIndex(status.Context, "/"); slash > 0 && slash < len(status.Context)-1 {
 		statusContext = map[string]string{"genre": status.Context[:slash], "name": status.Context[slash+1:]}
 	}
-	body := status.optionalFields(map[string]any{"state": state, "context": statusContext}, "description", "targetUrl")
-	_, err = p.api.do(ctx, restRequest{Method: http.MethodPost, Endpoint: p.repoEndpoint(repo, "/commits/"+url.PathEscape(sha)+"/statuses"), Body: body})
-	return err
+	return status.optionalFields(map[string]any{"state": state, "context": statusContext}, "description", "targetUrl")
 }
 
 // CommentPullRequest starts an active comment thread and returns the pull
