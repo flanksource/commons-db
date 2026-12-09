@@ -92,7 +92,7 @@ type sinkDrain struct {
 	limit     int
 	maxRows   int
 	opened    bool
-	// full is set once the rows held reach maxRows below the threshold.
+	// full is set when continuing would exceed the active row limit.
 	full    bool
 	drained drainedPages
 }
@@ -205,11 +205,11 @@ func (d *sinkDrain) hold(page Page) {
 	if page.Styles != nil {
 		d.drained.Styles = append(d.drained.Styles, page.Styles...)
 	}
-	if d.maxRows <= 0 || len(d.drained.Rows) < d.maxRows {
+	if d.maxRows <= 0 || len(d.drained.Rows) < d.maxRows || len(d.drained.Rows) == d.maxRows && !page.HasMore {
 		return
 	}
 	d.full = true
-	d.drained.Truncated = d.drained.Truncated || len(d.drained.Rows) > d.maxRows || page.HasMore
+	d.drained.Truncated = true
 	d.drained.Rows = d.drained.Rows[:d.maxRows]
 	if len(d.drained.Styles) > d.maxRows {
 		d.drained.Styles = d.drained.Styles[:d.maxRows]

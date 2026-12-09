@@ -15,20 +15,6 @@ import (
 
 type stderrKey struct{}
 
-type diagnosticTail []byte
-
-func (d *diagnosticTail) Write(chunk []byte) (int, error) {
-	if len(chunk) >= maxReportedStderr {
-		*d = append((*d)[:0], chunk[len(chunk)-maxReportedStderr:]...)
-		return len(chunk), nil
-	}
-	if excess := len(*d) + len(chunk) - maxReportedStderr; excess > 0 {
-		*d = (*d)[:copy(*d, (*d)[excess:])]
-	}
-	*d = append(*d, chunk...)
-	return len(chunk), nil
-}
-
 // WithStderr forwards redacted command diagnostics to the host.
 func WithStderr(ctx context.Context, writer io.Writer) context.Context {
 	return ctx.WithValue(stderrKey{}, writer)
