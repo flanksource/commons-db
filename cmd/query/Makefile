@@ -4,14 +4,20 @@ PNPM ?= pnpm
 UI_BUILD_MODE ?= production
 UI_ASSET_REF ?= HEAD
 
-.PHONY: build install lint test ui-build ui-install ui-fetch
+.PHONY: build install lint test ui-build ui-install ui-fetch ui-cache
 
 build:
 	mkdir -p $(BIN_DIR)
-	go build -trimpath -o $(BIN_DIR)/query .
+	@set -e; \
+		pin=$$(go run ./internal/webassetprep); \
+		test -n "$$pin"; \
+		go build -trimpath -ldflags "$(LDFLAGS) -X github.com/flanksource/commons-db/cmd/query/www.localAssetPin=$$pin" -o $(BIN_DIR)/query .
 
 install:
-	go install -trimpath .
+	@set -e; \
+		pin=$$(go run ./internal/webassetprep); \
+		test -n "$$pin"; \
+		go install -trimpath -ldflags "$(LDFLAGS) -X github.com/flanksource/commons-db/cmd/query/www.localAssetPin=$$pin" .
 
 lint:
 	go vet ./...
@@ -29,3 +35,6 @@ ui-install:
 
 ui-fetch:
 	@PNPM="$(PNPM)" node $(ROOT)/.github/scripts/query-assets.mjs fetch "$(UI_ASSET_REF)"
+
+ui-cache:
+	@go run ./internal/webassetprep

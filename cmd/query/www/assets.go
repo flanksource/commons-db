@@ -1,14 +1,21 @@
 package www
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/flanksource/commons-db/cmd/query/internal/webasset"
+	"github.com/flanksource/deps/pkg/webassets"
 )
 
 var embeddedAssets fs.FS
+var localAssetPin string
 
 func queryAssets() (fs.FS, error) {
 	if dir, ok := os.LookupEnv("QUERY_ASSETS_DIR"); ok {
@@ -17,12 +24,21 @@ func queryAssets() (fs.FS, error) {
 	if embeddedAssets != nil {
 		return fs.Sub(embeddedAssets, "dist")
 	}
-	if _, err := os.Stat("cmd/query/www/package.json"); err == nil {
-		return openBundle("cmd/query/www/dist")
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("locate query assets: %w", err)
+	pkg := webasset.Package
+	if localAssetPin != "" {
+		var ok bool
+		pkg.Version, pkg.Integrity, ok = strings.Cut(localAssetPin, ",")
+		if !ok || pkg.Version == "" || pkg.Integrity == "" {
+			return nil, fmt.Errorf("invalid query web asset pin in this binary")
+		}
 	}
-	return openBundle("www/dist")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	bundle, err := webassets.OpenLocal(pkg, webassets.Options{Context: ctx, RecoveryTag: "latest"})
+	if err != nil {
+		return nil, fmt.Errorf("resolve query web assets from the active pnpm store: %w", err)
+	}
+	return bundle.Files, nil
 }
 
 func openBundle(dir string) (fs.FS, error) {
