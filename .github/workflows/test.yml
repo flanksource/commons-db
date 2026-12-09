@@ -9,7 +9,7 @@ on:
 permissions: read-all
 
 env:
-  DEPS_START_VERSION: v1.0.42
+  DEPS_START_VERSION: v1.0.60
 
 jobs:
   # One invocation for the whole repo. Gavel discovers every project root, so a
