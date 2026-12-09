@@ -2,6 +2,7 @@ package shell
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -13,7 +14,6 @@ const redactedValue = "[REDACTED]"
 type redactingWriter struct {
 	destination io.Writer
 	secrets     [][]byte
-	maxLength   int
 	pending     []byte
 }
 
@@ -27,20 +27,9 @@ type redactingReadCloser struct {
 func newRedactingWriter(destination io.Writer, values []string) *redactingWriter {
 	writer := &redactingWriter{destination: destination}
 	for _, value := range uniqueValues(values) {
-		secret := []byte(value)
-		writer.secrets = append(writer.secrets, secret)
-		if len(secret) > writer.maxLength {
-			writer.maxLength = len(secret)
-		}
+		writer.secrets = append(writer.secrets, []byte(value))
 	}
 	return writer
-}
-
-func redactingWriterFor(destination io.Writer, values []string) io.Writer {
-	if destination == nil {
-		return nil
-	}
-	return newRedactingWriter(destination, values)
 }
 
 func newRedactingReadCloser(source io.ReadCloser, values []string) io.ReadCloser {
@@ -74,52 +63,77 @@ func (r *redactingReadCloser) Close() error {
 }
 
 func (w *redactingWriter) Write(input []byte) (int, error) {
-	w.pending = append(w.pending, input...)
-	if w.maxLength == 0 {
-		_, err := w.destination.Write(w.pending)
-		w.pending = nil
-		return len(input), err
+	if len(w.secrets) == 0 {
+		return w.destination.Write(input)
 	}
-	for len(w.pending) >= w.maxLength {
-		matched := false
-		for _, secret := range w.secrets {
-			if bytes.HasPrefix(w.pending, secret) {
-				if _, err := io.WriteString(w.destination, redactedValue); err != nil {
-					return len(input), err
-				}
-				w.pending = w.pending[len(secret):]
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			if _, err := w.destination.Write(w.pending[:1]); err != nil {
-				return len(input), err
-			}
-			w.pending = w.pending[1:]
-		}
+	data := input
+	if len(w.pending) > 0 {
+		data = append(w.pending, input...)
 	}
-	return len(input), nil
+	return len(input), w.flush(data, false)
 }
 
 func (w *redactingWriter) Close() error {
-	if len(w.pending) == 0 {
-		return nil
+	return w.flush(w.pending, true)
+}
+
+func (w *redactingWriter) flush(data []byte, final bool) error {
+	var output []byte
+	start, end := 0, 0
+	for end < len(data) {
+		matched, partial := w.match(data[end:], final)
+		if partial {
+			break
+		}
+		if matched == 0 {
+			end++
+			continue
+		}
+		output = append(output, data[start:end]...)
+		output = append(output, redactedValue...)
+		end += matched
+		start = end
 	}
-	_, err := io.WriteString(w.destination, redactText(string(w.pending), byteValues(w.secrets)))
-	w.pending = nil
+	if start == 0 {
+		output = data[:end]
+	} else {
+		output = append(output, data[start:end]...)
+	}
+	var err error
+	if len(output) > 0 {
+		var written int
+		written, err = w.destination.Write(output)
+		if err == nil && written < len(output) {
+			err = io.ErrShortWrite
+		}
+	}
+	w.pending = append(w.pending[:0], data[end:]...)
 	return err
 }
 
+func (w *redactingWriter) match(data []byte, final bool) (int, bool) {
+	for _, secret := range w.secrets {
+		if bytes.HasPrefix(data, secret) {
+			return len(secret), false
+		}
+		// A longer match can still take precedence over a shorter value.
+		if !final && bytes.HasPrefix(secret, data) {
+			return 0, true
+		}
+	}
+	return 0, false
+}
+
 func closeRedactors(writers ...io.Writer) error {
+	var errs []error
 	for _, writer := range writers {
 		if closer, ok := writer.(*redactingWriter); ok {
 			if err := closer.Close(); err != nil {
-				return fmt.Errorf("flush redacted output: %w", err)
+				errs = append(errs, fmt.Errorf("flush redacted output: %w", err))
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func redactText(value string, secrets []string) string {
@@ -148,13 +162,5 @@ func uniqueValues(values []string) []string {
 		result = append(result, value)
 	}
 	sort.Slice(result, func(i, j int) bool { return len(result[i]) > len(result[j]) })
-	return result
-}
-
-func byteValues(values [][]byte) []string {
-	result := make([]string, len(values))
-	for index, value := range values {
-		result[index] = string(value)
-	}
 	return result
 }

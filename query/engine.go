@@ -248,8 +248,9 @@ func drainPages(ctx context.Context, p Profile, req ProviderRequest) (drainedPag
 		drained.Truncated = drained.Truncated || page.Truncated
 		drained.Rows = append(drained.Rows, page.Rows...)
 		drained.Batches = append(drained.Batches, page.Batches...)
-		if maxRows > 0 && len(drained.Rows) >= maxRows {
-			drained.Truncated = drained.Truncated || len(drained.Rows) > maxRows || page.HasMore
+		// At an exact fit, keep reading any terminal provider error.
+		if maxRows > 0 && (len(drained.Rows) > maxRows || len(drained.Rows) == maxRows && page.HasMore) {
+			drained.Truncated = true
 			drained.Rows = drained.Rows[:maxRows]
 			break
 		}

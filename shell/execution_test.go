@@ -147,6 +147,24 @@ var _ = Describe("Shell execution", func() {
 		Expect(liveStderr.String()).To(Equal("[REDACTED]"))
 	})
 
+	It("keeps bounded tails of redacted stdout and stderr without limiting their live output", func() {
+		const sensitiveValue = "long-secret"
+		var liveStdout bytes.Buffer
+		command := exec.Command("sh", "-c", `printf 'stdout:%s' "$SHELL_TOKEN"; printf 'stderr:%s' "$SHELL_TOKEN" >&2`)
+		command.Stdout = &liveStdout
+		details, err := RunCmd(shellContext(stdcontext.Background()), Exec{
+			Chroot:       GinkgoT().TempDir(),
+			BaseDir:      GinkgoT().TempDir(),
+			CaptureLimit: len(redactedValue),
+			EnvVars:      []types.EnvVar{{Name: "SHELL_TOKEN", ValueStatic: sensitiveValue}},
+		}, command)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect([]string{details.Stdout, details.Stderr, liveStdout.String()}).To(Equal([]string{
+			redactedValue, redactedValue, "stdout:" + redactedValue,
+		}))
+	})
+
 	It("does not expose resolved environment values in errors or logs", func() {
 		const sensitiveValue = "failing-command-sensitive-value"
 		var logOutput bytes.Buffer

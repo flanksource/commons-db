@@ -2,6 +2,7 @@ package query_test
 
 import (
 	gocontext "context"
+	"errors"
 	"iter"
 
 	"github.com/flanksource/commons-db/context"
@@ -59,8 +60,9 @@ func (w *wholeProvider) Execute(context.Context, query.ProviderRequest) ([]query
 // programProvider answers like a SQL program: one page whose rows are its
 // last result set, beside the batches that returned them.
 type programProvider struct {
-	typ  string
-	rows []query.Row
+	typ         string
+	rows        []query.Row
+	terminalErr error
 }
 
 func (p *programProvider) Type() string                  { return p.typ }
@@ -71,7 +73,9 @@ func (p *programProvider) Execute(context.Context, query.ProviderRequest) ([]que
 
 func (p *programProvider) Pages(context.Context, query.ProviderRequest, query.PageRequest) iter.Seq2[query.Page, error] {
 	return func(yield func(query.Page, error) bool) {
-		yield(query.Page{Rows: p.rows, Batches: []query.BatchResult{{Index: 1, Run: 1, ResultSets: [][]query.Row{p.rows}}}}, nil)
+		if yield(query.Page{Rows: p.rows, Batches: []query.BatchResult{{Index: 1, Run: 1, ResultSets: [][]query.Row{p.rows}}}}, nil) && p.terminalErr != nil {
+			yield(query.Page{}, p.terminalErr)
+		}
 	}
 }
 
@@ -153,6 +157,20 @@ var _ = Describe("WithRowSink", func() {
 
 		Expect(err).ToNot(HaveOccurred())
 		Expect([]any{len(result.Rows), result.Truncated, result.Recorded, sink.opened}).To(Equal([]any{20, true, false, 0}))
+	})
+
+	It("returns a terminal error at maxExportRows below the recording threshold", func() {
+		const ceiling = 20
+		terminalErr := errors.New("provider failed after yielding its final page")
+		query.RegisterProvider(&programProvider{typ: "sink-terminal-error", rows: rows(ceiling), terminalErr: terminalErr})
+		profile := sinkProfile("sink-terminal-error")
+		profile.Limits.MaxExportRows = ceiling
+		sink := &collectingSink{}
+
+		_, err := query.Execute(query.WithRowSink(ctx, sink, query.RowSinkOptions{Threshold: 100}), profile)
+
+		Expect(err).To(MatchError(terminalErr))
+		Expect(sink.opened).To(BeZero())
 	})
 
 	It("bounds the read at Limit before the threshold decides, in both modes", func() {

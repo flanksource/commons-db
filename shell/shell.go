@@ -273,8 +273,8 @@ func runCmd(ctx context.Context, command *commandContext) (*ExecDetails, error) 
 	displayPath, displayArgs := command.display()
 	ctx.Logger.V(3).Infof("running: %s %v", displayPath, displayArgs)
 
-	stdoutLive := redactingWriterFor(command.cmd.Stdout, command.sensitiveValues)
-	stderrLive := redactingWriterFor(command.cmd.Stderr, command.sensitiveValues)
+	stdout, stdoutTail := newCommandOutput(command.cmd.Stdout, command.sensitiveValues, command.captureLimit)
+	stderr, stderrTail := newCommandOutput(command.cmd.Stderr, command.sensitiveValues, command.captureLimit)
 	process := clickyexec.NewExec(command.cmd.Path, command.cmd.Args[1:]...).
 		WithoutShell().
 		WithCwd(command.mountPoint).
@@ -282,16 +282,17 @@ func runCmd(ctx context.Context, command *commandContext) (*ExecDetails, error) 
 		WithProcessGroup().
 		WithStdin(command.cmd.Stdin).
 		WithLogger(logger.NewWithWriter(io.Discard)).
-		Stream(stdoutLive, stderrLive)
+		Stream(stdout, stderr)
 	if command.captureLimit > 0 {
-		process.WithCaptureLimit(command.captureLimit)
+		// The streamed tails capture after redaction. Minimize Clicky's unused raw snapshots.
+		process.WithCaptureLimit(1)
 	}
 
 	processResult, executionErr := runProcess(ctx, process)
-	closeErr := closeRedactors(stdoutLive, stderrLive)
+	closeErr := closeRedactors(stdout, stderr)
 	result := ExecDetails{
-		Stdout:   strings.TrimSpace(redactText(processResult.Stdout, command.sensitiveValues)),
-		Stderr:   strings.TrimSpace(redactText(processResult.Stderr, command.sensitiveValues)),
+		Stdout:   stdoutTail.capture(processResult.Stdout, command.sensitiveValues),
+		Stderr:   stderrTail.capture(processResult.Stderr, command.sensitiveValues),
 		ExitCode: processResult.ExitCode,
 		Path:     displayPath,
 		Args:     displayArgs,
