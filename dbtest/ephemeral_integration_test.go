@@ -50,16 +50,19 @@ func TestReleaseInBackgroundHelper(t *testing.T) {
 	os.Exit(0)
 }
 
+func integrationAdminURL() (string, error) {
+	if adminURL := os.Getenv(EnvURL); adminURL != "" {
+		return adminURL, nil
+	}
+	return startSharedEmbedded("")
+}
+
 var _ = Describe("pooled ephemeral databases", Label("integration"), Ordered, func() {
 	var adminURL string
 
 	BeforeAll(func() {
-		adminURL = os.Getenv(EnvURL)
-		if adminURL != "" {
-			return
-		}
 		var err error
-		adminURL, err = startSharedEmbedded("")
+		adminURL, err = integrationAdminURL()
 		Expect(err).NotTo(HaveOccurred())
 	})
 
