@@ -217,6 +217,13 @@ func (p *githubProvider) githubStatuses(ctx context.Context, repo RepoURL, sha s
 }
 
 func (p *gitlabProvider) PullRequestChecks(ctx context.Context, repo RepoURL, pr PullRequest) ([]PullRequestCheck, error) {
+	if pr.HeadRepository != repo.Owner+"/"+repo.Name {
+		var err error
+		repo, err = repo.SourceRepository(pr.HeadRepository)
+		if err != nil {
+			return nil, fmt.Errorf("gitlab merge request !%d source project: %w", pr.Number, err)
+		}
+	}
 	checks := []PullRequestCheck{}
 	for page := 1; ; page++ {
 		var statuses []struct {
