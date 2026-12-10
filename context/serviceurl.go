@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -44,7 +45,10 @@ type serviceRef struct {
 	path      string
 	kind      string
 	selector  string
-	query     url.Values
+	// userinfo and query are kept verbatim: they may hold $(username) style
+	// templates the connection templater fills in after expansion.
+	userinfo string
+	query    string
 	// portConflict is set when the authority and ?port= name different ports.
 	portConflict bool
 }
@@ -99,10 +103,11 @@ func parseServiceRef(raw string) (serviceRef, bool) {
 		ref.portConflict = ref.port != "" && ref.port != p
 		ref.port = p
 	}
-	for _, param := range workloadQueryParams {
-		q.Del(param)
+	ref.query = backendQuery(u.RawQuery)
+	if authority, _, _ := strings.Cut(strings.TrimPrefix(raw, u.Scheme+"://"), "/"); strings.Contains(authority, "@") {
+		authority, _, _ = strings.Cut(authority, "?")
+		ref.userinfo = authority[:strings.LastIndex(authority, "@")]
 	}
-	ref.query = q
 
 	// portforward and proxy can target pods by label selector; every other strategy needs a name.
 	bySelector := (ref.strategy == schemePortForward || ref.strategy == schemeProxy) && ref.selector != ""
@@ -125,6 +130,9 @@ func (k Context) expandServiceURL(raw, connType, defaultNS string) (string, erro
 	if ref.portConflict {
 		return "", fmt.Errorf("workload url %q: the authority port and ?port= differ; give the port once", raw)
 	}
+	if ref.userinfo != "" && ref.strategy == schemeProxy {
+		return "", fmt.Errorf("workload url %q: a proxy url authenticates to the apiserver and cannot carry user info", raw)
+	}
 	if ref.namespace = cmp.Or(ref.namespace, defaultNS, k.GetNamespace()); ref.namespace == "" {
 		return "", fmt.Errorf("workload url %q: namespace is required", raw)
 	}
@@ -137,10 +145,14 @@ func (k Context) expandServiceURL(raw, connType, defaultNS string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if len(ref.query) == 0 {
+	if ref.userinfo != "" {
+		scheme, rest, _ := strings.Cut(expanded, "://")
+		expanded = scheme + "://" + ref.userinfo + "@" + rest
+	}
+	if ref.query == "" {
 		return expanded, nil
 	}
-	return expanded + "?" + ref.query.Encode(), nil
+	return expanded + "?" + ref.query, nil
 }
 
 func expandSvcURL(_ Context, w workloadURL) (string, error) {
@@ -263,6 +275,20 @@ func (k Context) ResolveConnectionURL(raw, connType, namespace string) (string, 
 		return "", err
 	}
 	return k.expandServiceURL(strings.TrimSpace(resolved), connType, namespace)
+}
+
+// backendQuery is rawQuery without the workload parameters, every other
+// parameter kept byte for byte so $(...) templates survive expansion.
+func backendQuery(rawQuery string) string {
+	var kept []string
+	for _, param := range strings.Split(rawQuery, "&") {
+		key, _, _ := strings.Cut(param, "=")
+		if param == "" || slices.Contains(workloadQueryParams, key) {
+			continue
+		}
+		kept = append(kept, param)
+	}
+	return strings.Join(kept, "&")
 }
 
 func buildServiceURL(scheme, host, port, path string) string {

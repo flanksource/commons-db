@@ -125,6 +125,17 @@ var _ = ginkgo.Describe("expandServiceURL", func() {
 		Expect(got).To(Equal("postgres://db.prod.svc.cluster.local:5432"))
 	})
 
+	ginkgo.It("keeps the user info and query templates verbatim for the hydration templater", func() {
+		got, err := newCtx().expandServiceURL("svc://$(username):$(password)@db.prod:1433?database=$(properties.database)&kind=service&encrypt=disable", models.ConnectionTypeSQLServer, "")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(got).To(Equal("sqlserver://$(username):$(password)@db.prod.svc.cluster.local:1433?database=$(properties.database)&encrypt=disable"))
+	})
+
+	ginkgo.It("refuses user info on an apiserver proxy url", func() {
+		_, err := newCtx().expandServiceURL("proxy://$(username):$(password)@app.prod:8080", models.ConnectionTypeHTTP, "")
+		Expect(err).To(MatchError(ContainSubstring("cannot carry user info")))
+	})
+
 	ginkgo.It("svc:// falls back to the connection namespace when omitted", func() {
 		got, err := newCtx().expandServiceURL("svc://db:8080/api", models.ConnectionTypeHTTP, "prod")
 		Expect(err).ToNot(HaveOccurred())
