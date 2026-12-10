@@ -34,7 +34,7 @@ func SyncDetached(ctx context.Context, dir, source, sha string) error {
 			return err
 		}
 		if _, err := run(ctx, command{dir: dir, env: env,
-			args: []string{"fetch", "--quiet", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*"}}); err != nil {
+			args: []string{"fetch", "--quiet", "--prune", "--end-of-options", source, "+refs/heads/*:refs/remotes/origin/*"}}); err != nil {
 			return fmt.Errorf("fetch %s into %s: %w", source, dir, err)
 		}
 	}
