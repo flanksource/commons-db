@@ -1,0 +1,1 @@
+{"version":3,"file":"clicky-ui-BUaYH8he.js","names":[],"sources":["../../__vite-optional-peer-dep:@shikijs/langs/css:@flanksource/clicky-ui"],"sourcesContent":["export default {};\nthrow new Error(`Could not resolve \"@shikijs/langs/css\" imported by \"@flanksource/clicky-ui\". Is it installed?`)"],"mappings":"AAAA,IAAA,EAAe,CAAC,EAChB,MAAU,MAAM,+FAA+F"}
