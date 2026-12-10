@@ -136,6 +136,27 @@ var _ = ginkgo.Describe("expandServiceURL", func() {
 		Expect(err).To(MatchError(ContainSubstring("cannot carry user info")))
 	})
 
+	ginkgo.It("keeps resolved credentials out of expansion errors", func() {
+		for _, raw := range []string{"proxy://alice:s3cret@app.prod:8080", "svc://alice:s3cret@db.prod:5432?port=80"} {
+			_, err := newCtx().expandServiceURL(raw, models.ConnectionTypeHTTP, "")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).ToNot(ContainSubstring("s3cret"))
+			Expect(err.Error()).ToNot(ContainSubstring("alice"))
+		}
+	})
+
+	ginkgo.DescribeTable("expands edge-case authorities and queries",
+		func(raw, want string) {
+			got, err := newCtx().expandServiceURL(raw, models.ConnectionTypePostgres, "")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(got).To(Equal(want))
+		},
+		ginkgo.Entry("upper-case scheme keeps user info", "SVC://user:pass@db.prod:5432", "postgres://user:pass@db.prod.svc.cluster.local:5432"),
+		ginkgo.Entry("an @ in the query is not user info", "svc://db.prod?database=a@b", "postgres://db.prod.svc.cluster.local?database=a@b"),
+		ginkgo.Entry("an @ in the path is not user info", "svc://db.prod:5432/a@b", "postgres://db.prod.svc.cluster.local:5432/a@b"),
+		ginkgo.Entry("percent-encoded workload keys are consumed", "svc://db.prod?%6bind=service&encrypt=disable", "postgres://db.prod.svc.cluster.local?encrypt=disable"),
+	)
+
 	ginkgo.It("svc:// falls back to the connection namespace when omitted", func() {
 		got, err := newCtx().expandServiceURL("svc://db:8080/api", models.ConnectionTypeHTTP, "prod")
 		Expect(err).ToNot(HaveOccurred())

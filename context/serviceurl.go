@@ -104,9 +104,15 @@ func parseServiceRef(raw string) (serviceRef, bool) {
 		ref.port = p
 	}
 	ref.query = backendQuery(u.RawQuery)
-	if authority, _, _ := strings.Cut(strings.TrimPrefix(raw, u.Scheme+"://"), "/"); strings.Contains(authority, "@") {
-		authority, _, _ = strings.Cut(authority, "?")
-		ref.userinfo = authority[:strings.LastIndex(authority, "@")]
+	// The scheme is matched by "://" because u.Scheme is lowercased; an "@" only
+	// counts as userinfo inside the authority, never in the path or query.
+	_, rest, _ := strings.Cut(raw, "://")
+	authority := rest
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		authority = rest[:i]
+	}
+	if i := strings.LastIndex(authority, "@"); i >= 0 {
+		ref.userinfo = authority[:i]
 	}
 
 	// portforward and proxy can target pods by label selector; every other strategy needs a name.
@@ -126,6 +132,11 @@ func (k Context) expandServiceURL(raw, connType, defaultNS string) (string, erro
 	ref, ok := parseServiceRef(raw)
 	if !ok {
 		return raw, nil
+	}
+	// raw is only used in error messages from here on, and a resolved secret may
+	// carry credentials in its user info.
+	if ref.userinfo != "" {
+		raw = strings.Replace(raw, "://"+ref.userinfo+"@", "://REDACTED@", 1)
 	}
 	if ref.portConflict {
 		return "", fmt.Errorf("workload url %q: the authority port and ?port= differ; give the port once", raw)
@@ -283,6 +294,10 @@ func backendQuery(rawQuery string) string {
 	var kept []string
 	for _, param := range strings.Split(rawQuery, "&") {
 		key, _, _ := strings.Cut(param, "=")
+		// Compare the decoded key like url.Values does; a key that does not decode is never a workload parameter.
+		if decoded, err := url.QueryUnescape(key); err == nil {
+			key = decoded
+		}
 		if param == "" || slices.Contains(workloadQueryParams, key) {
 			continue
 		}
