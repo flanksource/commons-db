@@ -1,6 +1,7 @@
 package git
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -94,11 +95,10 @@ func (s *PreparedSource) resolveRevision(ctx context.Context, revision string) e
 	if err := ValidateRevision(revision); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidSource, err)
 	}
-	separator := ".."
-	if strings.Contains(revision, "...") {
-		separator = "..."
+	r, ranged, err := ParseRange(revision)
+	if err != nil {
+		return err
 	}
-	left, right, ranged := strings.Cut(revision, separator)
 	if !ranged {
 		target, err := s.resolveCommit(ctx, revision)
 		if err != nil {
@@ -118,28 +118,21 @@ func (s *PreparedSource) resolveRevision(ctx context.Context, revision string) e
 			s.info.BaseCommit = fields[1]
 		}
 	} else {
-		if left == "" {
-			left = "HEAD"
-		}
-		if right == "" {
-			right = "HEAD"
-		}
-		base, err := s.resolveCommit(ctx, left)
+		base, err := s.resolveCommit(ctx, cmp.Or(r.Base, "HEAD"))
 		if err != nil {
 			return err
 		}
-		target, err := s.resolveCommit(ctx, right)
+		target, err := s.resolveCommit(ctx, cmp.Or(r.Head, "HEAD"))
 		if err != nil {
 			return err
 		}
 		s.info.BaseCommit, s.info.TargetCommit = base, target
-		if separator == "..." {
+		if r.ThreeDot {
 			if err := s.resolveMergeBase(ctx); err != nil {
 				return err
 			}
 		}
 	}
-	var err error
 	s.info.TreeID, err = s.git(ctx, "rev-parse", "--verify", s.info.TargetCommit+"^{tree}")
 	return err
 }
