@@ -282,9 +282,10 @@ func runCmd(ctx context.Context, command *commandContext) (*ExecDetails, error) 
 		WithProcessGroup().
 		WithStdin(command.cmd.Stdin).
 		WithLogger(logger.NewWithWriter(io.Discard)).
-		Stream(stdoutLive, stderrLive)
+		Stream(stdout, stderr)
 	if command.captureLimit > 0 {
-		process.WithCaptureLimit(command.captureLimit)
+		// The streamed tails capture after redaction. Minimize Clicky's unused raw snapshots.
+		process.WithCaptureLimit(1)
 	}
 
 	processResult, executionErr := runProcess(ctx, process)
