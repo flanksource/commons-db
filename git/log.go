@@ -179,28 +179,6 @@ func (c *Cache) readHistory(ctx context.Context, repo *Repository, ref string, o
 	return parseLog(out, parseFiles)
 }
 
-// Compare counts the commits head is ahead of and behind base and finds
-// their merge base; refs without a common ancestor are an error.
-func (c *Cache) readComparison(ctx context.Context, repo *Repository, base, head string) (Comparison, error) {
-	var comparison Comparison
-	err := c.readRefs(ctx, repo, refReadOptions{Refs: []refOn{{repo, base}, {repo, head}}}, func(mirror string, shas []string) error {
-		baseSHA, headSHA := shas[0], shas[1]
-		counts, err := run(ctx, command{dir: mirror, args: []string{"rev-list", "--left-right", "--count", "--end-of-options", baseSHA + "..." + headSHA}})
-		if err != nil {
-			return err
-		}
-		if _, err := fmt.Sscanf(counts, "%d\t%d", &comparison.Behind, &comparison.Ahead); err != nil {
-			return fmt.Errorf("parse rev-list counts %q: %w", counts, err)
-		}
-		if comparison.MergeBase, err = mergeBase(ctx, mirror, baseSHA, headSHA); err != nil {
-			return fmt.Errorf("%s and %s: %w", base, head, err)
-		}
-		return nil
-	})
-
-	return comparison, err
-}
-
 // MergeBaseOptions configures Cache.MergeBase. HeadFrom is the repository
 // Head is read from (e.g. a fork); nil is the base's own.
 type MergeBaseOptions struct {

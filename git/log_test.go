@@ -70,19 +70,34 @@ var _ = Describe("Cache.Log and Cache.Compare", func() {
 		Expect(scoped).To(HaveLen(2))
 	})
 
-	It("compares two refs after a checkout and sees a base that advanced since the last fetch", func(ctx SpecContext) {
+	It("resolves a range after a checkout and sees a base that advanced since the last fetch", func(ctx SpecContext) {
 		checkout, err := cache.Checkout(ctx, repo, git.CheckoutOptions{Ref: "feature"})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(checkout.Release()).To(Succeed())
 
-		comparison, err := cache.Compare(ctx, repo, "main", "feature")
+		threeDot := git.Range{Base: "main", Head: "feature", ThreeDot: true}
+		resolved, err := cache.ResolveRange(ctx, repo, threeDot)
 		Expect(err).ToNot(HaveOccurred())
-		Expect(comparison).To(Equal(git.Comparison{Ahead: 1, Behind: 0, MergeBase: fixture.Main}))
+		Expect(resolved).To(Equal(git.ResolvedRange{Base: fixture.Main, Head: fixture.Feature, BaseTip: fixture.Main, MergeBase: fixture.Main, Ahead: 1}))
 
-		fixture.commitOn(fixtureCommit{Branch: "main", Path: "hotfix.txt", Content: "fix\n", Message: "hotfix"})
-		comparison, err = cache.Compare(ctx, repo, "main", "feature")
+		hotfix := fixture.commitOn(fixtureCommit{Branch: "main", Path: "hotfix.txt", Content: "fix\n", Message: "hotfix"})
+		resolved, err = cache.ResolveRange(ctx, repo, threeDot)
 		Expect(err).ToNot(HaveOccurred())
-		Expect(comparison).To(Equal(git.Comparison{Ahead: 1, Behind: 1, MergeBase: fixture.Main}))
+		Expect(resolved).To(Equal(git.ResolvedRange{Base: fixture.Main, Head: fixture.Feature, BaseTip: hotfix, MergeBase: fixture.Main, Ahead: 1, Behind: 1}))
+
+		resolved, err = cache.ResolveRange(ctx, repo, git.Range{Base: "main", Head: "feature"})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(resolved).To(Equal(git.ResolvedRange{Base: hotfix, Head: fixture.Feature, BaseTip: hotfix, MergeBase: fixture.Main, Ahead: 1, Behind: 1}))
+	})
+
+	It("resolves a pull request's diff from the merge base of its head with its base branch", func(ctx SpecContext) {
+		hotfix := fixture.commitOn(fixtureCommit{Branch: "main", Path: "hotfix.txt", Content: "fix\n", Message: "hotfix"})
+		diff, err := git.PullRequest{Number: 1, Base: "main", HeadSHA: fixture.Feature}.Range()
+		Expect(err).ToNot(HaveOccurred())
+
+		resolved, err := cache.ResolveRange(ctx, repo, diff)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(resolved).To(Equal(git.ResolvedRange{Base: fixture.Main, Head: fixture.Feature, BaseTip: hotfix, MergeBase: fixture.Main, Ahead: 1, Behind: 1}))
 	})
 
 	It("refuses an unknown ref", func(ctx SpecContext) {
