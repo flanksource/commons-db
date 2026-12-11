@@ -36,14 +36,6 @@ func (c *Cache) History(ctx context.Context, repo *Repository, ref string, optio
 	}{ref, options}, load)
 }
 
-func (c *Cache) Compare(ctx context.Context, repo *Repository, base, head string) (Comparison, error) {
-	load := func(ctx context.Context) (Comparison, error) { return c.readComparison(ctx, repo, base, head) }
-	if !pinnedPair(base, head) {
-		return load(ctx)
-	}
-	return cachedRead(ctx, c.Root, repo, "compare", []string{base, head}, load)
-}
-
 func (c *Cache) MergeBase(ctx context.Context, repo *Repository, options MergeBaseOptions) (string, error) {
 	load := func(ctx context.Context) (string, error) { return c.readMergeBase(ctx, repo, options) }
 	if !pinnedPair(options.Base, options.Head) {

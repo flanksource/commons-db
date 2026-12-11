@@ -48,7 +48,9 @@ var _ = Describe("persistent SHA read cache", func() {
 			func() (any, error) {
 				return cache.Log(GinkgoT().Context(), repo, git.LogOptions{Base: fixture.First, Head: fixture.Main})
 			},
-			func() (any, error) { return cache.Compare(GinkgoT().Context(), repo, fixture.First, fixture.Main) },
+			func() (any, error) {
+				return cache.ResolveRange(GinkgoT().Context(), repo, git.Range{Base: fixture.First, Head: fixture.Main, ThreeDot: true})
+			},
 			func() (any, error) {
 				return cache.MergeBase(GinkgoT().Context(), repo, git.MergeBaseOptions{Base: fixture.First, Head: fixture.Main})
 			},
