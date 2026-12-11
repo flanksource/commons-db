@@ -14,7 +14,7 @@ require (
 	github.com/flanksource/commons-db v0.1.123
 	github.com/flanksource/commons-db/recordstore v0.1.123
 	github.com/flanksource/commons-db/tracing v0.1.123
-	github.com/flanksource/deps v1.0.59-0.20261209102810-11ea61569df3
+	github.com/flanksource/deps v1.0.60
 	github.com/gofrs/flock v0.13.0
 	github.com/google/uuid v1.6.1-0.20241114170450-2d3c2a9cc518
 	github.com/jackc/pgerrcode v0.0.0-20250907135507-afb5586c32a6
