@@ -11,9 +11,9 @@ require (
 	github.com/flanksource/clicky/aichat v1.21.101
 	github.com/flanksource/clicky/valkey v1.21.101
 	github.com/flanksource/commons v1.65.0
-	github.com/flanksource/commons-db v0.1.123
-	github.com/flanksource/commons-db/recordstore v0.1.123
-	github.com/flanksource/commons-db/tracing v0.1.123
+	github.com/flanksource/commons-db v0.1.124
+	github.com/flanksource/commons-db/recordstore v0.1.124
+	github.com/flanksource/commons-db/tracing v0.1.124
 	github.com/flanksource/deps v1.0.60
 	github.com/gofrs/flock v0.13.0
 	github.com/google/uuid v1.6.1-0.20241114170450-2d3c2a9cc518
