@@ -193,11 +193,6 @@ func publishCommit(ctx context.Context, mirror string, repo *Repository, sha str
 			}
 			return ChangeResult{}, errors.Join(err, readErr)
 		}
-		if refs, readErr := repo.LsRemote(WithFreshRefs(ctx)); readErr == nil {
-			if _, exists := refs.findIn(refs.Branches, request.Branch); exists {
-				return ChangeResult{}, fmt.Errorf("%w: %s", ErrBranchExists, request.Branch)
-			}
-		}
 		return ChangeResult{}, err
 	}
 	return result, nil

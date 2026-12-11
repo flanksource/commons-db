@@ -116,6 +116,23 @@ var _ = Describe("Cache.Apply", func() {
 		Expect(gitFixture(fixture.Path, "rev-parse", "refs/heads/feature")).To(Equal(fixture.Feature))
 	})
 
+	DescribeTable("refuses a rebase branch created after preflight",
+		func(ctx SpecContext, competingHead func(bareRepo) string) {
+			const branch = "apply/rebase-race"
+			repo := newRepository(fixture.FileURL(), git.Auth{})
+			change := git.ChangeRequest{Base: "main", BaseSHA: fixture.Main, Branch: branch, Rebase: fixture.Feature, Author: fixtureSignature}
+			existing := competingHead(fixture)
+			result, err := git.ApplyInWorktreeAfterPreflight(ctx, cache, repo, change, func() {
+				gitFixture(fixture.Path, "update-ref", "refs/heads/"+branch, existing)
+			})
+			Expect(err).To(MatchError(git.ErrBranchExists))
+			Expect(result).To(Equal(git.ChangeResult{}))
+			Expect(gitFixture(fixture.Path, "rev-parse", "refs/heads/"+branch)).To(Equal(existing))
+		},
+		Entry("at an ancestor of the proposed head", func(r bareRepo) string { return r.Main }),
+		Entry("at the proposed head", func(r bareRepo) string { return r.Feature }),
+	)
+
 	It("updates an existing branch with a child of the reviewed tip", func(ctx SpecContext) {
 		change := request()
 		change.Base, change.Branch, change.BaseSHA = "refs/heads/main", "main", fixture.Main
