@@ -23,13 +23,16 @@ type Options struct {
 	PinTTL      time.Duration
 	Client      func(context.Context, string) (*git.Client, models.Connection, error)
 	ClientScope func(context.Context) (string, error)
+	// Catalogs serves the repository lists; share one across Services built per request so a list outlives the
+	// request. Nil gives the Service its own, fresh for 30 seconds.
+	Catalogs *CatalogCache
 }
 
 type Service struct {
 	options  Options
 	cache    *git.Cache
 	clients  readMemo[openedClient]
-	catalogs readMemo[[]git.RepositoryInfo]
+	catalogs *CatalogCache
 	refs     readMemo[git.RemoteRefs]
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/git"
@@ -16,7 +17,11 @@ func New(options Options) (*Service, error) {
 	if (options.Resolve == nil && options.Client == nil) || options.Cache == nil || options.Cache.Root == "" {
 		return nil, fmt.Errorf("new git browser: catalog, connection resolver and a cache with a root are required")
 	}
-	return &Service{options: options, cache: options.Cache}, nil
+	catalogs := options.Catalogs
+	if catalogs == nil {
+		catalogs = NewCatalogCache(30 * time.Second)
+	}
+	return &Service{options: options, cache: options.Cache, catalogs: catalogs}, nil
 }
 
 func IsGitType(kind string) bool {
@@ -172,9 +177,16 @@ func resolve(ctx context.Context, repo *git.Repository, ref string) (git.Ref, er
 }
 
 func (s *Service) repositories(ctx context.Context, name string, client *git.Client) ([]git.RepositoryInfo, error) {
-	return s.catalogs.get(ctx, memoLoad[[]git.RepositoryInfo]{key: name + "\x00" + client.CacheKey(), metric: "catalogs", owner: ctx, load: func() ([]git.RepositoryInfo, error) {
+	scope := ""
+	if s.options.ClientScope != nil {
+		var err error
+		if scope, err = s.options.ClientScope(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return s.catalogs.get(ctx, scope+"\x00"+name+"\x00"+client.CacheKey(), func(ctx context.Context) ([]git.RepositoryInfo, error) {
 		return client.Provider.ListRepositories(ctx, git.ListRepositoriesOptions{})
-	}})
+	})
 }
 
 func (s *Service) RemoteRefs(ctx context.Context, repo *git.Repository) (git.RemoteRefs, error) {

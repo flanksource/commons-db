@@ -108,6 +108,8 @@ github.com/antlr4-go/antlr/v4 v4.13.1 h1:SqQKkuVZ+zWkMMNkjy5FZe5mr5WURWnlpmOuzYW
 github.com/antlr4-go/antlr/v4 v4.13.1/go.mod h1:GKmUxMtwp6ZgGwZSva4eWPC5mS6vUAmOABFgjdkM7Nw=
 github.com/apparentlymart/go-textseg/v15 v15.0.0 h1:uYvfpb3DyLSCGWnctWKGj857c6ew1u1fNQOlOtuGxQY=
 github.com/apparentlymart/go-textseg/v15 v15.0.0/go.mod h1:K8XmNZdhEBkdlyDdvbmmsvpAG721bKi0joRfFdHIWJ4=
+github.com/arbovm/levenshtein v0.0.0-20160628152529-48b4e1c0c4d0 h1:jfIu9sQUG6Ig+0+Ap1h4unLjW6YQJpKZVmUzxsD4E/Q=
+github.com/arbovm/levenshtein v0.0.0-20160628152529-48b4e1c0c4d0/go.mod h1:t2tdKJDJF9BV14lnkjHmOQgcvEKgtqs5a1N3LNdJhGE=
 github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5 h1:0CwZNZbxp69SHPdPJAN/hZIm0C4OItdklCFmMRWYpio=
 github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5/go.mod h1:wHh0iHkYZB8zMSxRWpUBQtwG5a7fFgvEO+odwuTv2gs=
 github.com/atotto/clipboard v0.1.4 h1:EH0zSVneZPSuFR11BlR9YppQTVDbh5+16AmcJi4g1z4=
@@ -248,6 +250,8 @@ github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/deckarep/golang-set/v2 v2.8.0 h1:swm0rlPCmdWn9mESxKOjWk8hXSqoxOp+ZlfuyaAdFlQ=
 github.com/deckarep/golang-set/v2 v2.8.0/go.mod h1:VAky9rY/yGXJOLEDv3OMci+7wtDpOF4IN+y82NBOac4=
+github.com/dgryski/trifles v0.0.0-20230903005119-f50d829f2e54 h1:SG7nF6SRlWhcT7cNTs5R6Hk4V2lcmLz2NsG2VnInyNo=
+github.com/dgryski/trifles v0.0.0-20230903005119-f50d829f2e54/go.mod h1:if7Fbed8SFyPtHLHbg49SI7NAdJiC5WIA09pe59rfAA=
 github.com/distribution/reference v0.6.0 h1:0IXCQ5g4/QMHHkarYzh5l+u8T3t73zM5QvfrDyIgxBk=
 github.com/distribution/reference v0.6.0/go.mod h1:BbU0aIcezP1/5jX/8MP0YiH4SdvB5Y4f/wlDRiLyi3E=
 github.com/dlclark/regexp2 v1.11.5 h1:Q/sSnsKerHeCkc/jSTNq1oCm7KiVgUMZRDUoRu0JQZQ=
@@ -315,8 +319,8 @@ github.com/flanksource/clicky/valkey v1.21.101 h1:VSZ2PnR4yO5yWPq+S2t6IkoYYIEVoi
 github.com/flanksource/clicky/valkey v1.21.101/go.mod h1:3ySF9LObD4xmRyg2gh+hsP4tCzZiq7j1USqOOYq1VmA=
 github.com/flanksource/commons v1.65.0 h1:dQ58sPeE09fJEFb+suQzcR5L3C059PshbZvYt7nmgWc=
 github.com/flanksource/commons v1.65.0/go.mod h1:4VgDi5b1qw6nTvpF9OQciwudvEpnQCa7HzHt6yasGgs=
-github.com/flanksource/deps v1.0.53 h1:M7VMCb3V3Hnrzsdb+Y1XQSmxapov6e7iAS1EHwo94/4=
-github.com/flanksource/deps v1.0.53/go.mod h1:l3DqkfS6B7Eum/XJbv4lj5zufOJRwgpkEkmnuMEvRSI=
+github.com/flanksource/deps v1.0.60 h1:oJvfMumsBCNNjZKQbJnRynw56duzrYN1M2vUjFvfKRU=
+github.com/flanksource/deps v1.0.60/go.mod h1:2+MwLoOnk+HIRhFcT7o2oCAvaM3iyH2f1vZBYwxUvv4=
 github.com/flanksource/deps/start v1.0.53 h1:Z+bKyjAzJXoJEI2pVVFIOGblb2c0HbOVoHJ9aXBY/ic=
 github.com/flanksource/deps/start v1.0.53/go.mod h1:AKtj95vGQAnmy/eKOLE3LwSpBVa5oNwYVWDOuCL+/1s=
 github.com/flanksource/gomplate/v4 v4.0.6 h1:lp7tmAXvK5qJyMh5fhDdao0zJTeEsDiOnHob9cCss2M=

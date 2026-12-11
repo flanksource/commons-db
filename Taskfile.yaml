@@ -62,7 +62,7 @@ tasks:
         sh: date -u '+%Y-%m-%dT%H:%M:%SZ'
       LDFLAGS: -s -w -X main.version={{.VERSION}} -X main.commit={{.COMMIT}} -X main.date={{.DATE}}
     cmds:
-      - go -C cmd/query install -trimpath -ldflags "{{.LDFLAGS}}" .
+      - make -C cmd/query install LDFLAGS="{{.LDFLAGS}}"
 
   www:install:
     desc: Install the query web UI dependencies

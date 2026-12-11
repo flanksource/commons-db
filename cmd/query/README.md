@@ -205,7 +205,7 @@ restart); a nil `Authorize` allows everything.
 
 ### Serving the explorer app over a store
 
-The explorer app is `www.Handler()`. `query serve` mounts it at `/`. A host that wants the app over an embedded store composes it under the same mount as the store's API, sending `/api/` to `traceserve.Handler` and everything else to `www.Handler()`. Release tags carry an embedded bundle. Source builds read the directory named by `QUERY_ASSETS_DIR` or the local `www/dist` bundle.
+The explorer app is `www.Handler()`. `query serve` mounts it at `/`. A host that wants the app over an embedded store composes it under the same mount as the store's API, sending `/api/` to `traceserve.Handler` and everything else to `www.Handler()`. Release tags carry an embedded bundle. Local builds cache their pinned bundle in the configured pnpm store. Set `QUERY_ASSETS_DIR` to explicitly serve a different bundle.
 
 The app adds `GET /traces/{kind}`, which redirects to its page for a window, keeping `stream`/`afterSeq`/`toSeq`. That link lives with the app because it names the app's pages.
 
@@ -301,10 +301,12 @@ A Vite + React app using `@flanksource/clicky-ui`'s `EntityExplorerApp`. Local G
 task query:build         # build the Go binary
 task query:dev           # serve the Go API and Vite from the checkout
 task www:build           # build a static preview into www/dist
-./.bin/query serve       # use that preview from the repository root
+QUERY_ASSETS_DIR=cmd/query/www/dist ./.bin/query serve  # serve that preview from the repository root
 ```
 
 `task www:build` reuses its existing output when the frontend inputs are unchanged. To serve a published bundle, set `QUERY_ASSETS_DIR` to the path printed by `make -s -C cmd/query ui-fetch UI_ASSET_REF=cmd/query/v<release>`. A checkout of a release containing the pin can omit `UI_ASSET_REF`. The first release with this workflow bootstraps the pin. The install is unpacked once on the pnpm store's volume, with its integrity pinned by the release. Set `QUERY_ASSETS_CACHE` to choose the cache directory explicitly. Fetching a private package requires registry credentials. [GitHub Packages authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#authenticating-to-github-packages)
+
+`make -C cmd/query install` and Gavel workspace builds call `make -s -C cmd/query ui-cache` to install the local bundle through pnpm and record its package pin in the binary. A cache hit skips Vite, including after `www/dist` is deleted. At startup deps discovers the active store from pnpm's user configuration. If you relocate the store, move its `deps-assets` directory with it for offline use. When the package is absent, the binary installs `@flanksource/commons-db-query-assets@latest` from GitHub Packages and reuses that verified version on subsequent launches. Configure GitHub Packages credentials for this cold fetch.
 
 #### Reusing a build in release CI
 

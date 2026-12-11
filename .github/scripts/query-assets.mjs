@@ -45,10 +45,15 @@ function run(command, args, cwd, env = process.env) {
   execFileSync(command, args, { cwd, env, stdio: ['ignore', 2, 2] });
 }
 
-function releaseVersion() {
+function queryAssetKey(manager, extraPaths = []) {
   const files = output('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', web]);
-  const toolchain = `${process.version} ${process.platform}/${process.arch} pnpm ${output(pnpm, ['--version'], webDir)}`;
-  return `0.0.0-assets.h${assetKey([...new Set(files.split('\0').filter(Boolean))], (file) => readFileSync(join(root, file)), toolchain)}`;
+  const toolchain = `${process.version} ${process.platform}/${process.arch} pnpm ${output(manager[0], [...manager.slice(1), '--version'], webDir)}`;
+  const paths = [...new Set([...files.split('\0'), ...extraPaths].filter((path) => path && existsSync(join(root, path))))];
+  return assetKey(paths, (path) => readFileSync(join(root, path)), toolchain);
+}
+
+function releaseVersion() {
+  return `0.0.0-assets.h${queryAssetKey([pnpm])}`;
 }
 
 function registryPin(version) {
@@ -164,6 +169,8 @@ function pinFromRef(ref) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [command, ref = 'HEAD'] = process.argv.slice(2);
   if (command === 'key') console.log(releaseVersion());
+  else if (command === 'local-key') console.log(queryAssetKey(process.env.PNPM ? [pnpm] : ['corepack', 'pnpm'],
+    ['.env', '.env.local', '.env.production', '.env.production.local'].map((path) => `${web}${path}`)));
   else if (command === 'release') prepareRelease();
   else if (command === 'fetch') console.log(fetchBundle(pinFromRef(ref)));
   else throw new Error('expected query-assets command: key, release, or fetch');

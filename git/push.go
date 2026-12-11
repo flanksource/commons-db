@@ -73,7 +73,7 @@ func (o PushOptions) flags() ([]string, error) {
 		}
 		flags = append(flags, "--force-with-lease=refs/heads/"+o.remoteBranch()+":"+o.ExpectedSHA)
 	} else if o.createOnly {
-		flags = append(flags, "--force-with-lease=refs/heads/"+o.remoteBranch()+":")
+		flags = append(flags, "--porcelain", "--force-with-lease=refs/heads/"+o.remoteBranch()+":")
 	}
 	for _, option := range o.ServerOptions {
 		if option == "" || strings.ContainsAny(option, "\n\x00") {
@@ -120,9 +120,42 @@ func push(ctx context.Context, dir string, repo *Repository, options PushOptions
 		return err
 	}
 	defer cleanup()
-	args := append(append([]string{"push", "--quiet"}, flags...), "--end-of-options", repo.URL.Clone)
-	if _, err := run(ctx, command{dir: dir, env: env, args: append(args, refspecs...)}); err != nil {
+	args := []string{"push"}
+	if !options.createOnly {
+		args = append(args, "--quiet")
+	}
+	args = append(append(args, flags...), "--end-of-options", repo.URL.Clone)
+	out, err := run(ctx, command{dir: dir, env: env, args: append(args, refspecs...)})
+	if options.createOnly {
+		return checkBranchCreation(ctx, repo, options.remoteBranch(), out, err)
+	}
+	if err != nil {
 		return fmt.Errorf("push to %s: %w", repo.URL.Redacted(), err)
 	}
 	return nil
+}
+
+func checkBranchCreation(ctx context.Context, repo *Repository, branch, out string, pushErr error) error {
+	if pushErr != nil {
+		refs, readErr := repo.LsRemote(WithFreshRefs(ctx))
+		if _, exists := refs.findIn(refs.Branches, branch); exists {
+			return fmt.Errorf("%w: %s", ErrBranchExists, branch)
+		}
+		return errors.Join(fmt.Errorf("push to %s: %w", repo.URL.Redacted(), pushErr), readErr)
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		status, rest, _ := strings.Cut(line, "\t")
+		refs, _, _ := strings.Cut(rest, "\t")
+		if !strings.HasSuffix(refs, ":refs/heads/"+branch) {
+			continue
+		}
+		switch status {
+		case "*":
+			return nil
+		case "=":
+			// Git reports an identical tip as up to date without checking the lease.
+			return fmt.Errorf("%w: %s", ErrBranchExists, branch)
+		}
+	}
+	return fmt.Errorf("push to %s did not report creating branch %q", repo.URL.Redacted(), branch)
 }

@@ -282,7 +282,7 @@ func applyIn(ctx context.Context, worktree *Worktree, request ChangeRequest) (Ch
 	if err != nil {
 		return ChangeResult{}, err
 	}
-	push := PushOptions{Branch: request.Branch}
+	push := PushOptions{Branch: request.Branch, createOnly: true}
 	result := ChangeResult{Branch: request.Branch, CommitSHA: sha, SkippedCherryPicks: skipped}
 	if request.Tag != nil {
 		tag := *request.Tag

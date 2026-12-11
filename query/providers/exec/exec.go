@@ -168,9 +168,15 @@ func runCommand(ctx context.Context, opts ExecOptions, stdout io.Writer) (string
 
 	cmd := osexec.CommandContext(runCtx, opts.Command, opts.Args...)
 	cmd.Stdout, cmd.Stderr = stdout, stderrFrom(ctx)
+	var diagnostics diagnosticTail
 	var captureLimit int
 	if stdout != nil {
 		captureLimit = maxReportedStderr
+		if cmd.Stderr == nil {
+			cmd.Stderr = &diagnostics
+		} else {
+			cmd.Stderr = io.MultiWriter(&diagnostics, cmd.Stderr)
+		}
 	}
 	result, err := shell.RunCmd(ctx.Wrap(runCtx), shell.Exec{
 		EnvVars:        opts.Env,
@@ -178,6 +184,9 @@ func runCommand(ctx context.Context, opts ExecOptions, stdout io.Writer) (string
 		Chroot:         dir,
 		CaptureLimit:   captureLimit,
 	}, cmd)
+	if result != nil && stdout != nil {
+		result.Stderr = string(diagnostics)
+	}
 	if err != nil {
 		return "", commandError(opts, result, err)
 	}

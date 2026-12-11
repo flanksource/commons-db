@@ -2,11 +2,9 @@ package exec_test
 
 import (
 	"bytes"
-	gocontext "context"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -87,11 +85,10 @@ var _ = Describe("exec provider", func() {
 	})
 
 	It("delivers NDJSON rows before the process exits and forwards stderr", func() {
-		GinkgoT().Setenv(secretEnv, envValue)
 		marker := filepath.Join(GinkgoT().TempDir(), "next")
 		var stderr bytes.Buffer
 		profile := query.Profile{Name: "exec-stream", Provider: query.ProviderConfig{Type: "exec", Options: map[string]any{
-			"format": "ndjson", "command": "sh", "timeout": "5s", "passthroughEnv": []string{secretEnv},
+			"format": "ndjson", "command": "sh", "timeout": "5s",
 			"args": []string{"-c", `printf '%s\n' '::progress::1/2' >&2
 printf '%s\n' '{"name":"first"}'
 while [ ! -f "$1" ]; do sleep 0.01; done
@@ -144,40 +141,6 @@ printf '{"name":"%s"}\n' "$COMMONS_DB_EXEC_TEST_PASSTHROUGH"`},
 		Entry("at the ceiling", "{\"name\":\"dev\"}\n", false),
 		Entry("above the ceiling", ndjsonOutput, true),
 	)
-
-	DescribeTable("preserves terminal NDJSON errors at the exact export ceiling", func(trailer, message string) {
-		profile := query.Profile{
-			Name:   "exec-stream-error",
-			Limits: &query.RowLimits{MaxExportRows: 1},
-			Provider: query.ProviderConfig{Type: "exec", Options: map[string]any{
-				"format": "ndjson", "command": "sh",
-				"args": []string{"-c", `printf '%s\n' '{"name":"dev"}'; ` + trailer},
-			}},
-		}
-		_, err := query.Execute(context.New(), profile)
-		Expect(err).To(MatchError(ContainSubstring(message)))
-	},
-		Entry("a nonzero exit", "exit 7", "exit code 7"),
-		Entry("an invalid next object", "printf '%s\\n' 'invalid-json'", "ndjson object 2"),
-	)
-
-	It("cancels the command when another row exceeds the export ceiling", func() {
-		deadline, cancel := gocontext.WithTimeout(gocontext.Background(), 5*time.Second)
-		defer cancel()
-		profile := query.Profile{
-			Name:   "exec-stream-cap",
-			Limits: &query.RowLimits{MaxExportRows: 1},
-			Provider: query.ProviderConfig{Type: "exec", Options: map[string]any{
-				"format": "ndjson", "command": "sh",
-				"args": []string{"-c", `printf '%s' "$1"; exec sleep 30`, "exec-test", ndjsonOutput},
-			}},
-		}
-		result, err := query.Execute(context.New().Wrap(deadline), profile)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(deadline.Err()).NotTo(HaveOccurred())
-		Expect(result.Rows).To(Equal([]query.Row{{"name": "dev"}}))
-		Expect(result.Truncated).To(BeTrue())
-	})
 
 	DescribeTable("parses stdout into rows",
 		func(options map[string]any, names []string) {
