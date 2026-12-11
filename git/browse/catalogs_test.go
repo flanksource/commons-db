@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -12,6 +13,16 @@ import (
 	"github.com/flanksource/commons-db/git"
 	"github.com/flanksource/commons-db/models"
 )
+
+type countingProvider struct {
+	git.Provider
+	calls atomic.Int32
+}
+
+func (p *countingProvider) ListRepositories(context.Context, git.ListRepositoriesOptions) ([]git.RepositoryInfo, error) {
+	p.calls.Add(1)
+	return []git.RepositoryInfo{{Name: "rules", FullName: "infrastructure/rules"}}, nil
+}
 
 var _ = Describe("CatalogCache", func() {
 	const fresh = time.Minute
@@ -70,8 +81,32 @@ var _ = Describe("CatalogCache", func() {
 		advance(fresh)
 		Expect(cache.get(ctx, "azure", loader(nil, outage))).To(Equal(list("rules")))
 		Eventually(loads).Should(Equal(2))
-		Eventually(func() ([]git.RepositoryInfo, error) { return cache.get(ctx, "azure", loader(nil, outage)) }).Should(Equal(list("rules")))
-		Eventually(loads).Should(BeNumerically(">=", 3))
+		Eventually(func() int {
+			stale, err := cache.get(ctx, "azure", loader(nil, outage))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stale).To(Equal(list("rules")))
+			return loads()
+		}).Should(BeNumerically(">=", 3))
+	})
+
+	It("does not share a catalog between principals with different client scopes", func() {
+		provider := &countingProvider{}
+		client := &git.Client{Type: models.ConnectionTypeAzureDevops, Provider: provider}
+		service := func(scope string) *Service {
+			svc, err := New(Options{
+				Client:      func(context.Context, string) (*git.Client, models.Connection, error) { return client, models.Connection{}, nil },
+				ClientScope: func(context.Context) (string, error) { return scope, nil },
+				Cache:       &git.Cache{Root: GinkgoT().TempDir()},
+				Catalogs:    cache,
+			})
+			Expect(err).NotTo(HaveOccurred())
+			return svc
+		}
+		for _, scope := range []string{"alice", "bob", "alice"} {
+			_, err := service(scope).repositories(ctx, "azure", client)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(provider.calls.Load()).To(BeEquivalentTo(2))
 	})
 
 	It("returns the first load's failure without keeping it, so the next read loads again", func() {

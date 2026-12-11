@@ -177,7 +177,14 @@ func resolve(ctx context.Context, repo *git.Repository, ref string) (git.Ref, er
 }
 
 func (s *Service) repositories(ctx context.Context, name string, client *git.Client) ([]git.RepositoryInfo, error) {
-	return s.catalogs.get(ctx, name+"\x00"+client.CacheKey(), func(ctx context.Context) ([]git.RepositoryInfo, error) {
+	scope := ""
+	if s.options.ClientScope != nil {
+		var err error
+		if scope, err = s.options.ClientScope(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return s.catalogs.get(ctx, scope+"\x00"+name+"\x00"+client.CacheKey(), func(ctx context.Context) ([]git.RepositoryInfo, error) {
 		return client.Provider.ListRepositories(ctx, git.ListRepositoriesOptions{})
 	})
 }

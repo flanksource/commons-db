@@ -43,9 +43,9 @@ Use the `git.PullRequestCheckWriter` capability of a hosted provider. Pass the b
 
 | Provider | Kind | How to publish an update |
 | --- | --- | --- |
-| GitHub | `PullRequestCheckRun` | Use the returned `ID` as `CheckRunID`. The connection needs a GitHub App token with Checks write permission. |
-| GitHub | `PullRequestCheckCommitStatus` | Reuse the SHA and `Status.Context`. The token needs Commit statuses write permission. |
-| Azure DevOps | `PullRequestCheckAzureStatus` | Reuse `Status.Context` and the evaluated SHA. The connection needs Code status write access. The last slash in the context separates the genre from the name. |
+| GitHub | `PullRequestCheckRun` | Use the returned `ID` as `CheckRunID`. The connection needs a GitHub App token with Checks write permission, plus Pull requests read or Contents read to look up the pull request. |
+| GitHub | `PullRequestCheckCommitStatus` | Reuse the SHA and `Status.Context`. The token needs Commit statuses write permission, plus Pull requests read or Contents read to look up the pull request. |
+| Azure DevOps | `PullRequestCheckAzureStatus` | Reuse `Status.Context` and the evaluated SHA. The connection needs Code status write access; a non-empty `HeadSHA` also needs Code read (`vso.code`) to list the pull request iterations. The last slash in the context separates the genre from the name. |
 | GitLab | `PullRequestCheckCommitStatus` | Reuse the SHA, `Status.Context`, and `PipelineID` when supplied. The API token needs permission to post commit statuses in the source project. Pass a pipeline ID when several pipelines share a SHA. Retry the same request on a concurrent-update `409`. |
 | GitLab | `PullRequestCheckExternalStatus` | Reuse the preconfigured project `ExternalCheckID` and evaluated SHA. This mode requires GitLab Ultimate and a token with permission to respond to the target project's check. Supply only `Status.State` in the status payload. A stale SHA returns `409`. |
 

@@ -66,8 +66,10 @@ func prepareBundle(ctx context.Context, filename string) (webassets.Package, err
 		}
 		bundle, err := webassets.OpenLocal(pin, opts)
 		if err == nil {
-			_, err = fs.Stat(bundle.Files, "index.html")
-			return pin, err
+			if _, err := fs.Stat(bundle.Files, "index.html"); err != nil {
+				return webassets.Package{}, fmt.Errorf("cached query UI bundle %s@%s is damaged (no index.html): remove its entry from the deps-assets directory next to `pnpm store path`, then rerun: %w", pin.Name, pin.Version, err)
+			}
+			return pin, nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return webassets.Package{}, err
