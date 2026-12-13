@@ -10,6 +10,7 @@ import (
 	"errors"
 	"math"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -18,14 +19,14 @@ import (
 
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/recordstore"
+	"github.com/flanksource/commons-db/recordstore/parquet"
 	"github.com/flanksource/commons-db/recordstore/spool"
-	"github.com/flanksource/commons-db/recordstore/spool/parquet"
 	"github.com/flanksource/commons-db/recordstore/sqlite"
 )
 
 func TestParquet(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "Record Store Spool Parquet Suite")
+	RunSpecs(t, "Record Store Parquet Suite")
 }
 
 var every = recordstore.KindSchema{Kind: "every", Columns: []query.ColumnDef{
@@ -115,10 +116,28 @@ var _ = Describe("parquet codec", func() {
 		Expect(decoded).To(Equal([]recordstore.Row{{"n": json.Number("2")}, {"n": json.Number("2.5")}}))
 	})
 
-	It("refuses a column whose values have no one parquet type", func() {
-		var encoded bytes.Buffer
-		err := parquet.Codec{}.Encode(&encoded, []recordstore.Row{{"n": "one"}, {"n": int64(1)}})
-		Expect(err).To(MatchError(ContainSubstring(`"n"`)))
+	It("keeps a column whose values have no one parquet type as JSON, and reads each value back as it was", func() {
+		Expect(roundTrip([]recordstore.Row{{"n": "one"}, {"n": int64(1)}, {"n": map[string]any{"deep": []any{true}}}})).To(Equal([]recordstore.Row{
+			{"n": "one"}, {"n": json.Number("1")}, {"n": map[string]any{"deep": []any{true}}},
+		}))
+	})
+
+	It("keeps a number whose text no int64 or double reproduces as that text", func() {
+		Expect(roundTrip([]recordstore.Row{{"n": json.Number("1.50")}, {"n": json.Number("12345678901234567890")}})).To(Equal([]recordstore.Row{
+			{"n": json.Number("1.50")}, {"n": json.Number("12345678901234567890")},
+		}))
+	})
+
+	It("writes a valid file for no rows", func() {
+		Expect(roundTrip(nil)).To(BeEmpty())
+	})
+
+	It("spreads rows past one row group over several, in order", func() {
+		rows := make([]recordstore.Row, 70_000)
+		for index := range rows {
+			rows[index] = recordstore.Row{"n": json.Number(strconv.Itoa(index))}
+		}
+		Expect(roundTrip(rows)).To(Equal(rows))
 	})
 
 	It("refuses data that is not parquet", func() {
@@ -138,6 +157,18 @@ var _ = Describe("parquet codec", func() {
 		Expect(calls).To(Equal(1))
 	})
 })
+
+// roundTrip encodes rows through the spool codec and decodes them back.
+func roundTrip(rows []recordstore.Row) []recordstore.Row {
+	var encoded bytes.Buffer
+	Expect(parquet.Codec{}.Encode(&encoded, rows)).To(Succeed())
+	var decoded []recordstore.Row
+	Expect(parquet.Codec{}.Decode(bytes.NewReader(encoded.Bytes()), func(row recordstore.Row) error {
+		decoded = append(decoded, row)
+		return nil
+	})).To(Succeed())
+	return decoded
+}
 
 // rawRows is every row of the every kind's table as the driver reads it.
 func rawRows(backend *sqlite.Backend) [][]any {
