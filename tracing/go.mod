@@ -6,7 +6,7 @@ require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/andybalholm/brotli v1.2.0
 	github.com/elazarl/goproxy v1.7.2
-	github.com/flanksource/clicky v1.21.102-0.20261129140204-82bb1bf45d4a
+	github.com/flanksource/clicky v1.21.115-0.20261213115755-a97c8eaf54ad
 	github.com/flanksource/commons v1.65.0
 	github.com/flanksource/commons-db v0.1.126
 	github.com/flanksource/commons-db/recordstore v0.1.126
