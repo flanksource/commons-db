@@ -86,29 +86,39 @@ jobs:
           corepack prepare pnpm@11.22.0 --activate
           node .github/scripts/query-assets.mjs release
 
+      - name: Select modules changed since the last release
+        if: steps.version.outputs.changed == 'true'
+        id: paths
+        run: node .github/scripts/changed-modules.mjs release >> "$GITHUB_OUTPUT"
+
       - name: Align and verify module requirements
         if: steps.version.outputs.changed == 'true'
         env:
+          GO_MODULES: ${{ steps.paths.outputs.modules }}
           RELEASE_VERSION: ${{ steps.version.outputs.next }}
           GOWORK: 'off'
         run: |
           set -euo pipefail
           go test ./.github/scripts/release-modules
-          go run ./.github/scripts/release-modules "$RELEASE_VERSION"
-          make tidy
-          make tidy-check
-          go run ./.github/scripts/release-modules --check "$RELEASE_VERSION"
+          go run ./.github/scripts/release-modules --modules "$GO_MODULES" "$RELEASE_VERSION"
+          make tidy GO_MODULES="$GO_MODULES"
+          make tidy-check GO_MODULES="$GO_MODULES"
+          go run ./.github/scripts/release-modules --modules "$GO_MODULES" --check "$RELEASE_VERSION"
           git diff --check
 
       - name: Commit and publish the module release
         if: steps.version.outputs.changed == 'true'
         env:
+          GO_MODULES: ${{ steps.paths.outputs.modules }}
           RELEASE_VERSION: ${{ steps.version.outputs.next }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add go.mod go.sum recordstore/go.mod recordstore/go.sum recordstore/parquet/go.mod recordstore/parquet/go.sum recordstore/duckdb/go.mod recordstore/duckdb/go.sum tracing/go.mod tracing/go.sum cmd/query/go.mod cmd/query/go.sum
+          read -ra modules <<< "$GO_MODULES"
+          for dir in "${modules[@]}"; do
+            git add "$dir/go.mod" "$dir/go.sum"
+          done
           if ! git diff --cached --quiet; then
             git commit -m "chore(release): align modules for ${RELEASE_VERSION}"
           fi
@@ -117,20 +127,16 @@ jobs:
           # module consumers still get a self-contained query UI.
           git add -f cmd/query/www/dist cmd/query/www/assets-release.json cmd/query/www/embed_release.go
           git commit -m "chore(release): embed query UI for ${RELEASE_VERSION}"
-          git tag "$RELEASE_VERSION"
-          git tag "recordstore/$RELEASE_VERSION"
-          git tag "recordstore/parquet/$RELEASE_VERSION"
-          git tag "recordstore/duckdb/$RELEASE_VERSION"
-          git tag "tracing/$RELEASE_VERSION"
-          git tag "cmd/query/$RELEASE_VERSION"
-          git push --atomic origin \
-            "${main_sha}:refs/heads/main" \
-            "refs/tags/${RELEASE_VERSION}:refs/tags/${RELEASE_VERSION}" \
-            "refs/tags/recordstore/${RELEASE_VERSION}:refs/tags/recordstore/${RELEASE_VERSION}" \
-            "refs/tags/recordstore/parquet/${RELEASE_VERSION}:refs/tags/recordstore/parquet/${RELEASE_VERSION}" \
-            "refs/tags/recordstore/duckdb/${RELEASE_VERSION}:refs/tags/recordstore/duckdb/${RELEASE_VERSION}" \
-            "refs/tags/tracing/${RELEASE_VERSION}:refs/tags/tracing/${RELEASE_VERSION}" \
-            "refs/tags/cmd/query/${RELEASE_VERSION}:refs/tags/cmd/query/${RELEASE_VERSION}"
+          refs=("${main_sha}:refs/heads/main")
+          for dir in "${modules[@]}"; do
+            tag="$RELEASE_VERSION"
+            if [[ "$dir" != "." ]]; then
+              tag="$dir/$RELEASE_VERSION"
+            fi
+            git tag "$tag"
+            refs+=("refs/tags/$tag:refs/tags/$tag")
+          done
+          git push --atomic origin "${refs[@]}"
 
       - name: Create GitHub Release
         if: steps.version.outputs.changed == 'true'

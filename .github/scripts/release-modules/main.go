@@ -5,6 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path"
+	"strings"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/semver"
@@ -19,6 +21,7 @@ type moduleSpec struct {
 type releaseOptions struct {
 	Version string
 	Check   bool
+	Modules string
 }
 
 var modules = []moduleSpec{
@@ -99,12 +102,25 @@ func prepareRelease(options releaseOptions) error {
 		mode    os.FileMode
 	}
 	updates := make([]update, 0, len(modules))
+	selected := map[string]bool{"github.com/flanksource/commons-db": true}
+	for _, dir := range strings.Fields(options.Modules) {
+		selected[path.Join("github.com/flanksource/commons-db", dir)] = true
+	}
 	for _, module := range modules {
+		if options.Modules != "" && !selected[module.module] {
+			continue
+		}
 		original, err := os.ReadFile(module.file)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", module.file, err)
 		}
-		content, err := rewriteModuleRequirements(original, options.Version, module.module, module.dependencies)
+		var dependencies []string
+		for _, dependency := range module.dependencies {
+			if options.Modules == "" || selected[dependency] {
+				dependencies = append(dependencies, dependency)
+			}
+		}
+		content, err := rewriteModuleRequirements(original, options.Version, module.module, dependencies)
 		if err != nil {
 			return fmt.Errorf("prepare %s: %w", module.file, err)
 		}
@@ -130,12 +146,13 @@ func prepareRelease(options releaseOptions) error {
 
 func main() {
 	check := flag.Bool("check", false, "verify sibling requirements without modifying files")
+	dirs := flag.String("modules", "", "space-separated module directories to release (default all)")
 	flag.Parse()
 	if flag.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: release-modules [--check] vX.Y.Z")
+		fmt.Fprintln(os.Stderr, "usage: release-modules [--check] [--modules dirs] vX.Y.Z")
 		os.Exit(2)
 	}
-	if err := prepareRelease(releaseOptions{Version: flag.Arg(0), Check: *check}); err != nil {
+	if err := prepareRelease(releaseOptions{Version: flag.Arg(0), Check: *check, Modules: *dirs}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
