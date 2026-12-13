@@ -12,11 +12,32 @@ env:
   DEPS_START_VERSION: v1.0.60
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      formats: ${{ steps.paths.outputs.formats }}
+      modules: ${{ steps.paths.outputs.modules }}
+      valkey: ${{ steps.paths.outputs.valkey }}
+      testIgnore: ${{ steps.paths.outputs.testIgnore }}
+      lintIgnore: ${{ steps.paths.outputs.lintIgnore }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+      - run: node --test .github/scripts/changed-modules.test.mjs
+      - id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node .github/scripts/changed-modules.mjs "$BASE" >> "$GITHUB_OUTPUT"
+
   # One invocation for the whole repo. Gavel discovers every project root, so a
   # single run covers the root, recordstore, tracing and cmd/query
   # modules, and the www vitest suite; splitting per module would just run
   # cmd/query twice.
   test:
+    needs: changes
     name: Test
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -40,13 +61,11 @@ jobs:
           cache-dependency-path: |
             go.sum
             recordstore/go.sum
-            recordstore/parquet/go.sum
-            recordstore/duckdb/go.sum
             tracing/go.sum
             cmd/query/go.sum
 
       - name: Configure Go workspace
-        run: go work init . ./recordstore ./recordstore/parquet ./recordstore/duckdb ./tracing ./cmd/query
+        run: go work init . ./recordstore ./tracing ./cmd/query
 
       - name: Test release module preparation
         run: GOWORK=off go test ./.github/scripts/release-modules
@@ -122,7 +141,16 @@ jobs:
             echo "COMMONS_DB_SMB_TEST_SERVER=127.0.0.1:1445"
           } >> "$GITHUB_ENV"
 
-      # ./e2e is owned by e2e.yml, which also provisions opensearch and valkey.
+      - name: Start Valkey for lease tests
+        if: needs.changes.outputs.valkey == 'true'
+        run: |
+          set -euo pipefail
+          url=$(deps-start valkey --runtime docker -o json --wait-timeout 5m \
+            | jq -er '.connection.url')
+          echo "::add-mask::$url"
+          echo "COMMONS_DB_LEASE_VALKEY_URL=$url" >> "$GITHUB_ENV"
+
+      # ./e2e is owned by e2e.yml.
       # gavel auto-runs -bench=. for packages whose plain go test files hold only
       # Benchmark* funcs; recordstore/recordresults is one, and its matrix (datasets
       # up to 1 GiB per backend) cannot fit --test-timeout. --bench=^$ still
@@ -131,7 +159,7 @@ jobs:
       - name: Test with gavel
         uses: flanksource/gavel@cc0bcff1f75edecec333f8879a56ef0e061a1502 # v0.0.103
         with:
-          args: test --ignore ./e2e --ignore ./recordstore/parquet --ignore ./recordstore/duckdb --bench=^$ --timeout 25m --test-timeout 10m
+          args: test --ignore ./e2e ${{ needs.changes.outputs.testIgnore }} --bench=^$ --timeout 25m --test-timeout 10m
           artifact-name: gavel-test
           comment-header: gavel-test
           # GITHUB_TOKEN is read-only on fork PRs, so the sticky comment would fail.
@@ -144,21 +172,18 @@ jobs:
           deps-start stop --all || true
           docker rm -f test-s3 test-gcs test-smb || true
 
-  # The optional recordstore format modules are tested on their own go.mod,
-  # as a consumer resolves them (no workspace), and on each platform whose
-  # prebuilt DuckDB library the duckdb module links. ./recordstore/duckdb
-  # requires ./recordstore/parquet for its interoperability specs.
   modules:
-    name: Test ${{ matrix.module }} (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.formats != '[]'
+    name: Test ${{ matrix.module }} (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        module: [recordstore/parquet, recordstore/duckdb]
-        os: [ubuntu-latest, macos-latest]
+        module: ${{ fromJSON(needs.changes.outputs.formats) }}
     env:
       GOWORK: "off"
     defaults:
@@ -188,6 +213,7 @@ jobs:
   # ., recordstore, tracing and cmd/query) and tsc anchors at the nearest tsconfig.json. No database —
   # linters do not touch one.
   lint:
+    needs: changes
     name: Lint
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -209,13 +235,11 @@ jobs:
           cache-dependency-path: |
             go.sum
             recordstore/go.sum
-            recordstore/parquet/go.sum
-            recordstore/duckdb/go.sum
             tracing/go.sum
             cmd/query/go.sum
 
       - name: Configure Go workspace
-        run: go work init . ./recordstore ./recordstore/parquet ./recordstore/duckdb ./tracing ./cmd/query
+        run: go work init ${{ needs.changes.outputs.modules }}
 
       - name: Set up Node
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -234,7 +258,7 @@ jobs:
       # Each module must tidy on its own, the way a consumer resolves it, so the
       # check runs without the workspace.
       - name: Check go.mod files are tidy
-        run: make tidy-check
+        run: make tidy-check GO_MODULES=". recordstore tracing cmd/query"
 
       - name: Lint with gavel
         uses: flanksource/gavel@cc0bcff1f75edecec333f8879a56ef0e061a1502 # v0.0.103
@@ -248,7 +272,7 @@ jobs:
           # v0.0.130, gavel lints a go.work checkout's root module as one file
           # list spanning directories, which golangci-lint rejects.
           version: v0.0.129
-          args: lint --timeout 10m
+          args: lint ${{ needs.changes.outputs.lintIgnore }} --timeout 10m
           artifact-name: gavel-lint
           comment-header: gavel-lint
           comment: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}

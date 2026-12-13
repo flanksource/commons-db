@@ -122,6 +122,20 @@ var _ = Describe("prepareRelease", func() {
 		Expect(prepareRelease(releaseOptions{Version: version, Check: true})).To(Succeed())
 	})
 
+	It("leaves unselected parquet and its DuckDB requirement unchanged", func() {
+		options := releaseOptions{Version: version, Modules: ". recordstore tracing cmd/query recordstore/duckdb"}
+		Expect(prepareRelease(options)).To(Succeed())
+		parquet, err := os.ReadFile("recordstore/parquet/go.mod")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(parquet).To(Equal(originalFiles["recordstore/parquet/go.mod"]))
+		duck, err := os.ReadFile("recordstore/duckdb/go.mod")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(duck)).To(ContainSubstring("recordstore/parquet v0.1.45"))
+		Expect(string(duck)).To(ContainSubstring("recordstore " + version))
+		options.Check = true
+		Expect(prepareRelease(options)).To(Succeed())
+	})
+
 	It("detects a tracing requirement changed after preparation", func() {
 		Expect(prepareRelease(releaseOptions{Version: version})).To(Succeed())
 		const path = "tracing/go.mod"

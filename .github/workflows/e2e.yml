@@ -71,8 +71,8 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       # deps-start writes the JSON envelope to stdout and its status line to
-      # stderr, so piping straight into jq is safe. The postgres and valkey URLs
-      # carry a generated password and have to be masked.
+      # stderr, so piping straight into jq is safe. The postgres URL
+      # carries a generated password and has to be masked.
       - name: Start services
         run: |
           set -euo pipefail
@@ -84,15 +84,10 @@ jobs:
           opensearch=$(deps-start opensearch@2 --runtime docker --volume-mode persistent \
             -o json --wait-timeout 5m \
             | jq -er '.connection.url')
-          # valkey has no binary runtime in deps; docker is preinstalled here.
-          valkey=$(deps-start valkey --runtime docker -o json --wait-timeout 5m \
-            | jq -er '.connection.url')
           echo "::add-mask::$pg"
-          echo "::add-mask::$valkey"
           {
             echo "COMMONS_DB_URL=$pg"
             echo "OPENSEARCH_URL=$opensearch"
-            echo "VALKEY_URL=$valkey"
           } >> "$GITHUB_ENV"
 
       - name: Show OpenSearch logs on startup failure
