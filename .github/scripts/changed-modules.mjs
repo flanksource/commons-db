@@ -12,7 +12,8 @@ export function selection(files) {
     formats,
     modules: [".", "recordstore", "tracing", "cmd/query", ...formats].join(" "),
     valkey,
-    testIgnore: ignore(valkey ? optional : [...optional, "lease/redis"]),
+    testSparse: ["/*", ...optional.map(dir => "!/" + dir + "/")],
+    testIgnore: valkey ? "" : ignore(["lease/redis"]),
     lintIgnore: ignore([...optional, "lease/redis"].filter(dir => !changed(dir))),
   };
 }

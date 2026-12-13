@@ -88,10 +88,16 @@ func (Sealed) Encode(w io.Writer, lines io.Reader) error {
 }
 
 func (Sealed) Decode(file *os.File) (io.ReadCloser, error) {
+	// Reopen can unlink or replace the sealed path while DuckDB is reading
+	// metadata and rows. Give both queries the same open file's contents.
+	path, done, err := snapshot(file)
+	if err != nil {
+		return nil, err
+	}
 	reader, writer := io.Pipe()
 	go func() {
 		buffered := bufio.NewWriter(writer)
-		err := parquetfile.Read(context.Background(), file.Name(), true, func(seq int64, row recordstore.Row) error {
+		err := parquetfile.Read(context.Background(), path, true, func(seq int64, row recordstore.Row) error {
 			payload, err := json.Marshal(row)
 			if err != nil {
 				return fmt.Errorf("seq %d: %w", seq, err)
@@ -108,7 +114,7 @@ func (Sealed) Decode(file *os.File) (io.ReadCloser, error) {
 		if err == nil {
 			err = buffered.Flush()
 		}
-		writer.CloseWithError(err)
+		writer.CloseWithError(errors.Join(err, done()))
 	}()
 	return reader, nil
 }
@@ -139,6 +145,10 @@ func onDisk(r io.Reader) (string, func() error, error) {
 	if file, ok := r.(*os.File); ok {
 		return file.Name(), func() error { return nil }, nil
 	}
+	return snapshot(r)
+}
+
+func snapshot(r io.Reader) (string, func() error, error) {
 	copied, err := os.CreateTemp("", "recordstore-parquet-*.parquet")
 	if err != nil {
 		return "", nil, err
