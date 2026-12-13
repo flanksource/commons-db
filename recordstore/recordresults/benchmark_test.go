@@ -15,6 +15,10 @@ const benchmarkPageSize = 100
 
 func BenchmarkRecordStoreAppend(b *testing.B) {
 	for _, backend := range benchmarkBackends {
+		if backend.sealed() {
+			// A sealed backend appends as its unsealed one does; it seals after.
+			continue
+		}
 		for _, benchmarkCase := range benchmarkCases() {
 			b.Run(string(backend)+"/"+benchmarkCase.name(), func(b *testing.B) {
 				rows := benchmarkRows(benchmarkCase)
@@ -61,6 +65,7 @@ func BenchmarkRecordStoreRead(b *testing.B) {
 				source := openBenchmarkSource(b, backend, schemas)
 				queryBenchmark := openBenchmarkQuery(b, source, schemas)
 				appendBenchmarkRows(b, source.backend, rows, benchmarkCase.records)
+				sealBenchmarkSource(b, source, backend)
 
 				b.Run("scan", func(b *testing.B) {
 					benchmarkScan(b, source.backend, benchmarkCase)

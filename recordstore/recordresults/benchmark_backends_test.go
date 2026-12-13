@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/recordstore"
+	"github.com/flanksource/commons-db/recordstore/compression"
 	"github.com/flanksource/commons-db/recordstore/kv"
 	"github.com/flanksource/commons-db/recordstore/ndjson"
 	"github.com/flanksource/commons-db/recordstore/recordresults"
@@ -45,7 +47,34 @@ const (
 	// benchmarkSQLiteCompressed is sqlite storing the payload column
 	// compressed (KindOptions.Compressed).
 	benchmarkSQLiteCompressed benchmarkBackend = "sqlite-compressed"
+
+	// The sealed backends seal the stream once it is appended, before it is
+	// measured or read: ndjson rewrites its file in a sealed format, sqlite
+	// truncates its WAL into the file.
+	benchmarkNDJSONGzip             benchmarkBackend = "ndjson-gzip"
+	benchmarkNDJSONZstd             benchmarkBackend = "ndjson-zstd"
+	benchmarkNDJSONZip              benchmarkBackend = "ndjson-zip"
+	benchmarkSQLiteSealed           benchmarkBackend = "sqlite-sealed"
+	benchmarkSQLiteCompressedSealed benchmarkBackend = "sqlite-compressed-sealed"
 )
+
+// benchmarkSealedFormats is the ndjson sealed format of each sealed ndjson
+// backend.
+var benchmarkSealedFormats = map[benchmarkBackend]string{
+	benchmarkNDJSONGzip: "gzip", benchmarkNDJSONZstd: "zstd", benchmarkNDJSONZip: "zip",
+}
+
+// sealed reports a backend whose stream is sealed before it is measured.
+func (b benchmarkBackend) sealed() bool {
+	_, ndjsonSealed := benchmarkSealedFormats[b]
+	return ndjsonSealed || b == benchmarkSQLiteSealed || b == benchmarkSQLiteCompressedSealed
+}
+
+// compressedPayload reports a sqlite backend storing the payload column
+// compressed.
+func (b benchmarkBackend) compressedPayload() bool {
+	return b == benchmarkSQLiteCompressed || b == benchmarkSQLiteCompressedSealed
+}
 
 var benchmarkBackends = []benchmarkBackend{
 	benchmarkKVMemory,
@@ -53,6 +82,11 @@ var benchmarkBackends = []benchmarkBackend{
 	benchmarkNDJSON,
 	benchmarkSQLite,
 	benchmarkSQLiteCompressed,
+	benchmarkNDJSONGzip,
+	benchmarkNDJSONZstd,
+	benchmarkNDJSONZip,
+	benchmarkSQLiteSealed,
+	benchmarkSQLiteCompressedSealed,
 }
 
 type benchmarkTB interface {
@@ -75,7 +109,7 @@ func registerBenchmarkSchema(tb benchmarkTB, schemas *recordstore.Schemas, backe
 		}
 	}
 	var options recordstore.KindOptions
-	if backend == benchmarkSQLiteCompressed {
+	if backend.compressedPayload() {
 		options.Compressed = []string{"payload"}
 	}
 	if err := schemas.Register(benchmarkKind, columns, options); err != nil {
@@ -106,7 +140,7 @@ func openBenchmarkSource(tb benchmarkTB, backend benchmarkBackend, schemas *reco
 		return openBenchmarkKV(tb, cache.NewMemory(), nil, schemas)
 	case benchmarkKVValkey:
 		return openBenchmarkValkey(tb, schemas)
-	case benchmarkNDJSON:
+	case benchmarkNDJSON, benchmarkNDJSONGzip, benchmarkNDJSONZstd, benchmarkNDJSONZip:
 		dir := filepath.Join(tb.TempDir(), "records")
 		store, err := ndjson.New(ndjson.Options{
 			Dir:         dir,
@@ -114,6 +148,7 @@ func openBenchmarkSource(tb benchmarkTB, backend benchmarkBackend, schemas *reco
 			MaxBytes:    benchmarkMaxFileBytes,
 			KeepStreams: 1,
 			TTL:         benchmarkTTL,
+			Sealed:      benchmarkSealedFormats[backend],
 		})
 		if err != nil {
 			tb.Fatalf("open NDJSON benchmark source: %v", err)
@@ -122,7 +157,7 @@ func openBenchmarkSource(tb benchmarkTB, backend benchmarkBackend, schemas *reco
 			backend: store, storage: func(context.Context) (int64, error) { return benchmarkDirectoryBytes(dir) },
 			storageBasis: "NDJSON data and metadata file bytes", close: store.Close,
 		}
-	case benchmarkSQLite, benchmarkSQLiteCompressed:
+	case benchmarkSQLite, benchmarkSQLiteCompressed, benchmarkSQLiteSealed, benchmarkSQLiteCompressedSealed:
 		path := filepath.Join(tb.TempDir(), "records.sqlite")
 		store, err := sqlite.Open(sqlite.Options{
 			Path:          path,
@@ -391,4 +426,48 @@ func (q benchmarkQuery) Close(tb testing.TB) {
 			tb.Fatalf("close benchmark query index: %v", err)
 		}
 	}
+}
+
+// sealBenchmarkSource seals the benchmark stream of a sealed backend, and
+// returns how long the seal took; other backends are left as they are.
+func sealBenchmarkSource(tb benchmarkTB, source benchmarkSource, backend benchmarkBackend) time.Duration {
+	tb.Helper()
+	if !backend.sealed() {
+		return 0
+	}
+	start := time.Now()
+	if err := source.backend.Seal(context.Background(), benchmarkStream); err != nil {
+		tb.Fatalf("seal benchmark stream: %v", err)
+	}
+	return time.Since(start)
+}
+
+// benchmarkCompressedFileBytes is the size of the file at path compressed in
+// each compression format: what shipping a sealed sqlite file costs.
+func benchmarkCompressedFileBytes(path string) (map[compression.Format]int64, error) {
+	sizes := map[compression.Format]int64{}
+	for _, format := range compression.Formats()[1:] {
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		counted := &countingWriter{}
+		writer, err := format.NewWriter(counted)
+		if err == nil {
+			_, err = io.Copy(writer, file)
+			err = errors.Join(err, writer.Close())
+		}
+		if err := errors.Join(err, file.Close()); err != nil {
+			return nil, fmt.Errorf("compress %s as %s: %w", path, format, err)
+		}
+		sizes[format] = counted.written
+	}
+	return sizes, nil
+}
+
+type countingWriter struct{ written int64 }
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	w.written += int64(len(p))
+	return len(p), nil
 }
