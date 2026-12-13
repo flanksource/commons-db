@@ -4,9 +4,11 @@ import (
 	"context"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/flanksource/commons-db/artifact"
 	"github.com/flanksource/commons-db/fs"
+	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
@@ -64,6 +66,40 @@ var _ = Describe("Store construction", func() {
 		got, err := artifact.Blobs(artifact.WithStore(context.Background(), store))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(got).To(BeIdenticalTo(store))
+	})
+
+	Describe("CacheProvider", func() {
+		DescribeTable("rejects unsafe artifact kinds and negative expiry", func(opts artifact.CacheOptions, want string) {
+			store, err := artifact.New(complete())
+			Expect(err).NotTo(HaveOccurred())
+			_, err = store.CacheProvider(opts)
+			Expect(err).To(MatchError(ContainSubstring(want)))
+		},
+			Entry("missing kind", artifact.CacheOptions{}, "kind"),
+			Entry("path traversal", artifact.CacheOptions{Kind: "../other"}, "kind"),
+			Entry("escaped separator", artifact.CacheOptions{Kind: "cache%2Fother"}, "kind"),
+			Entry("backslash", artifact.CacheOptions{Kind: `cache\other`}, "kind"),
+			Entry("negative TTL", artifact.CacheOptions{Kind: "cache", TTL: -time.Second}, "TTL"),
+		)
+
+		It("resolves the tenant from each context before choosing a namespace", func() {
+			store, err := artifact.New(complete())
+			Expect(err).NotTo(HaveOccurred())
+			first, err := store.CacheProvider(artifact.CacheOptions{Kind: "logs"})
+			Expect(err).NotTo(HaveOccurred())
+			second, err := store.CacheProvider(artifact.CacheOptions{Kind: "reports"})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = first.Namespace(context.Background())
+			Expect(err).To(MatchError(errNoTenant))
+
+			ctxA, ctxB := withTenant(context.Background(), uuid.New()), withTenant(context.Background(), uuid.New())
+			namespaceA, err := first.Namespace(ctxA)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(namespaceA).NotTo(BeEmpty())
+			Expect(first.Namespace(ctxA)).To(Equal(namespaceA))
+			Expect(first.Namespace(ctxB)).NotTo(Equal(namespaceA))
+			Expect(second.Namespace(ctxA)).NotTo(Equal(namespaceA))
+		})
 	})
 })
 

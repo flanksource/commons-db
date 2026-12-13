@@ -39,6 +39,8 @@ type SaveRequest struct {
 	// MaxSize rejects bodies larger than this many bytes with ErrTooLarge; 0 is
 	// unlimited.
 	MaxSize int64
+	// ForceBackend stores the body as a backend blob regardless of its size.
+	ForceBackend bool
 }
 
 func (r SaveRequest) validate() error {
@@ -80,7 +82,9 @@ func (s *Store) Save(ctx context.Context, req SaveRequest) (*Artifact, error) {
 	if req.AdoptPath != "" {
 		err = s.measure(ctx, a, req.MaxSize)
 	} else {
-		err = s.writeContent(ctx, a, contentWrite{body: req.Body, maxSize: req.MaxSize, key: blobKey(a, a.ID, a.CreatedAt)})
+		err = s.writeContent(ctx, a, contentWrite{
+			body: req.Body, maxSize: req.MaxSize, key: blobKey(a, a.ID, a.CreatedAt), forceBackend: req.ForceBackend,
+		})
 	}
 	if err != nil {
 		return nil, err
