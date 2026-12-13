@@ -145,6 +145,10 @@ func (b *Backend) readTable(ctx context.Context, kind string, table kindTable) (
 		return kindTable{}, false, fmt.Errorf("kind %q: begin read: %w", kind, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	return readTableTx(ctx, tx, kind, table, b.Path())
+}
+
+func readTableTx(ctx context.Context, tx *sql.Tx, kind string, table kindTable, path string) (kindTable, bool, error) {
 	stored, indexes, found, err := kindEntry(ctx, tx, kind)
 	if err != nil || !found {
 		return kindTable{}, !found && err == nil, err
@@ -163,7 +167,7 @@ func (b *Backend) readTable(ctx context.Context, kind string, table kindTable) (
 		mismatch = found
 	}
 	if mismatch != "" {
-		return kindTable{}, false, fmt.Errorf("kind %q was stored in %s with %s: %w", kind, b.Path(), mismatch, recordstore.ErrSchemaConflict)
+		return kindTable{}, false, fmt.Errorf("kind %q was stored in %s with %s: %w", kind, path, mismatch, recordstore.ErrSchemaConflict)
 	}
 	_, indexed := withIndexes(catalog.indexes, kindIndexes(table.schema))
 	adopted, err := withKey(table.without(added))

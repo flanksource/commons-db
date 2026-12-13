@@ -105,7 +105,7 @@ func (b *Backend) Scan(ctx context.Context, stream string, afterSeq int64, fn fu
 	}
 	statement := table.Select() + fmt.Sprintf(` WHERE %s = ? AND %s > ? ORDER BY %s LIMIT ?`, streamID, seq, seq)
 	for {
-		rows, err := b.scanPage(ctx, tx, table, statement, stream, afterSeq)
+		rows, err := scanRowsPage(ctx, tx, table, statement, stream, afterSeq, scanPage)
 		if err != nil {
 			return err
 		}
@@ -131,8 +131,8 @@ func (b *Backend) Scan(ctx context.Context, stream string, afterSeq int64, fn fu
 	return nil
 }
 
-func (b *Backend) scanPage(ctx context.Context, tx *sql.Tx, table sqlitetable.Table, statement, stream string, afterSeq int64) ([]query.Row, error) {
-	rows, err := tx.QueryContext(ctx, statement, stream, afterSeq, scanPage)
+func scanRowsPage(ctx context.Context, tx *sql.Tx, table sqlitetable.Table, statement, stream string, bound int64, limit int) ([]query.Row, error) {
+	rows, err := tx.QueryContext(ctx, statement, stream, bound, limit)
 	if err != nil {
 		return nil, fmt.Errorf("stream %q: scan: %w", stream, err)
 	}
