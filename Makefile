@@ -1,4 +1,4 @@
-GO_MODULES := . recordstore tracing cmd/query
+GO_MODULES := . recordstore recordstore/parquet recordstore/duckdb tracing cmd/query
 
 .PHONY: build install tidy tidy-check
 
