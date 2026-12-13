@@ -14,6 +14,7 @@ description: Read store settings from properties, resolve the backend per caller
 | `<prefix>.ttl` | `TTL` | how long a stream is kept: `30d`, `36h`, … |
 | `<prefix>.ndjson.maxBytes` | `NDJSONMaxBytes` | one ndjson stream's cap: `256MiB`, … |
 | `<prefix>.ndjson.keepStreams` | `NDJSONKeepStreams` | ndjson streams kept per kind |
+| `<prefix>.ndjson.sealedFormat` | `NDJSONSealedFormat` | a sealed ndjson stream's file format: `gzip`, `zstd` or `zip`; unset keeps it plain |
 
 ```go
 settings, err := recordstore.ReadSettings("trace.store", recordstore.Settings{

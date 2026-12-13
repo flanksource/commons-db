@@ -160,6 +160,8 @@ var _ = Describe("spool", func() {
 		},
 		Entry("ndjson", spool.FormatNDJSON),
 		Entry("ndjson.gz", spool.FormatNDJSONGzip),
+		Entry("ndjson.zst", spool.FormatNDJSONZstd),
+		Entry("ndjson.zip", spool.FormatNDJSONZip),
 	)
 
 	It("stores spooled rows exactly as a direct append stores them", func() {

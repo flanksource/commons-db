@@ -59,11 +59,12 @@ type Options struct {
 	// kind retaining rows.
 	TTL time.Duration
 
-	// CompressSealed keeps a sealed stream's file gzip-compressed, as
-	// <file>.gz: sealing rewrites it compressed and reopening writes it plain
-	// again. A compressed file is read from its start rather than bisected,
-	// and File may name it.
-	CompressSealed bool
+	// Sealed is the format a sealed stream's file is kept in, one of
+	// SealedFormats — gzip, zstd or zip — or empty to keep it plain.
+	// Sealing rewrites the file as
+	// <file><suffix> and reopening writes it plain again. A sealed file is
+	// read from its start rather than bisected, and File may name it.
+	Sealed string
 
 	// Now is the clock streams are stamped and expired by. Nil is time.Now.
 	Now func() time.Time
@@ -71,7 +72,7 @@ type Options struct {
 
 // Backend is a recordstore.Backend over a directory of files.
 type Backend struct {
-	compress bool
+	sealed   SealedCodec
 	dir      string
 	schema   recordstore.SchemaResolver
 	maxBytes int64
@@ -136,9 +137,15 @@ func New(options Options) (*Backend, error) {
 	if now == nil {
 		now = time.Now
 	}
+	var sealed SealedCodec
+	if options.Sealed != "" {
+		if sealed, err = sealedCodec(options.Sealed); err != nil {
+			return nil, fmt.Errorf("ndjson record store: %w", err)
+		}
+	}
 	return &Backend{
 		dir: dir, schema: options.Schema, maxBytes: options.MaxBytes, keep: options.KeepStreams, ttl: options.TTL, now: now,
-		compress: options.CompressSealed,
+		sealed: sealed,
 	}, nil
 }
 
@@ -413,8 +420,8 @@ func (b *Backend) File(_ context.Context, stream string) (string, error) {
 	return b.dataPath(state), nil
 }
 
-// Seal marks stream complete in its sidecar, and with CompressSealed rewrites
-// its file compressed.
+// Seal marks stream complete in its sidecar, and with a Sealed format
+// rewrites its file in it.
 func (b *Backend) Seal(_ context.Context, stream string) error {
 	if err := recordstore.ValidateStream(stream); err != nil {
 		return err
@@ -426,10 +433,10 @@ func (b *Backend) Seal(_ context.Context, stream string) error {
 		return err
 	}
 	state.Sealed, state.UpdatedAt = true, b.now()
-	if err := b.writeSidecar(state); err != nil || !b.compress || compressed(state) {
+	if err := b.writeSidecar(state); err != nil || b.sealed == nil || codecOf(state.File) != nil {
 		return err
 	}
-	_, err = b.compressFile(state)
+	_, err = b.sealFile(state)
 	return err
 }
 
@@ -446,8 +453,8 @@ func (b *Backend) Reopen(_ context.Context, stream, generation string) error {
 	if !state.Sealed || state.Generation != generation || generation == "" {
 		return fmt.Errorf("stream %q: sealed generation %q was not found: %w", stream, generation, recordstore.ErrNotFound)
 	}
-	if compressed(state) {
-		if state, err = b.decompressFile(state); err != nil {
+	if codecOf(state.File) != nil {
+		if state, err = b.unsealFile(state); err != nil {
 			return err
 		}
 	}

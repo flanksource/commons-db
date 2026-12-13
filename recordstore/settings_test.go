@@ -41,12 +41,13 @@ var _ = Describe("ReadSettings", func() {
 		setProperty("ttl", "36h")
 		setProperty("ndjson.maxBytes", "1MiB")
 		setProperty("ndjson.keepStreams", "3")
+		setProperty("ndjson.sealedFormat", "zstd")
 
 		settings, err := recordstore.ReadSettings(settingsPrefix, settingDefaults)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(settings).To(Equal(recordstore.Settings{
 			Prefix: settingsPrefix, Backend: recordstore.BackendNDJSON, Dir: "/tmp/records", TTL: 36 * time.Hour,
-			NDJSONMaxBytes: 1 << 20, NDJSONKeepStreams: 3,
+			NDJSONMaxBytes: 1 << 20, NDJSONKeepStreams: 3, NDJSONSealedFormat: "zstd",
 		}))
 	})
 

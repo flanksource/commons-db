@@ -32,6 +32,8 @@ var backendKinds = []BackendKind{BackendKV, BackendSQLite, BackendNDJSON}
 //	<prefix>.ttl                 how long a stream is kept, e.g. 30d or 36h
 //	<prefix>.ndjson.maxBytes     one ndjson stream's cap, e.g. 256MiB
 //	<prefix>.ndjson.keepStreams  ndjson streams kept per kind
+//	<prefix>.ndjson.sealedFormat gzip | zstd | zip: how a sealed
+//	                             ndjson stream's file is kept; unset keeps it plain
 type Settings struct {
 	// Prefix is the property prefix the settings were read under; errors about
 	// a setting name the key under it.
@@ -43,6 +45,10 @@ type Settings struct {
 	TTL               time.Duration
 	NDJSONMaxBytes    int64
 	NDJSONKeepStreams int
+
+	// NDJSONSealedFormat is ndjson.Options.Sealed: the format a sealed
+	// stream's file is kept in, which the ndjson backend checks it has.
+	NDJSONSealedFormat string
 }
 
 // ReadSettings reads prefix's properties over defaults. A key that is unset
@@ -84,6 +90,9 @@ func ReadSettings(prefix string, defaults Settings) (Settings, error) {
 			return Settings{}, fmt.Errorf("%s must be a positive integer, got %q", settings.key("ndjson.keepStreams"), raw)
 		}
 		settings.NDJSONKeepStreams = parsed
+	}
+	if raw := read("ndjson.sealedFormat"); raw != "" {
+		settings.NDJSONSealedFormat = raw
 	}
 	return settings, nil
 }

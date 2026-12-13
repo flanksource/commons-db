@@ -1,9 +1,9 @@
-// Codecs encode a batch entry's rows into its data file: ndjson and gzipped
-// ndjson here, and others registered by the packages that implement them.
+// Codecs encode a batch entry's rows into its data file: ndjson, and ndjson
+// compressed with gzip, zstd or zip, here; others are registered by the
+// packages that implement them.
 package spool
 
 import (
-	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,11 +13,14 @@ import (
 	"sync"
 
 	"github.com/flanksource/commons-db/recordstore"
+	"github.com/flanksource/commons-db/recordstore/compression"
 )
 
 const (
 	FormatNDJSON     = "ndjson"
 	FormatNDJSONGzip = "ndjson.gz"
+	FormatNDJSONZstd = "ndjson.zst"
+	FormatNDJSONZip  = "ndjson.zip"
 )
 
 // Codec writes and reads the rows of one data file. Decode hands numbers over
@@ -29,7 +32,12 @@ type Codec interface {
 
 var (
 	codecsMu sync.RWMutex
-	codecs   = map[string]Codec{FormatNDJSON: ndjsonCodec{}, FormatNDJSONGzip: gzipCodec{}}
+	codecs   = map[string]Codec{
+		FormatNDJSON:     ndjsonCodec{},
+		FormatNDJSONGzip: compressedCodec{compression.Gzip},
+		FormatNDJSONZstd: compressedCodec{compression.Zstd},
+		FormatNDJSONZip:  compressedCodec{compression.Zip},
+	}
 )
 
 // Register makes codec the one data files of format are written and read
@@ -92,24 +100,22 @@ func (ndjsonCodec) Decode(r io.Reader, fn func(recordstore.Row) error) error {
 	}
 }
 
-// gzipCodec is ndjson in a gzip stream.
-type gzipCodec struct{}
+// compressedCodec is ndjson compressed in format. A zip is read from its
+// end, which Decode's reader allows when it is an *os.File or *bytes.Reader.
+type compressedCodec struct{ format compression.Format }
 
-func (gzipCodec) Encode(w io.Writer, rows []recordstore.Row) error {
-	compressed := gzip.NewWriter(w)
-	if err := (ndjsonCodec{}).Encode(compressed, rows); err != nil {
-		return errors.Join(err, compressed.Close())
-	}
-	return compressed.Close()
-}
-
-func (gzipCodec) Decode(r io.Reader, fn func(recordstore.Row) error) error {
-	compressed, err := gzip.NewReader(r)
+func (c compressedCodec) Encode(w io.Writer, rows []recordstore.Row) error {
+	compressed, err := c.format.NewWriter(w)
 	if err != nil {
 		return err
 	}
-	if err := (ndjsonCodec{}).Decode(compressed, fn); err != nil {
-		return errors.Join(err, compressed.Close())
+	return errors.Join((ndjsonCodec{}).Encode(compressed, rows), compressed.Close())
+}
+
+func (c compressedCodec) Decode(r io.Reader, fn func(recordstore.Row) error) error {
+	compressed, err := c.format.NewReader(r)
+	if err != nil {
+		return err
 	}
-	return compressed.Close()
+	return errors.Join((ndjsonCodec{}).Decode(compressed, fn), compressed.Close())
 }

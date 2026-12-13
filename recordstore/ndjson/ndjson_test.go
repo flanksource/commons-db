@@ -14,7 +14,9 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/flanksource/commons-db/recordstore"
+	"github.com/flanksource/commons-db/recordstore/compression"
 	"github.com/flanksource/commons-db/recordstore/ndjson"
+	"github.com/flanksource/commons-db/recordstore/ndjson/ndjsontest"
 	"github.com/flanksource/commons-db/recordstore/recordstoretest"
 )
 
@@ -62,91 +64,19 @@ var _ = Describe("ndjson backend", func() {
 	})
 })
 
-// A backend compressing every sealed stream passes the whole conformance
-// suite too: reads, trims and reopens of a sealed stream read its gzip file.
-var _ = Describe("ndjson backend compressing sealed streams", func() {
-	recordstoretest.Conformance(func() recordstoretest.Harness {
-		clock := newFakeClock()
-		dir := GinkgoT().TempDir()
-		open := func() recordstore.Backend {
-			backend, err := ndjson.New(ndjson.Options{
-				Dir: dir, Schema: recordstoretest.Schema, MaxBytes: 1 << 20, KeepStreams: 100, TTL: recordstoretest.TTL, Now: clock.Now,
-				CompressSealed: true,
-			})
-			Expect(err).ToNot(HaveOccurred())
-			return backend
-		}
-		return recordstoretest.Harness{
-			Backend: open(), Elapse: clock.Advance, Advance: clock.Advance, Now: clock.Now, Reopen: open,
-		}
-	})
+// Every sealed format this package registers passes the conformance suite:
+// reads, trims and reopens of a sealed stream read its sealed file.
+var _ = func() bool {
+	for _, format := range []compression.Format{compression.Gzip, compression.Zstd, compression.Zip} {
+		ndjsontest.SealedSpecs(string(format), format.Suffix())
+	}
+	return true
+}()
 
-	It("keeps a sealed stream in a gzip file, and a reopened one in a plain file again", func() {
-		ctx := context.Background()
-		backend, err := ndjson.New(ndjson.Options{
-			Dir: GinkgoT().TempDir(), Schema: recordstoretest.Schema, MaxBytes: 1 << 20, KeepStreams: 10, CompressSealed: true,
-		})
-		Expect(err).ToNot(HaveOccurred())
-		_, err = backend.Append(ctx, "run-1", recordstoretest.Kind, recordstoretest.SampleRows(1, 3))
-		Expect(err).ToNot(HaveOccurred())
-		plain, err := backend.File(ctx, "run-1")
-		Expect(err).ToNot(HaveOccurred())
-
-		Expect(backend.Seal(ctx, "run-1")).To(Succeed())
-		sealed, err := backend.File(ctx, "run-1")
-		Expect(err).ToNot(HaveOccurred())
-		Expect(sealed).To(Equal(plain + ".gz"))
-		Expect(plain).ToNot(BeAnExistingFile())
-		seqs, _ := recordstoretest.Scanned(backend, "run-1", 1)
-		Expect(seqs).To(Equal([]int64{2, 3}))
-
-		meta, err := backend.Meta(ctx, "run-1")
-		Expect(err).ToNot(HaveOccurred())
-		Expect(backend.Reopen(ctx, "run-1", meta.Generation)).To(Succeed())
-		reopened, err := backend.File(ctx, "run-1")
-		Expect(err).ToNot(HaveOccurred())
-		Expect(reopened).To(Equal(plain))
-		Expect(sealed).ToNot(BeAnExistingFile())
-		_, err = backend.Append(ctx, "run-1", recordstoretest.Kind, recordstoretest.SampleRows(4, 4))
-		Expect(err).ToNot(HaveOccurred())
-		seqs, _ = recordstoretest.Scanned(backend, "run-1", 0)
-		Expect(seqs).To(Equal([]int64{1, 2, 3, 4}))
-	})
-
-	It("scans a stream while a seal compresses its file and a reopen decompresses it", func() {
-		ctx := context.Background()
-		backend, err := ndjson.New(ndjson.Options{
-			Dir: GinkgoT().TempDir(), Schema: recordstoretest.Schema, MaxBytes: 1 << 20, KeepStreams: 10, CompressSealed: true,
-		})
-		Expect(err).ToNot(HaveOccurred())
-		_, err = backend.Append(ctx, "run-1", recordstoretest.Kind, recordstoretest.SampleRows(1, 3))
-		Expect(err).ToNot(HaveOccurred())
-
-		stop := make(chan struct{})
-		scanned := make(chan error, 1)
-		go func() {
-			defer GinkgoRecover()
-			for {
-				select {
-				case <-stop:
-					scanned <- nil
-					return
-				default:
-				}
-				if err := backend.Scan(ctx, "run-1", 0, func(int64, recordstore.Row) error { return nil }); err != nil {
-					scanned <- err
-					return
-				}
-			}
-		}()
-		for range 100 {
-			Expect(backend.Seal(ctx, "run-1")).To(Succeed())
-			meta, err := backend.Meta(ctx, "run-1")
-			Expect(err).ToNot(HaveOccurred())
-			Expect(backend.Reopen(ctx, "run-1", meta.Generation)).To(Succeed())
-		}
-		close(stop)
-		Expect(<-scanned).To(Succeed())
+var _ = Describe("ndjson backend sealed formats", func() {
+	It("refuses a sealed format this build has not registered, naming the ones it has", func() {
+		_, err := ndjson.New(ndjson.Options{Dir: GinkgoT().TempDir(), Schema: recordstoretest.Schema, MaxBytes: 1 << 20, KeepStreams: 1, Sealed: "lz4"})
+		Expect(err).To(MatchError(And(ContainSubstring(`"lz4"`), ContainSubstring(`"gzip"`))))
 	})
 })
 
