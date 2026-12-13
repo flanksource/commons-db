@@ -3,6 +3,7 @@ package recordresults_test
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"time"
 
@@ -57,7 +58,6 @@ type benchmarkRecordShape struct {
 
 func benchmarkRows(benchmarkCase benchmarkCase) []recordstore.Row {
 	rows := make([]recordstore.Row, benchmarkCase.records)
-	paddings := map[int]string{}
 	for index := range rows {
 		ordinal := index + 1
 		parity := "odd"
@@ -79,12 +79,7 @@ func benchmarkRows(benchmarkCase benchmarkCase) []recordstore.Row {
 		if paddingBytes < 0 {
 			panic(fmt.Sprintf("benchmark record metadata is %d bytes, over target %d", len(encoded), benchmarkCase.recordBytes))
 		}
-		padding, ok := paddings[paddingBytes]
-		if !ok {
-			padding = strings.Repeat("x", paddingBytes)
-			paddings[paddingBytes] = padding
-		}
-		row["payload"] = padding
+		row["payload"] = benchmarkPayload(ordinal, paddingBytes)
 		rows[index] = row
 	}
 	return rows
@@ -126,3 +121,38 @@ var _ = Describe("recordstore benchmark workload", func() {
 		}
 	})
 })
+
+// benchmarkPayloadWords are the words a payload's log lines are made of.
+var benchmarkPayloadWords = strings.Fields(`request response handled started finished retry timeout cache miss hit
+user account order cart checkout payment invoice shipment inventory session token refresh login logout
+query insert update delete commit rollback connection pool worker queue batch message event publish
+consume ack nack partition offset replica leader follower snapshot compaction index scan filter sort
+http grpc tcp dns tls handshake upstream downstream gateway proxy service pod node cluster region zone
+error warning info debug trace span parent child latency throughput bytes records rows pages`)
+
+var benchmarkPayloadLevels = []string{"debug", "info", "info", "info", "warn", "error"}
+
+// benchmarkPayload is size bytes of log-like text, deterministic per
+// ordinal: timestamps, levels, services, hex trace ids, numbers and words
+// drawn at random, so it compresses as application logs do rather than as a
+// run of one character does. It holds only characters JSON keeps as they are.
+func benchmarkPayload(ordinal, size int) string {
+	random := rand.New(rand.NewPCG(uint64(ordinal), 0x5eed))
+	var text strings.Builder
+	text.Grow(size + 256)
+	for line := 0; text.Len() < size; line++ {
+		at := benchmarkStart.Add(time.Duration(ordinal)*time.Millisecond + time.Duration(line)*time.Microsecond)
+		fmt.Fprintf(&text, "ts=%s level=%s svc=%s-%d trace=%016x span=%08x user=%d latency_ms=%.2f msg=",
+			at.Format("2006-01-02T15:04:05.000000Z"), benchmarkPayloadLevels[random.IntN(len(benchmarkPayloadLevels))],
+			benchmarkPayloadWords[random.IntN(len(benchmarkPayloadWords))], random.IntN(16),
+			random.Uint64(), random.Uint32(), random.IntN(100_000), random.Float64()*500)
+		for word := range 4 + random.IntN(8) {
+			if word > 0 {
+				text.WriteByte('_')
+			}
+			text.WriteString(benchmarkPayloadWords[random.IntN(len(benchmarkPayloadWords))])
+		}
+		fmt.Fprintf(&text, " items=%d bytes=%d; ", random.IntN(500), random.IntN(1<<20))
+	}
+	return text.String()[:size]
+}
