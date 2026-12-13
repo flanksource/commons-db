@@ -26,6 +26,23 @@ var _ = Describe("parquet sealed format", func() {
 		Expect(ndjson.SealedFormats()).To(ContainElement(parquet.Format))
 	})
 
+	It("reads the opened stream after reopen removes the sealed path", func() {
+		lines := []byte(`{"seq":1,"row":{"name":"original"}}` + "\n")
+		path := filepath.Join(GinkgoT().TempDir(), "stream.parquet")
+		var encoded bytes.Buffer
+		Expect(parquet.Sealed{}.Encode(&encoded, bytes.NewReader(lines))).To(Succeed())
+		Expect(os.WriteFile(path, encoded.Bytes(), 0o600)).To(Succeed())
+		file, err := os.Open(path)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(file.Close)
+		Expect(os.Remove(path)).To(Succeed())
+
+		decoded, err := parquet.Sealed{}.Decode(file)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(decoded.Close)
+		Expect(io.ReadAll(decoded)).To(Equal(lines))
+	})
+
 	It("reads back every line it sealed, byte for byte, nested values, nulls and wide numbers included", func() {
 		lines := []byte(`{"seq":3,"row":{"name":"a","count":1,"detail":{"tags":["x"]},"gone":null}}` + "\n" +
 			`{"seq":4,"row":{"name":"b","count":12345678901234567890,"ratio":0.5}}` + "\n" +

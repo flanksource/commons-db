@@ -18,7 +18,7 @@ test("only matching directories select optional jobs and tags", () => {
     assert.equal(result.valkey, valkey);
     assert.equal(result.testIgnore.includes("./lease/redis"), !valkey);
     for (const dir of ["recordstore/parquet", "recordstore/duckdb"]) {
-      assert.ok(result.testIgnore.includes(dir));
+      assert.ok(result.testSparse.includes("!/" + dir + "/"));
       assert.equal(result.lintIgnore.includes(dir), !formats.includes(dir));
     }
   }
