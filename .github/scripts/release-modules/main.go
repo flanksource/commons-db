@@ -28,6 +28,23 @@ var modules = []moduleSpec{
 		dependencies: []string{"github.com/flanksource/commons-db"},
 	},
 	{
+		file:   "recordstore/parquet/go.mod",
+		module: "github.com/flanksource/commons-db/recordstore/parquet",
+		dependencies: []string{
+			"github.com/flanksource/commons-db",
+			"github.com/flanksource/commons-db/recordstore",
+		},
+	},
+	{
+		file:   "recordstore/duckdb/go.mod",
+		module: "github.com/flanksource/commons-db/recordstore/duckdb",
+		dependencies: []string{
+			"github.com/flanksource/commons-db",
+			"github.com/flanksource/commons-db/recordstore",
+			"github.com/flanksource/commons-db/recordstore/parquet",
+		},
+	},
+	{
 		file:   "tracing/go.mod",
 		module: "github.com/flanksource/commons-db/tracing",
 		dependencies: []string{

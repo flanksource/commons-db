@@ -58,6 +58,7 @@ jobs:
           pushTag: false
           # Release tags sit on release-only commits off main, so svu must see
           # every branch's tags; only v* tags are versions (cmd/query/v*,
+          # recordstore/v*, recordstore/parquet/v*, recordstore/duckdb/v*,
           # tracing/v* and stray tags such as wip-* are not, and a non-semver
           # tag makes svu fail, which the action reports as "unchanged").
           tagMode: all
@@ -107,7 +108,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add go.mod go.sum recordstore/go.mod recordstore/go.sum tracing/go.mod tracing/go.sum cmd/query/go.mod cmd/query/go.sum
+          git add go.mod go.sum recordstore/go.mod recordstore/go.sum recordstore/parquet/go.mod recordstore/parquet/go.sum recordstore/duckdb/go.mod recordstore/duckdb/go.sum tracing/go.mod tracing/go.sum cmd/query/go.mod cmd/query/go.sum
           if ! git diff --cached --quiet; then
             git commit -m "chore(release): align modules for ${RELEASE_VERSION}"
           fi
@@ -118,12 +119,16 @@ jobs:
           git commit -m "chore(release): embed query UI for ${RELEASE_VERSION}"
           git tag "$RELEASE_VERSION"
           git tag "recordstore/$RELEASE_VERSION"
+          git tag "recordstore/parquet/$RELEASE_VERSION"
+          git tag "recordstore/duckdb/$RELEASE_VERSION"
           git tag "tracing/$RELEASE_VERSION"
           git tag "cmd/query/$RELEASE_VERSION"
           git push --atomic origin \
             "${main_sha}:refs/heads/main" \
             "refs/tags/${RELEASE_VERSION}:refs/tags/${RELEASE_VERSION}" \
             "refs/tags/recordstore/${RELEASE_VERSION}:refs/tags/recordstore/${RELEASE_VERSION}" \
+            "refs/tags/recordstore/parquet/${RELEASE_VERSION}:refs/tags/recordstore/parquet/${RELEASE_VERSION}" \
+            "refs/tags/recordstore/duckdb/${RELEASE_VERSION}:refs/tags/recordstore/duckdb/${RELEASE_VERSION}" \
             "refs/tags/tracing/${RELEASE_VERSION}:refs/tags/tracing/${RELEASE_VERSION}" \
             "refs/tags/cmd/query/${RELEASE_VERSION}:refs/tags/cmd/query/${RELEASE_VERSION}"
 
