@@ -17,30 +17,7 @@ import (
 // find reads stream's sidecar from whichever kind directory holds it. A stream
 // past its expiry is removed and reads as not found.
 func (b *Backend) find(stream string) (sidecar, error) {
-	kinds, err := os.ReadDir(b.dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return sidecar{}, fmt.Errorf("stream %q: %w", stream, recordstore.ErrNotFound)
-	}
-	if err != nil {
-		return sidecar{}, fmt.Errorf("stream %q: list %s: %w", stream, b.dir, err)
-	}
-	var found []string
-	for _, kind := range kinds {
-		if !kind.IsDir() {
-			continue
-		}
-		if metaPath := b.metaPath(kind.Name(), stream); fileExists(metaPath) {
-			found = append(found, metaPath)
-		}
-	}
-	switch len(found) {
-	case 0:
-		return sidecar{}, fmt.Errorf("stream %q: %w", stream, recordstore.ErrNotFound)
-	case 1:
-	default:
-		return sidecar{}, fmt.Errorf("stream %q is stored under more than one kind: %s", stream, strings.Join(found, ", "))
-	}
-	state, err := readSidecar(found[0])
+	state, err := b.findSidecar(stream)
 	if err != nil {
 		return sidecar{}, err
 	}
@@ -53,9 +30,42 @@ func (b *Backend) find(stream string) (sidecar, error) {
 	return state, nil
 }
 
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
+func (b *Backend) findSidecar(stream string) (sidecar, error) {
+	kinds, err := os.ReadDir(b.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return sidecar{}, fmt.Errorf("stream %q: %w", stream, recordstore.ErrNotFound)
+	}
+	if err != nil {
+		return sidecar{}, fmt.Errorf("stream %q: list %s: %w", stream, b.dir, err)
+	}
+	var found []string
+	for _, kind := range kinds {
+		if !kind.IsDir() {
+			continue
+		}
+		path := b.metaPath(kind.Name(), stream)
+		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return sidecar{}, fmt.Errorf("stream %q: stat %s: %w", stream, path, err)
+		}
+		found = append(found, path)
+	}
+	switch len(found) {
+	case 0:
+		return sidecar{}, fmt.Errorf("stream %q: %w", stream, recordstore.ErrNotFound)
+	case 1:
+	default:
+		return sidecar{}, fmt.Errorf("stream %q is stored under more than one kind: %s", stream, strings.Join(found, ", "))
+	}
+	state, err := readSidecar(found[0])
+	if err != nil {
+		return sidecar{}, err
+	}
+	if state.Stream != stream || state.Kind != filepath.Base(filepath.Dir(found[0])) {
+		return sidecar{}, fmt.Errorf("%s describes stream %q kind %q", found[0], state.Stream, state.Kind)
+	}
+	return state, nil
 }
 
 func readSidecar(path string) (sidecar, error) {
@@ -77,11 +87,11 @@ func readSidecar(path string) (sidecar, error) {
 }
 
 // ownsDataFile reports whether name is a data file of stream: <stream>.ndjson,
-// or <stream>@<low seq>.ndjson once it was trimmed, either one with .gz once
-// it was compressed. A stream id never holds an
-// @, so no other stream's file can match.
+// or <stream>@<low seq>.ndjson once it was trimmed, either one with its sealed
+// format's suffix once it was sealed. A stream id never holds an @, so no
+// other stream's file can match.
 func ownsDataFile(stream, name string) bool {
-	name = strings.TrimSuffix(name, gzipSuffix)
+	name = plainName(name)
 	if name == stream+dataSuffix {
 		return true
 	}

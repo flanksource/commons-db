@@ -257,7 +257,7 @@ func (r *Results) openFiles(options OpenOptions, schemas *recordstore.Schemas) (
 		r.closers = append(r.closers, closerFunc(release))
 		local, err := ndjson.New(ndjson.Options{
 			Dir: dir, Schema: schemas.Kind, MaxBytes: settings.NDJSONMaxBytes,
-			KeepStreams: settings.NDJSONKeepStreams, TTL: settings.TTL,
+			KeepStreams: settings.NDJSONKeepStreams, TTL: settings.TTL, Sealed: settings.NDJSONSealedFormat,
 		})
 		if err != nil {
 			return nil, nil, fmt.Errorf("result store: open ndjson streams: %w", err)
