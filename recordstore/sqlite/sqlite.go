@@ -111,6 +111,9 @@ type Backend struct {
 	replica     *Replica
 	replicating *litestream.Store
 
+	// walPending is set while a seal's WAL truncation waits on a reader.
+	walPending atomic.Bool
+
 	tablesMu sync.Mutex
 	tables   map[string]kindTable
 }
@@ -223,6 +226,7 @@ func openPath(options Options) (string, error) {
 func (b *Backend) startSweeper(interval time.Duration) {
 	ctx, cancel := context.WithCancel(context.Background())
 	b.stopSweeper, b.swept = cancel, make(chan struct{})
+	replicating := b.replicating
 	go func() {
 		defer close(b.swept)
 		ticker := time.NewTicker(interval)
@@ -239,6 +243,9 @@ func (b *Backend) startSweeper(interval time.Duration) {
 					logger.Errorf("sqlite record store %s: compact: %v", b.Path(), err)
 				}
 				if err := b.optimize(ctx); err != nil && ctx.Err() == nil {
+					logger.Errorf("%v", err)
+				}
+				if err := b.retryWAL(ctx, replicating); err != nil && ctx.Err() == nil {
 					logger.Errorf("%v", err)
 				}
 			}
@@ -478,8 +485,10 @@ func expireTx(ctx context.Context, tx *sql.Tx, stream string, ttl time.Duration,
 	return nil
 }
 
-// Seal marks stream complete on its record_streams row. An index mirrors a
-// sealed source through it once it holds every row the source does.
+// Seal marks stream complete on its record_streams row, then truncates the WAL
+// (sealWAL), so the sealed rows are in the file itself. Sealing a sealed
+// stream truncates again. An index mirrors a sealed source through it once it
+// holds every row the source does.
 func (b *Backend) Seal(ctx context.Context, stream string) error {
 	if err := recordstore.ValidateStream(stream); err != nil {
 		return err
@@ -490,11 +499,15 @@ func (b *Backend) Seal(ctx context.Context, stream string) error {
 	}
 	unlock := b.locks.Lock(stream)
 	defer unlock()
-	return b.database.Write(func(writer *sql.DB) error {
+	err := b.database.Write(func(writer *sql.DB) error {
 		return inTx(ctx, writer, fmt.Sprintf("stream %q: seal", stream), func(tx *sql.Tx) error {
 			return sealTx(ctx, tx, stream, b.now())
 		})
 	})
+	if err != nil {
+		return err
+	}
+	return b.sealWAL(ctx)
 }
 
 // sealTx marks stream complete in tx. The caller holds the stream's lock.

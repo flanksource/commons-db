@@ -90,6 +90,8 @@ The same file is the query index a `sql` profile reads through `backend.ReadDSN(
 `SweepInterval` is required. A file that never swept would keep every row it was ever given. Call `Close` to stop the sweeper.
 </Aside>
 
+**Sealing** a stream also truncates the WAL with `PRAGMA wal_checkpoint(TRUNCATE)`, so the sealed rows sit in the database file itself, ready to copy or archive. A replicated file is checkpointed through Litestream, which ships the WAL's frames to the replica first, so the replica stays continuous and restorable. A reader holding an older snapshot, such as a tail waiting inside a scan, keeps the truncation from finishing. The seal still succeeds, and the truncation is retried on the next sweep.
+
 ### Append, import and scan
 
 <div class="facet-diagram not-content" role="img" aria-label="sqlite backend: append, import and scan through one write transaction on the single writer connection">
@@ -129,12 +131,14 @@ Two bounds keep it from filling a disk nobody watches:
 - `MaxBytes`: an append that would take the stream past it is refused whole with `ErrCapacity`, and the stream is marked `Capped`. It's never silently dropped.
 - `KeepStreams`: opening a new stream removes every expired stream of that kind, then the least recently written ones beyond the budget. A stream being written at that moment is skipped.
 
-With `CompressSealed`, a stream's file is kept gzip-compressed once it is sealed.
+With `Sealed` set, a stream's file is kept in a sealed format once it is sealed. `gzip` (`.gz`), `zstd` (`.zst`) and `zip` (`.zip`) are built in. The file suffix names the format, so a store switched to another format still reads streams sealed in the old one. `ndjson.SealedFormats()` lists the formats a build has, and `ndjson.New` refuses one it lacks.
 
-- **Sealing** rewrites the file as `<file>.gz` through a temp file and a rename, then removes the plain file.
-- **Scans and trims** read a compressed file from its start, since a gzip stream can't be bisected.
+- **Sealing** rewrites the file as `<file><suffix>` through a temp file and a rename, then removes the plain file.
+- **Scans and trims** read a sealed file from its start, since a compressed file can't be bisected.
 - **Reopening** the stream writes the file plain again, so appends and bisection work as before.
-- **`File()`** returns the `.gz` path while the stream is sealed.
+- **`File()`** returns the sealed path while the stream is sealed.
+
+Other formats implement `ndjson.SealedCodec` and register with `ndjson.RegisterSealed`.
 
 ### Append and scan
 

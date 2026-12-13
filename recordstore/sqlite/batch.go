@@ -86,6 +86,11 @@ func (b *Backend) AppendBatch(ctx context.Context, batch recordstore.Batch) (rec
 	if err != nil {
 		return recordstore.BatchResult{}, err
 	}
+	if sealsIn(batch.Entries, result) {
+		if err := b.sealWAL(ctx); err != nil {
+			return recordstore.BatchResult{}, err
+		}
+	}
 	return result, nil
 }
 
