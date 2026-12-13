@@ -1,6 +1,6 @@
 ---
 title: Backends
-description: The kv, sqlite and ndjson backends, what each stores where, and how to pick one.
+description: The kv, sqlite, ndjson and duckdb backends, what each stores where, and how to pick one.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
@@ -8,17 +8,17 @@ import { KVAppendFlow, KVChunkLayout, KVRowLayout } from "../../../diagrams/reco
 import { NDJSONAppendFlow, NDJSONStorageLayout } from "../../../diagrams/recordstore/ndjson.tsx";
 import { SQLiteAppendFlow, SQLiteStorageLayout } from "../../../diagrams/recordstore/sqlite.tsx";
 
-All three backends implement `recordstore.Backend` and pass the same [conformance suite](../custom-backend/), so they agree on what appending, scanning, trimming, expiring and sealing mean. They differ in where rows live and who can read them.
+All four backends implement `recordstore.Backend` and pass the same [conformance suite](../custom-backend/), so they agree on what appending, scanning, trimming, expiring and sealing mean. They differ in where rows live and who can read them.
 
-| | `kv` | `sqlite` | `ndjson` |
-| --- | --- | --- | --- |
-| Package | `recordstore/kv` | `recordstore/sqlite` | `recordstore/ndjson` |
-| Storage | a clicky `cache.Store`: in-process memory or valkey/redis | one SQLite file, a table per kind | a directory per kind, a file per stream |
-| Shared across processes | yes, with valkey/redis | no, local file | no, local files |
-| Queryable directly | no, needs a derived index | **yes**: the file is its own index | no, needs a derived index |
-| TTL | required | optional (0 keeps streams until expired) | optional (0 keeps streams until expired or rotated out) |
-| Expired streams removed by | the store's own key expiry | a background sweeper, plus a purge before each write | lookup and rotation |
-| Bounds | `MaxChunkBytes` per chunk or keyed row | none beyond the disk | `MaxBytes` per stream, `KeepStreams` per kind |
+| | `kv` | `sqlite` | `ndjson` | `duckdb` |
+| --- | --- | --- | --- | --- |
+| Package | `recordstore/kv` | `recordstore/sqlite` | `recordstore/ndjson` | `recordstore/duckdb` (own module, cgo) |
+| Storage | a clicky `cache.Store`: in-process memory or valkey/redis | one SQLite file, a table per kind | a directory per kind, a file per stream | one DuckDB file, three tables for every kind |
+| Shared across processes | yes, with valkey/redis | no, local file | no, local files | no, local file |
+| Queryable directly | no, needs a derived index | **yes**: the file is its own index | no, needs a derived index | with DuckDB SQL, over rows kept as JSON text |
+| TTL | required | optional (0 keeps streams until expired) | optional (0 keeps streams until expired or rotated out) | optional (0 keeps streams until expired) |
+| Expired streams removed by | the store's own key expiry | a background sweeper, plus a purge before each write | lookup and rotation | a background sweeper |
+| Bounds | `MaxChunkBytes` per chunk or keyed row | none beyond the disk | `MaxBytes` per stream, `KeepStreams` per kind | none beyond the disk |
 
 ## kv
 
@@ -138,7 +138,12 @@ With `Sealed` set, a stream's file is kept in a sealed format once it is sealed.
 - **Reopening** the stream writes the file plain again, so appends and bisection work as before.
 - **`File()`** returns the sealed path while the stream is sealed.
 
-Other formats implement `ndjson.SealedCodec` and register with `ndjson.RegisterSealed`.
+Other formats implement `ndjson.SealedCodec` and register with `ndjson.RegisterSealed`. Two optional modules register a `parquet` (`.parquet`) sealed format and spool format, with the same file layout, so either reads files the other wrote. Import one of them, not both:
+
+- `github.com/flanksource/commons-db/recordstore/parquet` uses arrow-go. It's pure Go.
+- `github.com/flanksource/commons-db/recordstore/duckdb/parquet` uses DuckDB. It needs cgo, as the DuckDB backend does.
+
+In both, each top-level key becomes a nullable string, boolean, int64 or double column, as its values allow. A nested value, a column mixing types, an explicit null in a sealed stream, or a number whose text no int64 or double reproduces is kept as JSON text in a string column. The file's `recordstore.json` key-value metadata names those columns, and they are decoded back on read, so every row reads back as written. Column chunks are zstd-compressed. A sealed file leads with a non-null `seq` column. Sealing holds the stream's rows in memory, and `MaxBytes` bounds them.
 
 ### Append and scan
 
@@ -155,6 +160,27 @@ The sidecar is the commit point: data past its byte count is invisible to a read
 </div>
 
 The file is its own index. No offsets are recorded, so a scan finds its start by bisecting on the seq each line opens with.
+
+## duckdb
+
+```go
+import "github.com/flanksource/commons-db/recordstore/duckdb"
+
+backend, err := duckdb.Open(duckdb.Options{
+	Path:          filepath.Join(dir, "records.duckdb"),
+	Schema:        schemas.Kind,
+	TTL:           30 * 24 * time.Hour,
+	SweepInterval: 10 * time.Minute,
+})
+```
+
+The DuckDB backend is a separate module, `github.com/flanksource/commons-db/recordstore/duckdb`, because it links DuckDB through cgo. It passes the conformance suite, replacing kinds included. It refuses kinds with `Compact` rules with `ErrUnsupported`.
+
+- **Storage:** three generic tables hold every kind, so a new kind needs no DDL. `record_streams` holds each stream's `Meta`, `record_rows` holds `(stream_id, seq, row_key, row_json)`, and `record_appends` records append times for `Trim`. Times are nanoseconds since the epoch, because DuckDB timestamps stop at microseconds.
+- **Writes:** one mutex serializes every write, and each runs in one transaction. Reads use the connection pool concurrently. A scan reads 512 rows at a time and releases its cursor before calling back, so a slow consumer never holds a connection that a write waits on.
+- **Expiry:** a background sweeper removes expired streams until `Close`, so `SweepInterval` is required.
+
+It implements only `recordstore.Backend`. The optional interfaces the sqlite backend adds, such as `BatchAppender`, `ReadDSN`, read-only mode and Litestream replication, are not implemented.
 
 ## Choosing a backend
 
