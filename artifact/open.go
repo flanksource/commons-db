@@ -23,11 +23,15 @@ func (s *Store) Open(ctx context.Context, id uuid.UUID) (*Artifact, io.ReadClose
 
 // OpenRef is Open by the consumer's (kind, ref) handle.
 func (s *Store) OpenRef(ctx context.Context, kind, ref string) (*Artifact, io.ReadCloser, error) {
-	a, err := s.find(ctx, "kind = ? AND ref = ?", kind, ref)
+	a, err := s.findRef(ctx, kind, ref)
 	if err != nil {
 		return nil, nil, err
 	}
 	return s.open(ctx, a)
+}
+
+func (s *Store) findRef(ctx context.Context, kind, ref string) (*Artifact, error) {
+	return s.find(ctx, "kind = ? AND ref = ?", kind, ref)
 }
 
 // find loads one artifact of the context tenant.

@@ -10,7 +10,7 @@ import (
 	"github.com/flanksource/commons-db/fs"
 )
 
-// Backend holds the blobs of artifacts too large to store inline.
+// Backend holds artifacts sized or configured for external storage.
 type Backend interface {
 	// Read returns ErrBlobNotFound (wrapped or not) for a key it does not hold.
 	Read(ctx context.Context, key string) (io.ReadCloser, error)
