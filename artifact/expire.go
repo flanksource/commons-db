@@ -25,6 +25,8 @@ type ExpireOptions struct {
 	// Now defaults to the store's clock.
 	Now      time.Time
 	Policies map[string]Policy
+	// Kind limits expiration to one artifact kind. Empty includes every kind.
+	Kind string
 	// Batch is the rows locked per transaction; 0 means DefaultExpireBatch.
 	Batch  int
 	DryRun bool
@@ -38,11 +40,10 @@ type ExpireReport struct {
 	Bytes      int64
 }
 
-// Expire removes the content of every tenant's artifacts that passed
-// expires_at or sat idle beyond their kind's policy. It ignores the context
-// tenant. Rows with an upstream URL become tombstones that Open can rehydrate,
-// and all other rows are deleted; their blobs are deleted once that commits,
-// so no kept row ever points at a deleted blob.
+// Expire removes content across tenants after its fixed expiry or idle
+// deadline. Kind optionally narrows the candidates. Rows with an upstream
+// URL become rehydratable tombstones. Expire deletes other rows and removes
+// their blobs after the transaction commits.
 func (s *Store) Expire(ctx context.Context, opts ExpireOptions) (ExpireReport, error) {
 	if opts.Now.IsZero() {
 		opts.Now = s.now()
@@ -81,7 +82,12 @@ func expiryCandidates(opts ExpireOptions) (string, []any, error) {
 		clauses = append(clauses, "(kind = ? AND owner_kind IS NULL AND last_accessed_at < ?)")
 		args = append(args, kind, opts.Now.Add(-policy.IdleWindow))
 	}
-	return "blob_deleted_at IS NULL AND (" + strings.Join(clauses, " OR ") + ")", args, nil
+	where := "blob_deleted_at IS NULL AND (" + strings.Join(clauses, " OR ") + ")"
+	if opts.Kind != "" {
+		where += " AND kind = ?"
+		args = append(args, opts.Kind)
+	}
+	return where, args, nil
 }
 
 func (s *Store) countExpiring(ctx context.Context, where string, args []any) (ExpireReport, error) {

@@ -98,6 +98,43 @@ var _ = Describe("Store.Expire", Ordered, Label("db"), func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(report).To(Equal(artifact.ExpireReport{}))
 	})
+
+	It("limits both TTL and idle candidates to the selected kind", func() {
+		const selected, unrelated = "cache-scope", "unrelated-scope"
+		ctx := withTenant(context.Background(), lifecycleTenantA)
+		pastExpiry := h.clock.Now().Add(-time.Minute)
+		var removed, kept []*artifact.Artifact
+		for _, kind := range []string{selected, unrelated} {
+			rows := []*artifact.Artifact{
+				saveBody(h, ctx, artifact.SaveRequest{Kind: kind, Ref: "ttl", ExpiresAt: &pastExpiry}),
+				saveBody(h, ctx, artifact.SaveRequest{Kind: kind, Ref: "idle"}),
+			}
+			if kind == selected {
+				removed = rows
+			} else {
+				kept = rows
+			}
+		}
+		h.clock.Advance(time.Hour)
+		opts := artifact.ExpireOptions{Kind: selected, Policies: map[string]artifact.Policy{
+			selected: {IdleWindow: time.Minute}, unrelated: {IdleWindow: time.Minute},
+		}, DryRun: true}
+		report, err := h.store.Expire(ctx, opts)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(report).To(Equal(artifact.ExpireReport{Deleted: 2, Bytes: int64(2 * len(lifecycleBody))}))
+		opts.DryRun = false
+		applied, err := h.store.Expire(ctx, opts)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(applied).To(Equal(report))
+		for _, a := range removed {
+			_, err := h.row(a.ID)
+			Expect(err).To(MatchError(artifact.ErrNotFound))
+			Expect(filepath.Join(h.dir, a.Path)).NotTo(BeAnExistingFile())
+		}
+		for _, a := range kept {
+			Expect(readAll(h.store.Open(ctx, a.ID))).To(Equal(lifecycleBody))
+		}
+	})
 })
 
 type fakeRehydrator struct {

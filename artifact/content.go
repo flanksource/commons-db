@@ -64,31 +64,35 @@ func blobKey(a *Artifact, blobID uuid.UUID, at time.Time) string {
 }
 
 type contentWrite struct {
-	body    io.Reader
-	maxSize int64
-	// key is where the body goes when it does not fit inline.
+	body         io.Reader
+	maxSize      int64
+	forceBackend bool
+	// key is where the body goes when stored in the backend.
 	key string
 }
 
-// writeContent stores w.body for a, inline when it fits InlineMax and in the
-// backend at w.key otherwise (a.Path is set to it), gzipping it when
-// a.Compression asks for it.
+// writeContent stores the body inline when it fits InlineMax and backend
+// storage was not requested. A backend write records its key in a.Path.
 func (s *Store) writeContent(ctx context.Context, a *Artifact, w contentWrite) error {
 	m := newMeter(w.body, w.maxSize)
-	head, err := io.ReadAll(io.LimitReader(m, s.opts.InlineMax+1))
-	if err != nil {
-		return fmt.Errorf("artifact %s/%s: read body: %w", a.Kind, a.Ref, err)
-	}
 	compress := a.Compression == compressionGzip
-	if int64(len(head)) <= s.opts.InlineMax {
-		if a.Content, err = encodeInline(head, compress); err != nil {
-			return err
+	var body io.Reader = m
+	if !w.forceBackend {
+		head, err := io.ReadAll(io.LimitReader(m, s.opts.InlineMax+1))
+		if err != nil {
+			return fmt.Errorf("artifact %s/%s: read body: %w", a.Kind, a.Ref, err)
 		}
-		a.Path = ""
-		m.describe(a)
-		return nil
+		if int64(len(head)) <= s.opts.InlineMax {
+			if a.Content, err = encodeInline(head, compress); err != nil {
+				return err
+			}
+			a.Path = ""
+			m.describe(a)
+			return nil
+		}
+		body = io.MultiReader(bytes.NewReader(head), m)
 	}
-	if err := s.writeBlob(ctx, w.key, io.MultiReader(bytes.NewReader(head), m), compress); err != nil {
+	if err := s.writeBlob(ctx, w.key, body, compress); err != nil {
 		cleanup := s.opts.Backend.Delete(ctx, w.key)
 		return errors.Join(fmt.Errorf("artifact %s/%s: write blob %s: %w", a.Kind, a.Ref, w.key, err), cleanup)
 	}
