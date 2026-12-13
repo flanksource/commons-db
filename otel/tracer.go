@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/flanksource/commons/logger"
@@ -124,6 +125,7 @@ func (tracer Tracer) init(newExporter func() (sdktrace.SpanExporter, error), new
 
 	provider := sdktrace.NewTracerProvider(append(tracer.providerOptions(resources), sdktrace.WithBatcher(exporter))...)
 	otel.SetTracerProvider(provider)
+	tracer.installExportErrorHandler()
 
 	// Register the TraceContext propagator globally.
 	otel.SetTextMapPropagator(propagation.TraceContext{})
@@ -159,12 +161,28 @@ func (tracer Tracer) Start(ctx context.Context) (func(context.Context) error, er
 			return nil, fmt.Errorf("failed to create opentelemetry exporter: %w", err)
 		}
 		options = append(options, sdktrace.WithBatcher(exporter))
+		tracer.installExportErrorHandler()
 	}
 
 	provider := sdktrace.NewTracerProvider(options...)
 	otel.SetTracerProvider(provider)
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 	return provider.Shutdown, nil
+}
+
+var exportErrorHandlerOnce sync.Once
+
+// installExportErrorHandler routes OpenTelemetry's global errors to the
+// logger, once per process: trace export failures rate limited, at debug for
+// a local collector and at warn for a remote one.
+func (tracer Tracer) installExportErrorHandler() {
+	exportErrorHandlerOnce.Do(func() {
+		otel.SetErrorHandler(NewTraceExportErrorHandler(TraceExportErrorOptions{
+			CollectorURL: tracer.CollectorURL,
+			Debug:        func(err error) { logger.Debugf("%v", err) },
+			Warn:         func(err error) { logger.Warnf("%v", err) },
+		}))
+	})
 }
 
 // client picks OTLP/HTTP for an http(s):// collector URL, whose scheme decides
