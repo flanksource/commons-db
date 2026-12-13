@@ -40,11 +40,13 @@ jobs:
           cache-dependency-path: |
             go.sum
             recordstore/go.sum
+            recordstore/parquet/go.sum
+            recordstore/duckdb/go.sum
             tracing/go.sum
             cmd/query/go.sum
 
       - name: Configure Go workspace
-        run: go work init . ./recordstore ./tracing ./cmd/query
+        run: go work init . ./recordstore ./recordstore/parquet ./recordstore/duckdb ./tracing ./cmd/query
 
       - name: Test release module preparation
         run: GOWORK=off go test ./.github/scripts/release-modules
@@ -129,7 +131,7 @@ jobs:
       - name: Test with gavel
         uses: flanksource/gavel@cc0bcff1f75edecec333f8879a56ef0e061a1502 # v0.0.103
         with:
-          args: test --ignore ./e2e --bench=^$ --timeout 25m --test-timeout 10m
+          args: test --ignore ./e2e --ignore ./recordstore/parquet --ignore ./recordstore/duckdb --bench=^$ --timeout 25m --test-timeout 10m
           artifact-name: gavel-test
           comment-header: gavel-test
           # GITHUB_TOKEN is read-only on fork PRs, so the sticky comment would fail.
@@ -141,6 +143,46 @@ jobs:
         run: |
           deps-start stop --all || true
           docker rm -f test-s3 test-gcs test-smb || true
+
+  # The optional recordstore format modules are tested on their own go.mod,
+  # as a consumer resolves them (no workspace), and on each platform whose
+  # prebuilt DuckDB library the duckdb module links. ./recordstore/duckdb
+  # requires ./recordstore/parquet for its interoperability specs.
+  modules:
+    name: Test ${{ matrix.module }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [recordstore/parquet, recordstore/duckdb]
+        os: [ubuntu-latest, macos-latest]
+    env:
+      GOWORK: "off"
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4
+        with:
+          go-version: "1.27.4"
+          cache: true
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+
+      - name: Check go.mod is tidy
+        run: go mod tidy -diff
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -count=1 ./...
 
   # Same multi-root discovery: golangci-lint runs once per discovered go.mod (so
   # ., recordstore, tracing and cmd/query) and tsc anchors at the nearest tsconfig.json. No database —
@@ -167,11 +209,13 @@ jobs:
           cache-dependency-path: |
             go.sum
             recordstore/go.sum
+            recordstore/parquet/go.sum
+            recordstore/duckdb/go.sum
             tracing/go.sum
             cmd/query/go.sum
 
       - name: Configure Go workspace
-        run: go work init . ./recordstore ./tracing ./cmd/query
+        run: go work init . ./recordstore ./recordstore/parquet ./recordstore/duckdb ./tracing ./cmd/query
 
       - name: Set up Node
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
