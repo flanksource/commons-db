@@ -27,6 +27,12 @@ var _ = Describe("macOS RAM disk", func() {
 		"/dev/disk6\tEF57347C-0000-11AA-AA11-00306543ECAC\t\n" +
 		"/dev/disk6s1\t41504653-0000-11AA-AA11-00306543ECAC\t/Volumes/commons-db-ram\n"
 
+	It("lists attached disk images when the caller's PATH omits the system tools", func() {
+		GinkgoT().Setenv("PATH", GinkgoT().TempDir())
+		_, err := attachedRAMDisk("/Volumes/commons-db-absent")
+		Expect(err).NotTo(HaveOccurred())
+	})
+
 	It("finds the RAM-backed image mounted at a volume", func() {
 		Expect(ramDiskImageAt(hdiutilInfo, "/Volumes/commons-db-ram")).To(Equal(&ramDiskImage{
 			Device: "/dev/disk5",

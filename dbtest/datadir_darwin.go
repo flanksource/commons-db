@@ -19,6 +19,10 @@ const (
 	ramDiskLockTimeout   = 2 * time.Minute
 	ramDiskSectorSize    = 512
 	hdiutilImageBoundary = "================================================"
+	// macOS system tools live at fixed paths; tests that empty PATH to block
+	// stray binaries must still be able to start the shared database.
+	hdiutilPath  = "/usr/bin/hdiutil"
+	diskutilPath = "/usr/sbin/diskutil"
 )
 
 // ramDiskImage is an attached RAM-backed disk image.
@@ -76,15 +80,15 @@ func verifyRAMDisk(mountPoint string, size uint64) error {
 
 func createRAMDisk(name string, size uint64) error {
 	sectors := (size + ramDiskSectorSize - 1) / ramDiskSectorSize
-	out, err := exec.Command("hdiutil", "attach", "-nobrowse", "-nomount", "ram://"+strconv.FormatUint(sectors, 10)).Output()
+	out, err := exec.Command(hdiutilPath, "attach", "-nobrowse", "-nomount", "ram://"+strconv.FormatUint(sectors, 10)).Output()
 	if err != nil {
 		return fmt.Errorf("attach %dMB RAM disk: %w", size>>20, commandError(err))
 	}
 	device := strings.TrimSpace(string(out))
-	if out, err := exec.Command("diskutil", "erasevolume", "APFS", name, device).CombinedOutput(); err != nil {
+	if out, err := exec.Command(diskutilPath, "erasevolume", "APFS", name, device).CombinedOutput(); err != nil {
 		return errors.Join(
 			fmt.Errorf("format RAM disk %s as %s: %w: %s", device, name, err, out),
-			exec.Command("hdiutil", "detach", device).Run(),
+			exec.Command(hdiutilPath, "detach", device).Run(),
 		)
 	}
 	return nil
@@ -99,14 +103,14 @@ func detachRAMDisk(mountPoint string) error {
 	if image == nil {
 		return fmt.Errorf("no RAM disk is mounted at %s", mountPoint)
 	}
-	if out, err := exec.Command("hdiutil", "detach", image.Device, "-force").CombinedOutput(); err != nil {
+	if out, err := exec.Command(hdiutilPath, "detach", image.Device, "-force").CombinedOutput(); err != nil {
 		return fmt.Errorf("detach RAM disk %s: %w: %s", image.Device, err, out)
 	}
 	return nil
 }
 
 func attachedRAMDisk(mountPoint string) (*ramDiskImage, error) {
-	out, err := exec.Command("hdiutil", "info").Output()
+	out, err := exec.Command(hdiutilPath, "info").Output()
 	if err != nil {
 		return nil, fmt.Errorf("list attached disk images: %w", commandError(err))
 	}
