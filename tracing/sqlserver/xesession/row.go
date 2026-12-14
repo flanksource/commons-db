@@ -101,9 +101,9 @@ func (EventRow) Columns() []api.ColumnDef {
 		return api.Column(name).Label(label).Style("text-right").Type("duration").Unit("ms").FilterKey("filter." + name).Build()
 	}
 	return []api.ColumnDef{
-		api.Column("timestamp").Label("Time").Kind("timestamp").Build(),
+		api.Column("timestamp").Label("Time (UTC)").Kind("timestamp").Build(),
 		api.Column("name").Label("Event").Build(),
-		api.Column("sql").Label("SQL").MinWidthPixels(360).MaxWidthPixels(720).Build(),
+		api.Column("sql").Label("SQL statement").MinWidthPixels(280).Grow().Build(),
 		api.Column("statementType").Label("Type").Build(),
 		api.Column("tables").Label("Tables").Kind("tags").Build(),
 		duration("durationMs", "Duration"),

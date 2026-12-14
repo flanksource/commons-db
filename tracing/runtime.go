@@ -57,8 +57,10 @@ type Runtime struct {
 
 // StartRequest is one capture to start.
 type StartRequest struct {
-	Kind   string
-	Params json.RawMessage
+	// SessionProfile scopes authorization and session history to a host resource.
+	SessionProfile string `json:"-"`
+	Kind           string
+	Params         json.RawMessage
 	// StopAt ends the capture; nil runs it for the registry's longest duration.
 	StopAt    *time.Time
 	Labels    map[string]string
@@ -84,11 +86,15 @@ func (r *Runtime) Start(ctx dbcontext.Context, request StartRequest) (*query.Man
 			return nil, fmt.Errorf("%w: %w", ErrInvalidParams, err)
 		}
 	}
+	profile := request.SessionProfile
+	if profile == "" {
+		profile = ProfilePrefix + request.Kind
+	}
 	stream := rand.Text()
 	var src *source
 	managed, err := r.Sessions.Manage(ctx, query.ManageOptions{
 		Track: query.TrackOptions{
-			Profile: ProfilePrefix + request.Kind, Kind: query.KindCapture, Params: params,
+			Profile: profile, Kind: query.KindCapture, Params: params,
 			Labels: request.Labels, Principal: request.Principal, RestartOf: request.RestartOf, StopAt: request.StopAt,
 		},
 		PollEvery:  r.pollEvery(),
