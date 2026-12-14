@@ -21,7 +21,7 @@
 //	                          macOS; any other value is a literal path
 //	COMMONS_DB_TMPFS_SIZE     RAM the tmpfs cluster requires (default 2GB)
 //	COMMONS_DB_BIN_DIR        PostgreSQL binaries (default
-//	                          $TMPDIR/commons-db/bin); never put on tmpfs
+//	                          $XDG_CACHE_HOME/embedded-postgres/bin); never put on tmpfs
 //
 // An empty pool never makes a caller wait for more than one CREATE DATABASE:
 // checkout creates its own database outside the pool lock and a background
@@ -52,12 +52,13 @@ import (
 	"sync"
 	"time"
 
-	dbcontext "github.com/flanksource/commons-db/context"
-	commonsdb "github.com/flanksource/commons-db/db"
-	"github.com/flanksource/commons/logger"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/lib/pq" // database/sql driver for the "postgres" DSNs handed out here
 	"gorm.io/gorm"
+
+	dbcontext "github.com/flanksource/commons-db/context"
+	commonsdb "github.com/flanksource/commons-db/db"
+	"github.com/flanksource/commons/logger"
 )
 
 const (

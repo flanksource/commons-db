@@ -46,10 +46,7 @@ type filesystemStat struct {
 // COMMONS_DB_DATA_DIR, then $TMPDIR/commons-db. Binaries always stay on disk.
 func resolveEmbeddedDirs(dataDir string) (embeddedDirs, error) {
 	root := filepath.Join(os.TempDir(), "commons-db")
-	dirs := embeddedDirs{DataDir: root, BinariesDir: filepath.Join(root, "bin")}
-	if binDir := os.Getenv(EnvBinDir); binDir != "" {
-		dirs.BinariesDir = binDir
-	}
+	dirs := embeddedDirs{DataDir: root, BinariesDir: os.Getenv(EnvBinDir)}
 	switch env := os.Getenv(EnvDataDir); {
 	case dataDir != "":
 		dirs.DataDir = dataDir
