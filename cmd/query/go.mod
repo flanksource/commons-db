@@ -1,10 +1,10 @@
 module github.com/flanksource/commons-db/cmd/query
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/DATA-DOG/go-sqlmock v1.5.2
-	github.com/flanksource/captain v0.0.94
+	github.com/flanksource/captain v0.0.117
 	// Kept in lockstep with the root module's clicky pin (see ../../go.mod):
 	// a workspace build resolves one clicky for both modules.
 	github.com/flanksource/clicky v1.21.115-0.20261213115755-a97c8eaf54ad
