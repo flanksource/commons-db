@@ -1,0 +1,153 @@
+---
+title: Filters, ordering and paging
+description: Native column filters and tri-state parameters, the order a profile must declare to page, offset and cursor paging, and why a cursor goes stale.
+sidebar:
+  label: Filters, ordering and paging
+  order: 3
+---
+
+import Figure from '../../../components/docs/Figure.astro';
+
+A kind that applies filters natively compiles them into the backend's own query, so a filter narrows the rows the source returns instead of trimming a page afterwards. Ordering and paging build on the same idea. A page is only well defined under a total order, and a cursor is only valid for the query that produced it.
+
+## Column filters
+
+Every request names a filter as `filter.<column>`, on a query string, in a request body or as a CLI flag. The engine binds each filter to a column of the profile, so a caller never needs to know what the backend calls the field.
+
+Only the kinds that turn `ProviderRequest.Filters` into backend clauses offer column filters: the SQL kinds, `opensearch`, `opentelemetry` and `k8s`. A profile on any other kind gets no filter bindings, so a control can never accept a selection the provider would quietly drop. `postgrest` is deliberately left out, because its filter syntax is PostgREST's own.
+
+A column is filterable without any declaration when it reads a backend field directly:
+
+- A plain column, a column whose CEL is a direct lookup such as `row.service` or `span.service`, and a column whose `jsonpath` is a literal key chain infer their field from the column.
+- The column's `type` infers the control. `string`, `status` and `health` select values. `number`, `duration` and `bytes` take numeric bounds. `datetime` takes a time range. `boolean` is a yes or no toggle. `key_value`, `key_values` and `json` offer nothing.
+- A computed CEL column, or a `jsonpath` that selects rather than addresses, needs an explicit `filter.field` to be filterable at all.
+
+On a SQL profile a filter applies to the query's result columns, because the engine wraps your statement as a CTE and filters its output. An aliased expression is filterable by the name the table displays.
+
+### The `filter` override
+
+`filter` on a column overrides what inference gets wrong. Every key is optional.
+
+| YAML key | Meaning |
+| --- | --- |
+| `field` | The backend field the selection applies to. For a document store, the indexed field. For SQL, a plain column of the result |
+| `kind` | The control and value grammar. See the table below |
+| `options` | The selectable values, replacing the backend lookup. Value selections only |
+| `lookup` | Asks the backend for the field's distinct values. Defaults to true for a value selection with no `options`. Turn it off for a high-cardinality field such as a trace id |
+| `multi` | Allows several values at once. Defaults to true. A single-valued filter still excludes |
+| `limit` | How many distinct values one lookup offers, 1 to 200, default 50. Value selections only |
+| `nested` | The `nested` mapping `field` lives inside. A document store indexes each element of such a field as its own document, so the selection compiles inside a nested query |
+| `where` | Constants the selection also requires, keyed by backend field, used to pin one entry of a key and value list. Requires `nested` |
+| `array` | Marks a field holding several string values. A selection matches a row holding any included element. Requires a `terms` filter |
+| `disabled` | Offers no filter for this column while still rendering it |
+
+| Kind | Control | Value grammar |
+| --- | --- | --- |
+| `terms` (default) | A value picker | Comma-joined values, a leading `!` excludes. Exact and case-sensitive |
+| `match` | A value picker | The same list, matched case-insensitively, with `*` at an edge for prefix, suffix or substring |
+| `exact` | Typed | Same grammar as `terms`, never offered as a list. Used for identifiers |
+| `text` | Typed | A substring. Never inferred |
+| `range` | Numeric bounds | Prefixed operators `>=`, `<=`, `>` and `<`, for example `>=250` |
+| `duration` | Numeric bounds | Go durations such as `500ms` or bare numbers in the column's `unit` |
+| `time`, `date` | A range | RFC 3339 instants or date math such as `>=now-15m`. `date` bounds whole days |
+| `boolean` | A toggle | Yes, no or unset. Unset is not the same as false |
+| `workload`, `labels` | Kubernetes pickers | Used by `k8s`. See its page |
+| `none` | No filter | Suppresses one |
+
+The kind comes from the column, not the value, so a string column's `>=10` is the literal text `>=10`.
+
+```yaml
+columns:
+  - name: service
+    type: string
+    filter:
+      options: [api, worker, scheduler]
+  - name: duration_ms
+    type: duration
+    unit: ms
+  - name: tags
+    type: json
+    filter:
+      disabled: true
+```
+
+Distinct values come from `FilterLookupProvider`, which the SQL kinds, `opensearch`, `opentelemetry`, `prometheus` and `k8s` implement. A lookup returns options with counts and a `Total` that says whether the count is exact: a SQL `COUNT` is, an OpenSearch cardinality aggregation is an estimate, and nil means the backend did not say.
+
+### Tri-state list parameters
+
+A `list` parameter that declares `field` is bound the same way a column filter is. A selected value is included, and a value prefixed with `!` is excluded. `params.<name>` carries only the includes, so a query template or a structured search condition sees a plain list. Declaring `field` on a kind with no native filters is refused, because an exclusion would be dropped.
+
+```yaml
+params:
+  - name: service
+    type: list
+    field: service
+```
+
+### Time windows
+
+Two parameters with the roles `time-from` and `time-to` form one server-backed date-range control. On a SQL profile with `field` set, `time-from` bounds that column with `>=` and `time-to` with `<`, so the query needs no template for an edge that may be absent, and adjacent windows never both hold the row on their shared edge. A column with `kind: timestamp` is the one the control uses. A `k8s` profile that declares neither gets a generated time control that defaults to `>=now-1h`.
+
+## Order
+
+A page is only meaningful if two executions of the same query return rows in the same order. A profile declares that order, and paging past the first page requires it.
+
+```yaml
+order:
+  - {column: dt, desc: true}
+  - {column: id, unique: true}
+```
+
+- `column` is the row key to order by, and `desc` reverses it.
+- `unique: true` asserts that the column breaks every remaining tie. The order must end in a unique column and a unique column must be last, since nothing after it could affect the order. The engine validates that you asserted a tiebreaker, not that your data satisfies it, so an untrue assertion pages as unstably as no order.
+- Nulls sort last in both directions. Every column of a cursor's position may be null except the unique one.
+
+Some kinds supply an order when the profile declares none. `k8s` is `timestamp` ascending then `id`. `opensearch` and `opentelemetry` use the structured search's own sort, or its time field newest first, and append `_id` as the unique tiebreaker. A raw OpenSearch query gets no derived order, because its sort lives in hand-written JSON. The SQL kinds, `prometheus` and `cloudwatchmetrics` have no natural order, so a profile on one of them that should page by cursor declares `order`.
+
+A request can name a sort column. The column leads the declared order rather than replacing it, so the unique tiebreaker still ends the order. Only kinds that apply a requested sort offer one: the SQL kinds, `prometheus`, `cloudwatchmetrics`, `opensearch` and `opentelemetry`. A column can be sorted by only if the profile exposes it as sortable, and the error lists the sortable columns.
+
+## Paging
+
+<Figure
+  name="query-paging"
+  width={1200}
+  caption="One page request. The engine validates the order, decodes the cursor against this query's scope, lets the provider read by offset or after the last row's keys, folds the page through the processors, and mints the cursor for the next request."
+/>
+
+A request carries a `PageRequest`:
+
+| Field | Meaning |
+| --- | --- |
+| `Limit` | The most rows one page may carry. Required and positive |
+| `Offset` | Skips rows from the start of the order. Offset paging only |
+| `Cursor` | Resumes after the position the cursor encodes. Cursor paging only |
+| `Strategy` | `PagingOffset` or `PagingCursor`. Zero means offset. The first page of a cursor walk has no cursor, so it must name the strategy |
+| `Sort`, `Desc` | A requested sort column and its direction |
+| `ReadAll`, `Ceiling` | A complete read, and the row count that stops it. An export reads forward to the ceiling |
+| `SkipTotal` | Releases the provider from reporting the size of the whole result. An export's trade, never a page's |
+
+`Cursor` and a non-zero `Offset` are mutually exclusive, because the cursor already says where to resume. A request that carries both is refused.
+
+| Mode | Cost | Use |
+| --- | --- | --- |
+| Offset | Skips by position, so the cost grows with the offset unless the backend pushes the skip down. Sound only under a total order. Can jump to an arbitrary page | A table with page numbers |
+| Cursor | Resumes after the last row's sort keys, so the hundredth page costs the same as the first. Requires a total order | Walking a large result, an export |
+
+Each `Page` carries `Rows` and the position that resumes after it, and says more than "here are rows":
+
+- `HasMore` is the provider's answer that the source has rows beyond this page. A short page and the end of the data look identical from outside, so the provider states which it is.
+- `Truncated` says the provider applied a cap of its own, such as a configured limit or a result-window ceiling. `HasMore` says the caller may ask for more, and `Truncated` says the source already decided not to give it.
+- `Total` is a count with `Exact`. A total reads as `eq` when it is the count, `gte` when it is a lower bound, and `unknown` when there is none. OpenSearch reports a lower bound past its tracking threshold, and a caller must not render that as an exact total.
+- `PageInfo.Consistency` is `snapshot` when the page was read from a backend snapshot (an OpenSearch point in time or scroll, or a metrics snapshot) and `live` otherwise.
+
+`ExecutePages` refuses a profile with a processor that needs the whole result, because no page of it is correct on its own. A `top` profile sorts the whole result before its first row is correct, so a page of it is cut from a full run of the query. `Profile.Streamable` reports false for both, so a caller can name that cost instead of discovering it. `Profile.Pageable` reports whether a position past the first page can be asked for, with the reason when it cannot, which is how an API avoids advertising paging it would refuse.
+
+## Cursors
+
+A cursor is opaque on purpose. A caller that can read one can build one, and a hand-built position is wrong in the one way the engine cannot tolerate, which is quietly. The only positions in circulation are ones the engine issued, so the checks run on data that was once true.
+
+A cursor is compressed and carries the profile name, a fingerprint of the order, fingerprints of the resolved parameters and the filters, the last row's sort keys, a backend snapshot id (`pit` or `scroll`), the state each page-capable processor asked to carry, and the clock the walk resolved its date math against. Pinning the clock is what lets a rolling window such as `now-2d` name the same result set on every page of one walk.
+
+A cursor replayed against a changed filter, parameter or order fails with `ErrCursorStale` (`cursor no longer matches this query`). The position it holds is real but cannot be located in the new result set, and resuming after a row the new query never produces would skip or repeat an unknowable number of rows. Changing the requested sort stales the cursors minted under the previous one for the same reason. A cursor also carries a format version, and a version change invalidates outstanding cursors loudly instead of decoding them into wrong positions.
+
+An issued cursor is capped at 7 KiB because it travels as a query parameter and an echoed header. Only a processor's carried state can grow it. The engine refuses an oversized cursor instead of trimming the state, since dropping part of a dedupe's memory would corrupt the next page rather than shorten it.

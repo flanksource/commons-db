@@ -9,7 +9,7 @@ commons-db ships as **four Go modules** from one repository: the root module for
 | --- | --- | --- |
 | `github.com/flanksource/commons-db` | `v0.1.45` | `sqlite`, `db/sqlitetable`, `query` (the profile engine), `query/profilestore`, `query/sqltext` (SQL statement classification), `otel` (OpenTelemetry tracing for gorm), connections, migrations |
 | `github.com/flanksource/commons-db/recordstore` | `recordstore/v0.1.45` | `recordstore` and its backends, probes, `recordresults` |
-| `github.com/flanksource/commons-db/tracing` | `tracing/v0.1.45` | `tracing` ([trace plugins](../../tracing/plugins/) run as managed sessions), `tracingtest`, the kinds `http`, `sqlstatements`, `opensearch` and `jfr` (with its decoder, `jfr/decode`), and SQL Server capture under `sqlserver/`: `xetrace`, `deadlocks`, `xesession`, `xeprovider` and the `xevent` kind |
+| `github.com/flanksource/commons-db/tracing` | `tracing/v0.1.45` | `tracing` ([trace plugins](/query/trace-plugins/) run as managed sessions), `tracingtest`, the kinds `http`, `sqlstatements`, `opensearch` and `jfr` (with its decoder, `jfr/decode`), and SQL Server capture under `sqlserver/`: `xetrace`, `deadlocks`, `xesession`, `xeprovider` and the `xevent` kind |
 | `github.com/flanksource/commons-db/cmd/query` | `cmd/query/v0.1.45` | `profiles` (the profile HTTP service), `sessions` (trace/top sessions), the `query` CLI and its UI |
 
 The modules are released together, so pin every one you use to the **same version**:
@@ -68,7 +68,7 @@ trace.store.ndjson.maxBytes=256MiB
 trace.store.ndjson.keepStreams=20
 ```
 
-See [Settings and routing](../../recordstore/settings/) for how an unset backend gets resolved.
+See [Settings and routing](/recordstore/settings/) for how an unset backend gets resolved, and [Choosing a backend](/recordstore/backends/) for what each one stores.
 
 ## Developing against a local checkout
 

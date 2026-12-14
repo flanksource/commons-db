@@ -1,0 +1,92 @@
+---
+title: PostgreSQL
+description: The postgres connection type, a URL or keyword DSN opened with the pgx driver, with notice delivery and the Connection resource form.
+sidebar:
+  label: PostgreSQL
+  order: 21
+---
+
+A `postgres` connection opens a PostgreSQL database with the pgx driver through `SQLConnection`. [SQL address building](/connections/types/sql/) covers the fields, how the address is built and how credentials are applied. This page covers what is specific to PostgreSQL.
+
+## Fields
+
+The fields are those of [SQL](/connections/types/sql/#fields), with `type: postgres`. In a Connection resource, `spec.postgres` has these fields.
+
+| `spec.postgres` field | Stored as | Meaning |
+| --- | --- | --- |
+| `url` | `url` | A complete connection URL. When empty a template is used, see below |
+| `host` | `properties.host` | The server, which may include a port |
+| `database` | `properties.database` | The database |
+| `username`, `password` | `username`, `password` | The login |
+| `insecureTLS` | `properties.insecure_tls` | Appends `sslmode=disable` to the URL |
+
+When `url` is empty, the record's URL is `postgres://$(username):$(password)@$(properties.host)/$(properties.database)`, expanded after the references are resolved. See [templates](/connections/resolution/#templates).
+
+The connection form also offers `host`, `port` and `database` properties, which are used when the URL is empty.
+
+## Example
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: orders
+  namespace: acme
+spec:
+  postgres:
+    host:
+      value: db.example.com:5432
+    database:
+      value: orders
+    username:
+      value: reader
+    password:
+      valueFrom:
+        secretKeyRef:
+          name: database-credentials
+          key: password
+```
+
+A URL with the credentials kept out of it, and the keyword form, both work. The keyword form is any string without `://`:
+
+```yaml
+spec:
+  type: postgres
+  url:
+    value: postgres://db.example.com/orders?sslmode=require
+  username:
+    value: reader
+```
+
+```yaml
+spec:
+  type: postgres
+  url:
+    value: host=db.example.com port=5432 dbname=orders sslmode=require
+  username:
+    value: reader
+```
+
+## Authentication
+
+The login is the `username` and `password`, applied to the URL's userinfo or appended to a keyword DSN as `user=` and `password=`. Anything else, such as `sslmode`, `sslrootcert` or `sslcert`, is part of the URL or DSN and is read by pgx.
+
+## Notices
+
+`SQLClientOptions{OnMessage}` makes the client deliver PostgreSQL notices, such as `RAISE NOTICE` output, to the callback on the query's goroutine.
+
+```go
+db, err := sqlConn.Client(ctx, connection.SQLClientOptions{OnMessage: func(message string) {
+	log.Println(message)
+}})
+```
+
+## Used by
+
+The `postgres` and `sql` profile providers run against `postgres` connections.
+
+## Gotchas
+
+- **`insecureTLS` is `sslmode=disable`.** It turns TLS off and does not skip verification. Use `sslmode=require` or `verify-full` in the URL for TLS.
+- **The default type.** A `SQLConnection` with no type is opened as PostgreSQL.
+- **`UseDatabase` on a keyword DSN.** It appends `dbname='…'` and does not replace an existing `dbname`.

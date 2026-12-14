@@ -1,0 +1,75 @@
+---
+title: OpenSearch and Elasticsearch
+description: The opensearch and elasticsearch connection types, one or more node URLs with basic authentication and a default index.
+sidebar:
+  label: OpenSearch
+  order: 43
+---
+
+An `opensearch` connection lists one or more node URLs, basic credentials and a default index. An `elasticsearch` connection is read by the same code, because OpenSearch and Elasticsearch speak the same wire protocol, and uses the same form. `OpenSearchConnection.Hydrate` accepts a record of either type and refuses any other.
+
+## Fields
+
+| Field | YAML key | Meaning | Default |
+| --- | --- | --- | --- |
+| `ConnectionName` | `connection` | A stored record to fill empty fields from | none |
+| `URLs` | `urls` | The node URLs. At least one, none empty | none |
+| `Username`, `Password` | `username`, `password` | Basic authentication, literals or references | none |
+| `Index` | `index` | The default index | none |
+| `InsecureSkipVerify` | `insecureSkipVerify` | Skips server certificate verification | `false` |
+
+### Stored records
+
+A record's `url` is the first node. The properties `urls` (comma separated), `index` and `insecure_tls` carry the rest. When a record has no `urls` property, its `url` is the only node. The record's `insecure_tls` column applies when the property is absent.
+
+The connection form for both types also reads the properties `span_layout`, `paging_mode` and `paging_threshold`, which tune how trace documents are read.
+
+## Example
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: search
+  namespace: acme
+spec:
+  opensearch:
+    urls:
+      - https://search-a.example.com:9200
+      - https://search-b.example.com:9200
+    index: logs-*
+    username:
+      value: reader
+    password:
+      valueFrom:
+        secretKeyRef:
+          name: search-reader
+          key: password
+```
+
+An Elasticsearch server uses `spec.elasticsearch` with a single `url`, `username`, `password` and `insecureTLS`.
+
+```go
+search := connection.OpenSearchConnection{ConnectionName: "connection://acme/search"}
+if err := search.Hydrate(ctx); err != nil {
+	return err
+}
+```
+
+## Authentication
+
+Basic authentication with the username and password. Transport security follows `insecureSkipVerify` and the URL scheme.
+
+## Running a command against it
+
+`ExecConnections.OpenSearch` sets `OPENSEARCH_URLS` as a JSON array, `OPENSEARCH_USERNAME`, `OPENSEARCH_PASSWORD`, `OPENSEARCH_INDEX` and `OPENSEARCH_INSECURE_SKIP_VERIFY` for the command.
+
+## Used by
+
+The `opensearch` profile provider runs against `opensearch` and `elasticsearch` connections. The `opentelemetry` provider runs against `opentelemetry` connections and `opensearch` connections. See [OpenTelemetry](/connections/types/opentelemetry/).
+
+## Gotchas
+
+- **Empty URLs fail.** `Hydrate` returns `opensearch connection urls cannot be empty` and `urls cannot contain empty values`.
+- **Type is checked.** A record of another type fails with `has type …, expected opensearch or elasticsearch`.
+- **The caller's fields stay.** Fields set on the `OpenSearchConnection` are not replaced by the record. `insecureSkipVerify` is true when either side sets it.

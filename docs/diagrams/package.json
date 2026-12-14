@@ -1,0 +1,8 @@
+{
+  "name": "commons-db-docs-diagrams",
+  "private": true,
+  "description": "facet diagram templates for the docs. Anchors facet's consumer root here so it resolves its own Tailwind, not the site's. Render with `pnpm run render:diagrams` in docs/.",
+  "dependencies": {
+    "@flanksource/icons": "^1.0.66"
+  }
+}

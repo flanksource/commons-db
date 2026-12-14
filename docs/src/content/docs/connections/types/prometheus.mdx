@@ -1,0 +1,57 @@
+---
+title: Prometheus
+description: The prometheus connection type, an HTTP endpoint with the shared HTTP authentication, and the Prometheus API client built from it.
+sidebar:
+  label: Prometheus
+  order: 41
+---
+
+A `prometheus` connection is an [HTTP connection](/connections/types/http/) for a Prometheus server. `PrometheusConnection` embeds `HTTPConnection`, so basic, bearer, OAuth and mTLS authentication all work as they do there. `NewClient` returns a `v1.API` from the Prometheus client library.
+
+## Fields
+
+The fields are those of [HTTP](/connections/types/http/#fields): `url`, `username`, `password`, `bearer`, `oauth` and `tls`. `FromModel` refuses a record whose type is not `prometheus`.
+
+A Connection resource's `spec.prometheus` has `url`, `username`, `password`, `bearer`, `oauth` and `tls`. The OAuth settings and the bearer token are stored as record properties, the same names as for `http`.
+
+## Example
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: metrics
+  namespace: acme
+spec:
+  prometheus:
+    url: https://prometheus.example.com
+    username:
+      value: reader
+    password:
+      valueFrom:
+        secretKeyRef:
+          name: prometheus-reader
+          key: password
+```
+
+```go
+var prom connection.PrometheusConnection
+prom.ConnectionName = "connection://acme/metrics"
+if err := prom.Populate(ctx); err != nil {
+	return err
+}
+api, err := prom.NewClient(ctx)
+```
+
+## Authentication
+
+`NewClient` passes `HTTPConnection.Transport()` to the Prometheus client, so each request is authenticated and uses the TLS settings exactly as an [HTTP](/connections/types/http/#authentication) connection does: basic, then bearer, then OAuth.
+
+## Used by
+
+The `prometheus` profile provider runs against `prometheus` connections.
+
+## Gotchas
+
+- **Populate resolves references.** `Populate` hydrates the embedded `HTTPConnection` in the context's namespace. Call it before `NewClient`.
+- **Workload URLs.** A `svc://` or `portforward://` URL works. A `proxy://` URL cannot carry credentials, as described under [Kubernetes](/connections/types/kubernetes/#authentication-through-the-apiserver-proxy).

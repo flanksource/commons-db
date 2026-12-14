@@ -1,0 +1,130 @@
+---
+title: Query kinds guide
+description: What a query kind is in github.com/flanksource/commons-db/query, which kinds are registered, how a profile turns into pages of rows, and where each kind is documented.
+sidebar:
+  label: Overview
+  order: 1
+---
+
+import Figure from '../../../components/docs/Figure.astro';
+
+A **query kind** is a provider registered under a name, such as `postgres`, `prometheus` or `k8s`. It turns a spec, parameters and filters into pages of rows read from one source. You pick the kind with `provider.type` in a **profile**, a declarative view over that source. The engine handles everything the kinds share: parameters, templates, filters, ordering, paging, cursors, processors and CEL columns.
+
+| You need | Use | Page |
+| --- | --- | --- |
+| Rows from a PostgreSQL, MySQL, SQL Server, ClickHouse or SQLite database | `postgres`, `mysql`, `sqlserver`, `clickhouse` or `sqlite`, or `sql` with `options.type` | [sql](/query/kinds/sql/) and one page per dialect |
+| One result over several SQLite files that share a schema | `sqlite` with `options.partitions` | [sqlite](/query/kinds/sqlite/) |
+| Rows from a PostgREST endpoint | `postgrest` | [postgrest](/query/kinds/postgrest/) |
+| Prometheus samples, or SQL over them | `prometheus` | [prometheus](/query/kinds/prometheus/) |
+| CloudWatch metrics, or SQL over them | `cloudwatchmetrics` | [cloudwatchmetrics](/query/kinds/cloudwatchmetrics/) |
+| Log lines from Loki, with a live tail | `loki` | [loki](/query/kinds/loki/) |
+| Pod logs straight from the Kubernetes API, with a live tail | `k8s` | [k8s](/query/kinds/k8s/) |
+| CloudWatch Logs Insights results | `cloudwatch` | [cloudwatch](/query/kinds/cloudwatch/) |
+| Google Cloud Logging entries | `gcpcloudlogging` | [gcpcloudlogging](/query/kinds/gcpcloudlogging/) |
+| BigQuery rows | `bigquery` | [bigquery](/query/kinds/bigquery/) |
+| Azure Log Analytics (KQL) rows | `azureloganalytics` | [azureloganalytics](/query/kinds/azureloganalytics/) |
+| OpenSearch documents, with filters, sort and a poll tail | `opensearch` | [opensearch](/query/kinds/opensearch/) |
+| OpenTelemetry spans stored in OpenSearch, grouped into traces | `opentelemetry` | [opentelemetry](/query/kinds/opentelemetry/) |
+| Spans from the Jaeger query API | `jaeger` | [jaeger](/query/kinds/jaeger/) |
+| Rows from any JSON HTTP API | `http` | [http](/query/kinds/http/) |
+| Rows from the JSON output of a command | `exec` | [exec](/query/kinds/exec/) |
+
+<Figure
+  name="query-architecture"
+  width={1200}
+  caption="A profile and its parameters go through the engine to a provider, which reads one source through a connection. Processors and row transforms then shape the rows into pages or a session."
+/>
+
+## How the pieces fit
+
+- **Profile.** A `query.Profile` names the provider, the connection, the provider-native query, the declared parameters, the output columns and the order. It is plain YAML or JSON. [Specs and profiles](/query/profiles/) covers every field.
+- **Engine.** `query.Execute` runs a profile once and returns every row up to the profile's export ceiling. `query.ExecutePages` yields one page and then each page after it, and stops when the source ends or the caller stops ranging. `query.ExecuteStream` starts a trace or top session for a profile that declares `trace:` or `top:`.
+- **Provider.** A `query.Provider` has a `Type()` name and an `Execute` method that returns rows. It opts into more by implementing optional interfaces: `PagingProvider` for native pages, `StreamProvider` for a live tail, `FilterLookupProvider` for distinct values, `SortingProvider` for a requested sort, and `OrderingProvider` for a default order. A provider with no paging of its own is read whole and sliced into pages by offset.
+- **Connection.** The profile's `provider.connection` is `connection://name` or a bare name. The provider resolves it into a client, so credentials, TLS and proxies live in the [connection](/connections/types/postgres/) and never in the profile. Most kinds also accept an inline address in `options` for a source with no stored connection.
+- **Pipeline.** The engine resolves parameters, renders templates, reads the source, then runs processors, aliases, row filters and columns. [Filters, ordering and paging](/query/filters-paging/), [processors](/query/processors/) and [streaming](/query/streaming/) cover each stage.
+
+<Figure
+  name="query-kinds"
+  width={1200}
+  caption="The registered kinds grouped by what they read. Each group shares row shapes and most of the engine's behaviour, and the pages under Query kinds give each kind's own spec fields."
+/>
+
+## What each kind supports
+
+| Kind | Connection type | Paging | Native column filters | Requested sort | Live tail |
+| --- | --- | --- | --- | --- | --- |
+| `sql`, `postgres`, `mysql`, `sqlserver`, `clickhouse`, `sqlite` | [`postgres`](/connections/types/postgres/), [`mysql`](/connections/types/mysql/), [`sql_server`](/connections/types/sql-server/), [`clickhouse`](/connections/types/clickhouse/), [`sqlite`](/connections/types/sqlite/) | offset and cursor | yes | yes | no |
+| `postgrest` | [`http`](/connections/types/http/) | offset over the buffered result | no | no | no |
+| `prometheus` | [`prometheus`](/connections/types/prometheus/) | offset and cursor over a snapshot | no | yes | no |
+| `cloudwatchmetrics` | [`aws`](/connections/types/aws/) | offset and cursor over a snapshot | no | yes | no |
+| `loki` | [`loki`](/connections/types/loki/) | offset over the buffered result | no | no | yes |
+| `k8s` | [`kubernetes`](/connections/types/kubernetes/) | cursor only | yes | no, fixed ascending | yes |
+| `cloudwatch` | [`aws`](/connections/types/aws/) | offset over the buffered result | no | no | no |
+| `gcpcloudlogging`, `bigquery` | [`google_cloud`](/connections/types/google-cloud/) | offset over the buffered result | no | no | no |
+| `azureloganalytics` | [`azure`](/connections/types/azure/) | offset over the buffered result | no | no | no |
+| `opensearch` | [`opensearch`](/connections/types/opensearch/) | offset and cursor | yes | yes | yes, by polling |
+| `opentelemetry` | [`opentelemetry`](/connections/types/opentelemetry/) or [`opensearch`](/connections/types/opensearch/) | offset and cursor | yes | yes | no |
+| `jaeger` | `jaeger`, an [`http`](/connections/types/http/) connection to the Jaeger query service | offset over the buffered result | no | no | no |
+| `http` | [`http`](/connections/types/http/) | offset over the buffered result | no | no | no |
+| `exec` | none | offset; the `ndjson` format pages natively | no | no | no |
+
+A kind that pages over the buffered result runs its query in full for each page request, which is correct and costs the whole read per page. A provider that does not apply a requested sort cannot offer a sort control, so a profile with one of those kinds shows its rows in the order the source returned them.
+
+## Using a profile
+
+The built-in kinds register themselves when you blank-import `query/providers`. The named processor presets register the same way from `query/processor`.
+
+```go
+import (
+	"sigs.k8s.io/yaml"
+
+	"github.com/flanksource/commons-db/query"
+	_ "github.com/flanksource/commons-db/query/processor"
+	_ "github.com/flanksource/commons-db/query/providers"
+)
+
+var profile query.Profile
+if err := yaml.Unmarshal(spec, &profile); err != nil {
+	return err
+}
+result, err := query.Execute(ctx, profile, map[string]any{"namespace": "tenant-a"})
+if err != nil {
+	return err
+}
+for _, row := range result.Rows {
+	fmt.Println(row["timestamp"], row["message"])
+}
+```
+
+`ctx` is a `github.com/flanksource/commons-db/context.Context`. `result.Truncated` is true when the profile's export ceiling or the source's own cap stopped the read short. To page instead of reading everything, range over `query.ExecutePages(ctx, profile, query.PageRequest{Limit: 100, Strategy: query.PagingCursor}, params)`.
+
+The `query` command in `cmd/query` runs the same engine from a shell and serves profiles over a REST API. These commands run the shipped example profiles in the repository's `profiles/` directory:
+
+```sh
+query --db= --profiles-dir profiles profiles run k8s-pod-logs --format json
+query serve --dev --port 8080 --profiles-dir profiles
+```
+
+Two more kinds register from sibling modules rather than `query/providers`. `recordstore` reads the record streams of a result type, and delegates to the `sqlite` kind, so a followable result type can be tailed. `sqlserver-xevent` captures live SQL Server statements through an Extended Events session, and has no single-shot form: its profile must declare `trace:`.
+
+## Guide map
+
+1. [Specs and profiles](/query/profiles/): the profile fields, parameters, templates, columns, aliases, row filters and limits.
+2. [Filters, ordering and paging](/query/filters-paging/): column filters, tri-state parameters, the order contract, offset and cursor paging, and why a cursor goes stale.
+3. [Processors](/query/processors/): post-query steps, the named presets and the page-by-page contract.
+4. [Streaming and sessions](/query/streaming/): trace and top profiles, the session registry, follow and tail.
+5. [Trace profiles](/query/traces/): `render: traces`, span mappings, canonical conditions and the trace HTTP API.
+6. [Trace plugins](/query/trace-plugins/): write a capture kind and run it as a managed session.
+7. Query kinds: one page per kind, starting at [sql](/query/kinds/sql/).
+
+## Packages
+
+| Import path | Contents |
+| --- | --- |
+| `github.com/flanksource/commons-db/query` | `Profile`, `ProviderConfig`, `ParamDef`, `ColumnDef`, `Order`, `Execute`, `ExecutePages`, `ExecuteStream`, `Provider` and its optional interfaces, `RegisterProvider`, `SessionRegistry` |
+| `github.com/flanksource/commons-db/query/providers` | Blank import that registers every built-in kind, including `sqlite`. Import `query/providers/sqlite` alone to register only `sqlite` |
+| `github.com/flanksource/commons-db/query/providers/sqlite` | The dialect-generic SQL provider, `NewSQLProvider`, `SQLOptions`, `PartitionSet`, `ReadSQLPage` |
+| `github.com/flanksource/commons-db/query/providers/exec` | The `exec` kind, `Enable`, `EnabledProperty` |
+| `github.com/flanksource/commons-db/query/processor` | `cel.dedupe`, `cel.batch`, `logs.parse`, `sqlite.merge`, `sqlite.recon` and the named presets |
+| `github.com/flanksource/commons-db/query/esdsl` | The structured `search` specification that `opensearch` and `opentelemetry` compile to a search body |
+| `github.com/flanksource/commons-db/tracing` | Trace plugins, in their own module |

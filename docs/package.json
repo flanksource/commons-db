@@ -3,7 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "render:diagrams": "node scripts/render-diagrams.mjs",
+    "predev": "pnpm run render:diagrams",
     "dev": "astro dev",
+    "prebuild": "pnpm run render:diagrams",
     "build": "astro build",
     "preview": "astro preview",
     "linkcheck": "node scripts/linkcheck.mjs dist"
@@ -11,19 +14,17 @@
   "dependencies": {
     "@astrojs/react": "^6.0.6",
     "@astrojs/starlight": "0.42.1",
-    "@flanksource/facet": "0.1.87",
+    "@flanksource/facet": "0.1.88",
     "@flanksource/icons": "^1.0.66",
     "astro": "7.3.3",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "react-icons": "^5.7.0",
     "sharp": "0.35.4"
   },
   "devDependencies": {
+    "@flanksource/facet-cli": "0.1.88",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
-    "postcss": "^8.5.28",
-    "tailwindcss": "^3.4.19",
     "typescript": "5.9.3"
   }
 }

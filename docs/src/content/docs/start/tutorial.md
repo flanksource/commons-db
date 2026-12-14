@@ -12,7 +12,7 @@ You'll:
 3. append a stream and seal it
 4. mount the profile service and read the stream over HTTP
 
-It assumes the `recordstore` and `cmd/query` modules are in your `go.mod` together with the sqlite `replace` (see [Consuming commons-db](../consuming/)).
+It assumes the `recordstore` and `cmd/query` modules are in your `go.mod` together with the sqlite `replace` (see [Consuming commons-db](/start/consuming/)).
 
 ## 1. Declare the row type
 
@@ -150,7 +150,7 @@ func Handler(results *recordresults.Results, profileDir string, next http.Handle
 }
 ```
 
-`next` handles everything the profile service doesn't. `cmd/query` passes a clicky `rpc` swagger server, which serves the profile schema (`Accept: application/json+clicky`), filter-value lookups and OpenAPI. See [Serving over HTTP](../../recordresults/serving/) for that setup and for follow sessions.
+`next` handles everything the profile service doesn't. `cmd/query` passes a clicky `rpc` swagger server, which serves the profile schema (`Accept: application/json+clicky`), filter-value lookups and OpenAPI. See [Serving over HTTP](/recordresults/serving/) for that setup and for follow sessions.
 
 ## 5. Read it
 
@@ -177,6 +177,8 @@ The totals come back in headers: `X-Total-Count`, `X-Has-More` and `X-Next-Curso
 
 ## Next steps
 
-- Share a kv store between processes: [Settings and routing](../../recordstore/settings/)
-- Add aggregate views: [Views](../../recordresults/views/)
-- Hand the stream to another process as a reference instead of its rows: [Stream refs](../../recordresults/stream-refs/)
+- Understand the model behind the stream: [Recordstore overview](/recordstore/overview/)
+- Pick where streams are kept: [Choosing a backend](/recordstore/backends/)
+- Share a kv store between processes: [Settings and routing](/recordstore/settings/)
+- Add aggregate views: [Views](/recordresults/views/)
+- Hand the stream to another process as a reference instead of its rows: [Stream refs](/recordresults/stream-refs/)

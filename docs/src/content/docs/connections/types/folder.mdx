@@ -1,0 +1,67 @@
+---
+title: Folder and filesystems
+description: The folder connection type, the local filesystem, and the FilesystemProvider contract every storage connection implements.
+sidebar:
+  label: Folder and filesystems
+  order: 18
+---
+
+A `folder` connection names a directory by path. It is the local counterpart of [S3](/connections/types/s3/), [GCS](/connections/types/gcs/), [SFTP](/connections/types/sftp/) and [SMB](/connections/types/smb/), which each return an `fs.FilesystemRW` from `Filesystem(ctx)`.
+
+## Fields
+
+A Connection resource declares a folder with one field.
+
+| `spec.folder` field | Stored as | Meaning |
+| --- | --- | --- |
+| `path` | `properties.path` | The directory |
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: exports
+  namespace: acme
+spec:
+  folder:
+    path: /var/lib/acme/exports
+```
+
+There is no `FolderConnection` struct. Nothing in the `connection` package reads `properties.path` from a `folder` record, so a caller that needs the directory reads the property itself and passes it to `fs.NewLocalFS`.
+
+## The filesystem contract
+
+`connection.FilesystemProvider` is implemented by every connection that can open a filesystem. `GetFilesystem(ctx, conn)` calls it. `GetFilesystemForConnection(ctx, conn)` also accepts a plain string, which it treats as a local directory.
+
+```go
+filesystem, err := connection.GetFilesystemForConnection(ctx, "/var/lib/acme/exports")
+if err != nil {
+	return err
+}
+defer filesystem.Close()
+files, err := filesystem.ReadDir("*.csv")
+```
+
+`fs.FilesystemRW` has these methods.
+
+| Method | Behaviour |
+| --- | --- |
+| `ReadDir(name)` | Lists a directory. A name containing `*` is a glob |
+| `Stat(name)` | Returns the file's information |
+| `Read(ctx, path)` | Opens the file for reading |
+| `Write(ctx, path, data)` | Writes the reader to the path and returns the file's information |
+| `Delete(ctx, path)` | Removes the file. A missing file is not an error |
+| `Close()` | Releases the connection |
+
+| Connection | Constructor |
+| --- | --- |
+| Local directory | `fs.NewLocalFS(base)` |
+| [S3](/connections/types/s3/) | `fs.NewS3FS` |
+| [GCS](/connections/types/gcs/) | `fs.NewGCSFS` |
+| [SFTP](/connections/types/sftp/) | `fs.NewSFTPFS` |
+| [SMB](/connections/types/smb/) | `fs.NewSMBFS` |
+
+## Gotchas
+
+- **Unsupported values.** `GetFilesystemForConnection` returns `unsupported connection type: <T>` for anything that is neither a `FilesystemProvider` nor a string, and `GetFilesystem` returns `connection is nil` for a nil connection.
+- **Paths are relative to the base.** A local filesystem joins every name to the base directory it was created with.
