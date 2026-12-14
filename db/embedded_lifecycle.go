@@ -14,10 +14,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/flanksource/commons/xdg"
+
 	embeddedpostgres "github.com/fergusstrange/embedded-postgres"
-	"github.com/flanksource/commons/logger"
 	"github.com/gofrs/flock"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/flanksource/commons/logger"
 )
 
 const (
@@ -32,6 +35,7 @@ type embeddedRuntime struct {
 	config   EmbeddedConfig
 	port     uint32
 	dataPath string
+	cacheDir string
 	version  embeddedpostgres.PostgresVersion
 	logger   io.Writer
 	// scaledTesting is ScaledTestingParameters for this host; nil unless
@@ -53,7 +57,11 @@ func newEmbeddedRuntime(cfg EmbeddedConfig) (*embeddedRuntime, error) {
 	if cfg.DataDir == "" {
 		return nil, errors.New("EmbeddedConfig.DataDir is required")
 	}
-	applyEmbeddedDefaults(&cfg)
+	cache, err := xdg.CacheDir("embedded-postgres")
+	if err != nil {
+		return nil, err
+	}
+	applyEmbeddedDefaults(&cfg, cache)
 	if err := createEmbeddedDirectories(cfg.DataDir); err != nil {
 		return nil, err
 	}
@@ -72,6 +80,7 @@ func newEmbeddedRuntime(cfg EmbeddedConfig) (*embeddedRuntime, error) {
 	}
 	return &embeddedRuntime{
 		config:        cfg,
+		cacheDir:      cache,
 		port:          cfg.Port,
 		dataPath:      filepath.Join(cfg.DataDir, "data"),
 		logger:        pgLog,
@@ -79,9 +88,9 @@ func newEmbeddedRuntime(cfg EmbeddedConfig) (*embeddedRuntime, error) {
 	}, nil
 }
 
-func applyEmbeddedDefaults(cfg *EmbeddedConfig) {
+func applyEmbeddedDefaults(cfg *EmbeddedConfig, cache string) {
 	if cfg.BinariesDir == "" {
-		cfg.BinariesDir = filepath.Join(cfg.DataDir, "bin")
+		cfg.BinariesDir = filepath.Join(cache, "bin")
 	}
 	if cfg.Database == "" {
 		cfg.Database = "postgres"
@@ -128,7 +137,11 @@ func (r *embeddedRuntime) withStartupLock(
 	embeddedStartupMu.Lock()
 	defer embeddedStartupMu.Unlock()
 
-	lock := flock.New(filepath.Join(r.config.DataDir, "embedded-postgres.lock"))
+	return withEmbeddedLock(filepath.Join(r.config.DataDir, "embedded-postgres.lock"), fn)
+}
+
+func withEmbeddedLock(path string, fn func() (string, func() error, error)) (string, func() error, error) {
+	lock := flock.New(path)
 	ctx, cancel := context.WithTimeout(context.Background(), embeddedStartupLockTimeout)
 	defer cancel()
 	locked, err := lock.TryLockContext(ctx, embeddedStartupRetryDelay)
@@ -165,6 +178,14 @@ func (r *embeddedRuntime) startOrReuse() (string, func() error, error) {
 		return dsn, noOpEmbeddedStop, nil
 	}
 
+	if err := os.MkdirAll(r.cacheDir, 0o700); err != nil {
+		return "", nil, fmt.Errorf("create PostgreSQL binary cache: %w", err)
+	}
+	return withEmbeddedLock(filepath.Join(r.cacheDir, string(r.version)+".lock"), r.startServer)
+}
+
+func (r *embeddedRuntime) startServer() (string, func() error, error) {
+	dsn := r.dsn()
 	logger.Infof(
 		"Starting embedded postgres at %s (version %s, port %d)",
 		r.config.DataDir,
@@ -288,6 +309,7 @@ func validateEmbeddedDataDirectory(ctx context.Context, conn *pgx.Conn, expected
 func (r *embeddedRuntime) serverConfig() embeddedpostgres.Config {
 	config := embeddedpostgres.DefaultConfig().
 		Port(r.port).
+		CachePath(r.cacheDir).
 		DataPath(r.dataPath).
 		RuntimePath(filepath.Join(r.config.DataDir, "runtime")).
 		BinariesPath(filepath.Join(r.config.BinariesDir, string(r.version))).

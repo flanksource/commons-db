@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/flanksource/commons/xdg"
 )
 
 const (
@@ -64,9 +66,9 @@ func ResolveDBURL(args []string) string {
 	return EmbeddedDatabase
 }
 
-func ResolveDataDir(args []string) string {
+func ResolveDataDir(args []string) (string, error) {
 	explicit, _ := stringFlag(args, "--data-dir")
-	return resolveDataDir(resolveConfigDir(args), explicit)
+	return resolveDataDir(explicit)
 }
 
 func stringFlag(args []string, name string) (string, bool) {
@@ -97,12 +99,12 @@ func ensurePrivateDir(dir string) error {
 	return os.Chmod(dir, 0o700)
 }
 
-func resolveDataDir(configDir, explicit string) string {
+func resolveDataDir(explicit string) (string, error) {
 	if explicit != "" {
-		return explicit
+		return explicit, nil
 	}
 	if value := os.Getenv(queryDataDirEnv); value != "" {
-		return value
+		return value, nil
 	}
-	return filepath.Join(configDir, "postgres")
+	return xdg.DataDir("flanksource", "query", "postgres")
 }
