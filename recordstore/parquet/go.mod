@@ -1,6 +1,6 @@
 module github.com/flanksource/commons-db/recordstore/parquet
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/apache/arrow-go/v18 v18.5.2

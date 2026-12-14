@@ -165,7 +165,7 @@ jobs:
       # compiles the benchmarks but runs none; --bench=false would instead re-run
       # that package's ginkgo suite under plain go test.
       - name: Test with gavel
-        uses: flanksource/gavel@cc0bcff1f75edecec333f8879a56ef0e061a1502 # v0.0.103
+        uses: flanksource/gavel@e547486747e3964ea6d18dbb1573adb73692ac35 # v0.0.189
         with:
           args: test --ignore ./e2e ${{ needs.changes.outputs.testIgnore }} --bench=^$ --timeout 25m --test-timeout 10m
           artifact-name: gavel-test
@@ -269,7 +269,7 @@ jobs:
         run: make tidy-check GO_MODULES=". recordstore tracing cmd/query"
 
       - name: Lint with gavel
-        uses: flanksource/gavel@cc0bcff1f75edecec333f8879a56ef0e061a1502 # v0.0.103
+        uses: flanksource/gavel@e547486747e3964ea6d18dbb1573adb73692ac35 # v0.0.189
         # gavel installs golangci-lint by resolving its stable release through the
         # GitHub API; unauthenticated, a shared runner hits the rate limit and the
         # install fails, so the read-only workflow token authenticates it.
