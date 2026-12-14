@@ -95,10 +95,37 @@ var _ = Describe("S3", func() {
 		s3 := session.S3(cloudaws.S3Options{PathStyle: true})
 		ref := cloudaws.S3ObjectRef{Bucket: "bkt", Key: "up/k"}
 
-		Expect(s3.PutObject(ctx, ref, strings.NewReader("payload"))).To(Succeed())
+		Expect(s3.PutObject(ctx, ref, strings.NewReader("payload"), cloudaws.PutObjectOptions{})).To(Succeed())
 		Expect(s3.DeleteObject(ctx, ref)).To(Succeed())
 		Expect(seen[0]).To(Equal(recorded{Method: "PUT", Path: "/bkt/up/k", Body: "payload"}))
 		Expect(seen[1].Method).To(Equal("DELETE"))
+	})
+
+	It("creates only if absent, retrying a conditional conflict and reporting an existing key as a failed precondition", func(ctx SpecContext) {
+		var conditions []string
+		existing := false
+		session, _ := fakeAWS(func(w http.ResponseWriter, r *http.Request) {
+			defer GinkgoRecover()
+			expectSigned(r, "s3")
+			conditions = append(conditions, r.Header.Get("If-None-Match"))
+			switch {
+			case len(conditions) == 1:
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`<Error><Code>ConditionalRequestConflict</Code><Message>in flight</Message></Error>`))
+			case existing:
+				w.WriteHeader(http.StatusPreconditionFailed)
+				_, _ = w.Write([]byte(`<Error><Code>PreconditionFailed</Code><Message>At least one of the pre-conditions you specified did not hold</Message></Error>`))
+			default:
+				existing = true
+			}
+		})
+		s3 := session.S3(cloudaws.S3Options{PathStyle: true})
+		ref := cloudaws.S3ObjectRef{Bucket: "bkt", Key: "fence/k"}
+
+		Expect(s3.PutObject(ctx, ref, strings.NewReader("first"), cloudaws.PutObjectOptions{IfAbsent: true})).To(Succeed())
+		err := s3.PutObject(ctx, ref, strings.NewReader("second"), cloudaws.PutObjectOptions{IfAbsent: true})
+		Expect(cloudaws.IsPreconditionFailed(err)).To(BeTrue(), "%v", err)
+		Expect(conditions).To(Equal([]string{"*", "*", "*"}))
 	})
 
 	It("lists buckets and heads a bucket", func(ctx SpecContext) {

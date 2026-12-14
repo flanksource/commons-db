@@ -92,7 +92,7 @@ var _ = Describe("ministack integration", Label("integration"), Ordered, func() 
 			}
 			ref := cloudaws.S3ObjectRef{Bucket: bucket, Key: key}
 
-			Expect(s3.PutObject(ctx, ref, strings.NewReader("payload"))).To(Succeed())
+			Expect(s3.PutObject(ctx, ref, strings.NewReader("payload"), cloudaws.PutObjectOptions{})).To(Succeed())
 			object, err := s3.GetObject(ctx, ref)
 			Expect(err).ToNot(HaveOccurred())
 			content, err := io.ReadAll(object.Body)

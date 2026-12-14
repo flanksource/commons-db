@@ -70,6 +70,14 @@ func parseAPIError(statusCode int, body io.Reader) *APIError {
 	return apiErr
 }
 
+// IsPreconditionFailed reports whether err is a Google API 412: a conditional
+// request, such as an upload with ifGenerationMatch=0 of a name that exists,
+// whose condition does not hold.
+func IsPreconditionFailed(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusPreconditionFailed
+}
+
 // IsNotFound reports whether err is a Google API 404.
 func IsNotFound(err error) bool {
 	var apiErr *APIError

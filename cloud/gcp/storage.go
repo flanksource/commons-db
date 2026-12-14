@@ -189,6 +189,10 @@ type WriteObjectOptions struct {
 	// ChunkSize bounds memory use and must be a multiple of 256 KiB;
 	// DefaultUploadChunkSize when zero.
 	ChunkSize int
+	// IfAbsent writes the object only if the name does not exist
+	// (ifGenerationMatch=0). An existing object fails with an error satisfying
+	// IsPreconditionFailed, and of several racing writers exactly one succeeds.
+	IfAbsent bool
 }
 
 // WriteObject uploads Body. A body that fits one chunk is sent in a single
@@ -223,6 +227,9 @@ func (o WriteObjectOptions) contentType() string {
 
 func (s *StorageClient) uploadURL(o WriteObjectOptions, uploadType string) string {
 	query := url.Values{"uploadType": {uploadType}, "name": {o.Name}}
+	if o.IfAbsent {
+		query.Set("ifGenerationMatch", "0")
+	}
 	return withQuery(s.uploadBase+"/b/"+url.PathEscape(o.Bucket)+"/o", query)
 }
 
