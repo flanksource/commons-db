@@ -1,87 +1,176 @@
+import { useMutation } from "@tanstack/react-query";
 import {
-  formatDuration,
-  keyTraceRows,
-  type TraceRow,
-} from "./connectionTraceApi";
+  Modal,
+  OperationCatalog,
+  SqlTraceActions,
+  SqlTraceEventDetail,
+  SqlTraceSummary,
+  SqlQueryPlan,
+  sqlEventFromTraceResult,
+  sqlTraceTable,
+  parseSqlTraceSummary,
+  isSessionTerminal,
+  type SessionInfo,
+  type SessionStreamRef,
+  type OperationsApiClient,
+  type RenderLink,
+  type SqlServerEvent,
+} from "@flanksource/clicky-ui";
+import { explainEvent } from "./connectionTraceApi";
 
-const HEADINGS = [
-  "Time",
-  "Event",
-  "Statement",
-  "Duration",
-  "CPU",
-  "Reads",
-  "Writes",
-  "Rows",
-  "Database",
-  "User",
-  "Application",
-];
+const surface = "profile-traces-sql-xevent";
+export const traceLink: RenderLink = ({
+  to,
+  children,
+  title,
+  key,
+  className,
+}) => (
+  <a key={key} href={to} title={title} className={className}>
+    {children}
+  </a>
+);
+export type TraceHost = {
+  id: string;
+  client: OperationsApiClient;
+  onEditor: (sql: string, database: string) => void;
+};
 
-function TraceRowCells({ row }: { row: TraceRow }) {
+function EventActions({
+  event,
+  id,
+  onEditor,
+}: { event: SqlServerEvent } & Pick<TraceHost, "id" | "onEditor">) {
+  const plan = useMutation({ mutationFn: () => explainEvent(id, event) });
+  const sql = event.statement || event.raw_statement;
+  if (!sql) return null;
   return (
     <>
-      <td className="whitespace-nowrap px-3 py-2">{row.timestamp ?? "—"}</td>
-      <td className="px-3 py-2">
-        {row.name ?? (row.error_message ? "Warning" : "—")}
-      </td>
-      <td className="max-w-xl whitespace-pre-wrap px-3 py-2 font-mono">
-        {row.error_message || row.statement || "—"}
-      </td>
-      <td className="whitespace-nowrap px-3 py-2">
-        {formatDuration(row.duration)}
-      </td>
-      <td className="whitespace-nowrap px-3 py-2">
-        {formatDuration(row.cpu_time)}
-      </td>
-      <td className="px-3 py-2">{row.logical_reads ?? "—"}</td>
-      <td className="px-3 py-2">{row.writes ?? "—"}</td>
-      <td className="px-3 py-2">{row.row_count ?? "—"}</td>
-      <td className="px-3 py-2">{row.database_name ?? "—"}</td>
-      <td className="px-3 py-2">{row.username ?? "—"}</td>
-      <td className="px-3 py-2">{row.client_app_name ?? "—"}</td>
+      <SqlTraceActions
+        onEditor={() => onEditor(sql, event.database_name)}
+        onExplain={() => plan.mutate()}
+      />
+      <Modal
+        open={!plan.isIdle}
+        onClose={() => plan.reset()}
+        title="Estimated execution plan"
+        size="2xl"
+      >
+        {plan.isPending && <p>Estimating execution plan…</p>}
+        {plan.error && <p role="alert">{plan.error.message}</p>}
+        {plan.data && (
+          <>
+            <SqlQueryPlan plan={plan.data.parsed} planXml={plan.data.plan} />
+            <details>
+              <summary>ShowPlan XML</summary>
+              <pre className="overflow-auto text-xs">{plan.data.plan}</pre>
+            </details>
+          </>
+        )}
+      </Modal>
     </>
   );
 }
 
-export function TraceTable({ rows, idle }: { rows: TraceRow[]; idle: boolean }) {
-  const keyed = keyTraceRows(rows);
+function Report({ summary }: { summary: unknown }) {
+  if (!summary || typeof summary !== "object" || !("source" in summary))
+    return null;
+  const source = summary.source;
+  if (
+    !source ||
+    typeof source !== "object" ||
+    !("report" in source) ||
+    source.report == null
+  )
+    return null;
+  try {
+    return <SqlTraceSummary summary={parseSqlTraceSummary(source.report)} />;
+  } catch (error) {
+    return <p role="alert">{String(error)}</p>;
+  }
+}
+
+function Events({
+  events,
+  follow,
+  client,
+  id,
+  onEditor,
+}: TraceHost & { events: SessionStreamRef; follow: boolean }) {
   return (
-    <div className="min-h-0 flex-1 overflow-auto rounded-md border">
-      <table className="w-full min-w-[1100px] text-left text-xs">
-        <thead className="sticky top-0 bg-muted">
-          <tr>
-            {HEADINGS.map((heading) => (
-              <th key={heading} className="px-3 py-2 font-medium">
-                {heading}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.length ? (
-            keyed.map(({ key, row }) => (
-              <tr
-                key={key}
-                className={`border-t align-top ${row.error_message ? "bg-amber-500/10" : ""}`}
-              >
-                <TraceRowCells row={row} />
-              </tr>
-            ))
+    <OperationCatalog
+      {...sqlTraceTable}
+      client={client}
+      renderLink={traceLink}
+      surfaceKey={surface}
+      entities={[surface]}
+      definition={{
+        key: surface,
+        title: "SQL events",
+        description: "Recorded SQL Server events",
+        emptyTitle: "No matching events",
+        emptyDescription: "Change the filters to see more events.",
+      }}
+      lockedValues={{
+        stream: events.stream,
+        afterSeq: "",
+        toSeq: "",
+        offset: "",
+      }}
+      urlState={{ prefix: "tr" }}
+      recordedStream={{ generation: events.generation, through: events.to }}
+      follow={follow}
+      rowDetail={{
+        style: "dialog",
+        dialogSize: "xl",
+        title: (row) =>
+          row.sql
+            ? `${row.database || "<all>"} · SID ${row.sessionId} · ${row.durationMs}ms`
+            : String(row.name),
+        render: (row) =>
+          row.deadlock ? (
+            <pre className="overflow-auto text-xs">
+              {JSON.stringify(row.deadlock, null, 2)}
+            </pre>
           ) : (
-            <tr>
-              <td
-                colSpan={HEADINGS.length}
-                className="px-3 py-12 text-center text-muted-foreground"
-              >
-                {idle
-                  ? "Configure filters and start a trace."
-                  : "No trace events yet."}
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </div>
+            <SqlTraceEventDetail event={sqlEventFromTraceResult(row)} />
+          ),
+        footer: (row) =>
+          row.sql || row.rawStatement ? (
+            <EventActions
+              id={id}
+              event={sqlEventFromTraceResult(row)}
+              onEditor={onEditor}
+            />
+          ) : null,
+      }}
+    />
+  );
+}
+
+export function TraceTable({
+  session,
+  ...host
+}: TraceHost & { session: SessionInfo }) {
+  const { events } = session;
+  const active = !isSessionTerminal(session.state);
+  return (
+    <>
+      <Report summary={session.summary} />
+      {!events ? (
+        <p>
+          {active
+            ? "Waiting for SQL events…"
+            : "This capture recorded no events."}
+        </p>
+      ) : session.eventsAvailable ? (
+        <Events
+          key={events.stream + ":" + events.generation}
+          events={events}
+          follow={active && session.localWriter}
+          {...host}
+        />
+      ) : null}
+    </>
   );
 }

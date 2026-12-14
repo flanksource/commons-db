@@ -4,7 +4,7 @@ A clicky + clicky-ui app for managing **connections** and query **profiles** and
 running them. `query serve` starts an embedded postgres, exposes a REST API, and
 serves the web UI.
 
-See [connection addresses and storage](../../docs/connection-storage.md) for Host/Database or URL inputs, storage layers, moving a saved connection, and the KEK status indicator.
+See [connection resolution and storage](../../docs/src/content/docs/connections/resolution.mdx) and [SQL addresses](../../docs/src/content/docs/connections/types/sql.mdx) for Host/Database or URL inputs, storage layers, moving a saved connection, and the KEK status indicator.
 
 ```bash
 go -C cmd/query run . serve --dev --port 8080 --profiles-dir ../../profiles
@@ -127,29 +127,13 @@ final emitted event ring rather than the raw input buffer.
 
 ## SQL Server XEvents
 
-SQL Server connections have a **Trace** tab beside the browser. Opening either
-tab never starts capture. Choose filters and click **Start**, then **Stop** to
-finish capture and keep the results visible. Switching tabs preserves the
-session; leaving the connection requests cleanup. The default capture limit is
-five minutes, bounded by the server's session limits.
+Open **Trace** on a SQL Server connection to start a capture or reopen a recorded session. Switching tools keeps the capture running. Leaving the connection requests a stop, and the recorded rows remain available under the trace store's retention policy. **Pause** freezes the display while capture continues. **Stop** drains pending events and drops the server session.
 
-Start a connection capture with `POST /api/v1/connection/{id}/trace/sessions`
-and a JSON body such as `{"duration":"5m","minDuration":"100ms"}`. It uses the existing
-`/api/v1/sessions/{id}` status/stop, `/events` streaming, and `/result` endpoints.
-The app uses an ephemeral profile internally to reuse session limits and result
-retention. Saved trace-profile authoring and OIPA profile migration are separate
-features, not part of this connection playground.
+Start a capture with `POST /api/v1/connection/{id}/trace/sessions` and a JSON body such as `{"duration":"5m","minDuration":"100ms","database":"warehouse"}`. The server sets the session profile to `connection-{uuid}-sql-xevent`. The default duration is five minutes, subject to the server limit. Database, user, application and host patterns support `*` and `!` exclusions. Omitting the database scopes capture to the connected database. The default events cover statements, RPC, batch completion and errors. Include `sp_statement_completed` explicitly for inner statements. Server-scoped XEvents require SQL Server permissions. Azure SQL Database's database-scoped sessions are unsupported.
 
-The provider (`tracing/sqlserver/xeprovider`) uses `tracing/sqlserver/xetrace`, migrated from OIPA's capture implementation.
-It captures statement, RPC, batch-completion, and error events by default;
-`sp_statement_completed` is opt-in via `events`. Database/user/application/host
-patterns support `*` and `!` exclusions; with no database the capture scopes to
-the connection's own, and `*` captures the whole instance.
-Duration and CPU values in result rows are nanoseconds. Permission failures
-report the required grants without applying them. Stop drains pending events
-and drops the server session before the query session becomes terminal; cleanup
-errors remain visible. This is server-scoped XEvents, not Azure SQL Database's
-database-scoped sessions.
+Read session metadata at `GET /api/v1/sessions/{id}`. Use the returned event stream with the `traces/sql_xevent` profile for cursor paging, filtered live follow and downloads. Row duration and CPU are milliseconds. Capture summary durations are nanoseconds. For a bounded export use `scope=all&exportLimit=200` with the same filters, order and inclusive `toSeq` as the table.
+
+**Run in editor** loads the statement without running it. **Execution plan** uses `POST /api/v1/connection/{id}/browser/explain` with `{"sql":"SELECT 1","database":"warehouse"}`. The database is optional. The response includes estimated ShowPlan XML in `plan` and the operator tree in `parsed`. The connection needs SHOWPLAN permission.
 
 ## Embedding a trace store (`traceserve`)
 

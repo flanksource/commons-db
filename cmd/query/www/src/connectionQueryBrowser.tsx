@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { QueryBrowser } from "@flanksource/clicky-ui";
 import {
   ConnectionQueryWorkspace,
@@ -13,6 +14,7 @@ import {
 import { SQLCatalogNavigator, type SQLCatalog } from "./sqlCatalogNavigator";
 
 type QueryBrowserProps = {
+  prefill?: { sql: string; database: string } | undefined;
   id: string;
   baseUrl: string;
   descriptor: BrowserDescriptor;
@@ -23,6 +25,24 @@ type QueryBrowserProps = {
 export function ConnectionQueryBrowser(props: QueryBrowserProps) {
   const { id, baseUrl, descriptor } = props;
   const state = useConnectionQueryState({ id, baseUrl, descriptor });
+  const { prefill, onQueryChange } = props;
+  const { setSelectedDatabase, setLiveOptions, setRunToken, setSelection } =
+    state;
+  useEffect(() => {
+    if (!prefill) return;
+    if (prefill.database) setSelectedDatabase(prefill.database);
+    setLiveOptions({});
+    setRunToken(undefined);
+    setSelection({ query: prefill.sql });
+    onQueryChange?.(prefill.sql);
+  }, [
+    prefill,
+    onQueryChange,
+    setSelectedDatabase,
+    setLiveOptions,
+    setRunToken,
+    setSelection,
+  ]);
   if (state.sqlCatalog) {
     return (
       <SqlQueryBrowser {...props} state={state} sqlCatalog={state.sqlCatalog} />
@@ -38,7 +58,10 @@ function SqlQueryBrowser({
   onQueryChange,
   state,
   sqlCatalog,
-}: QueryBrowserProps & { state: ConnectionQueryState; sqlCatalog: SQLCatalog }) {
+}: QueryBrowserProps & {
+  state: ConnectionQueryState;
+  sqlCatalog: SQLCatalog;
+}) {
   const {
     selection,
     setSelection,
