@@ -44,6 +44,7 @@ var _ = Describe("engine SQL", func() {
 		compacted := make(chan struct{})
 		go func() {
 			defer close(compacted)
+			defer GinkgoRecover()
 			for compacting.Err() == nil {
 				if _, err := compactor.Pass(compacting); err != nil && compacting.Err() == nil {
 					Fail(err.Error())

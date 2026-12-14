@@ -163,8 +163,15 @@ func (w *Writer) saveState() error {
 		return err
 	}
 	temp := w.statePath() + ".tmp"
-	if err := os.WriteFile(temp, data, 0o644); err != nil {
-		return fmt.Errorf("chunklog: write writer state: %w", err)
+	file, err := os.OpenFile(temp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return fmt.Errorf("chunklog: open writer state: %w", err)
+	}
+	if _, err = file.Write(data); err == nil {
+		err = file.Sync()
+	}
+	if err = errors.Join(err, file.Close()); err != nil {
+		return errors.Join(fmt.Errorf("chunklog: write writer state: %w", err), os.Remove(temp))
 	}
 	return os.Rename(temp, w.statePath())
 }
@@ -310,7 +317,7 @@ func (w *Writer) flushStream(ctx context.Context, ref StreamRef) error {
 		}
 		lines = lines[count:]
 	}
-	return w.trimShipped(ctx, ref.Stream, meta)
+	return w.trimShipped(ctx, ref.Stream, meta, time.Unix(0, now))
 }
 
 // incarnation is the state of stream for its local generation, moving the
@@ -376,7 +383,7 @@ func (w *Writer) put(ctx context.Context, ref StreamRef, state streamState, line
 
 // trimShipped trims the local rows older than LocalRetention once every row of
 // the stream is shipped, so an unshipped row is never trimmed.
-func (w *Writer) trimShipped(ctx context.Context, stream string, meta recordstore.Meta) error {
+func (w *Writer) trimShipped(ctx context.Context, stream string, meta recordstore.Meta, scanned time.Time) error {
 	if w.options.LocalRetention == 0 {
 		return nil
 	}
@@ -386,7 +393,11 @@ func (w *Writer) trimShipped(ctx context.Context, stream string, meta recordstor
 	if shipped < meta.HighSeq {
 		return nil
 	}
-	_, err := w.Backend.Trim(ctx, stream, w.options.Now().Add(-w.options.LocalRetention))
+	cutoff := w.options.Now().Add(-w.options.LocalRetention)
+	if cutoff.After(scanned) {
+		cutoff = scanned
+	}
+	_, err := w.Backend.Trim(ctx, stream, cutoff)
 	return err
 }
 

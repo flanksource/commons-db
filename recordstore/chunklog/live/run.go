@@ -16,15 +16,25 @@ func (s *Store) Run(ctx context.Context, refs []chunklog.StreamRef, events chunk
 	if events == nil && pollInterval <= 0 {
 		return errors.New("chunklog live: run needs events or a positive poll interval")
 	}
-	if err := s.refreshAll(ctx, refs); err != nil {
-		return err
-	}
 	changes := newChangeSet(refs)
-	failed := make(chan error, 1)
+	var failed <-chan error
 	if events != nil {
 		subscribed, cancel := context.WithCancel(ctx)
 		defer cancel()
-		go func() { failed <- events.Subscribe(subscribed, changes.mark) }()
+		var err error
+		failed, err = chunklog.StartSubscription(subscribed, events, changes.mark)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := s.refreshAll(ctx, refs); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
 	}
 	var poll <-chan time.Time
 	if pollInterval > 0 {
@@ -38,9 +48,6 @@ func (s *Store) Run(ctx context.Context, refs []chunklog.StreamRef, events chunk
 		case <-ctx.Done():
 			return nil
 		case err = <-failed:
-			if err == nil && ctx.Err() == nil {
-				err = errors.New("chunklog live: event subscription ended")
-			}
 		case <-changes.wake:
 			err = s.refreshAll(ctx, changes.take())
 		case <-poll:

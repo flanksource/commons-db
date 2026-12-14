@@ -148,7 +148,10 @@ func tierChunkGen(key string) (int64, bool) {
 		return 0, false
 	}
 	numbers, ok := parseInts(parts[0], parts[1], parts[2])
-	return numbers[2], ok
+	if !ok {
+		return 0, false
+	}
+	return numbers[2], true
 }
 
 func manifestKey(prefix string, ref StreamRef, tier int, firstGseq int64) string {

@@ -41,6 +41,17 @@ var _ = Describe("sqlite tier", func() {
 		return keys
 	}
 
+	It("drains a backlog in bounded generations without another pass", func(ctx SpecContext) {
+		builder := newBuilder(ctx, store, clk.Now, sqlitetier.Tier{Name: "full"})
+		ship(ctx, writer, samples, 1, 1025)
+		compact(ctx, store, clk.Now, builder.Pass)
+		m := latest(ctx, "full")
+		Expect(m.Gen).To(BeNumerically(">", 1))
+		Expect(m.Watermarks[samples.String()]).To(Equal(int64(1025)))
+		db := openPartition(ctx, store, m.Partitions[0].Key)
+		Expect(values(ctx, db, "SELECT count(DISTINCT gseq) FROM sample")).To(Equal([]string{"1025"}))
+	})
+
 	It("builds every kind into one db of typed columns, folding a later pass in by watermark", func(ctx SpecContext) {
 		builder := newBuilder(ctx, store, clk.Now, sqlitetier.Tier{Name: "full"})
 		ship(ctx, writer, samples, 1, 3)

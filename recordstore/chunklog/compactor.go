@@ -290,7 +290,8 @@ func (c *Compactor) sequence(ctx context.Context, held lease.Lease, v view) (int
 		committed += part.rows
 		added = append(added, manifest.Chunk)
 	}
-	return committed, publish(ctx, c.options.Events, Event{Type: Compacted, Stream: v.ref, Tier: 1, Added: added, Removed: inputs, LastGseq: next - 1, Nodes: nodes})
+	err = publish(ctx, c.options.Events, Event{Type: Compacted, Stream: v.ref, Tier: 1, Added: added, Removed: inputs, LastGseq: next - 1, Nodes: nodes})
+	return committed, errors.Join(err, c.cleanupInputs(ctx, inputs))
 }
 
 // committedAt is now, or just after the last commit when the clock (or a new
@@ -413,14 +414,15 @@ func (c *Compactor) mergeGroup(ctx context.Context, held lease.Lease, v view, ti
 		for node, seq := range input.Nodes {
 			manifest.Nodes[node] = max(manifest.Nodes[node], seq)
 		}
-		manifest.Inputs = append(manifest.Inputs, input.Chunk, manifestKey(c.options.Prefix, v.ref, input.Tier, input.FirstGseq))
+		manifest.Inputs = append(manifest.Inputs, input.Chunk)
 	}
 	batch.cut(nil)
 	part := batch.whole(group[0].FirstGseq, group[len(group)-1].LastGseq)
 	if err := c.commit(ctx, held, v.ref, &manifest, part); err != nil {
 		return 0, err
 	}
-	return part.rows, publish(ctx, c.options.Events, Event{Type: Compacted, Stream: v.ref, Tier: tier + 1, Added: []string{manifest.Chunk}, Removed: manifest.Inputs, LastGseq: manifest.LastGseq})
+	err := publish(ctx, c.options.Events, Event{Type: Compacted, Stream: v.ref, Tier: tier + 1, Added: []string{manifest.Chunk}, Removed: manifest.Inputs, LastGseq: manifest.LastGseq})
+	return part.rows, errors.Join(err, c.cleanupInputs(ctx, manifest.Inputs))
 }
 
 // expire removes the chunks committed before the expiry, after recording the
@@ -437,7 +439,8 @@ func (c *Compactor) expire(ctx context.Context, v view) (int, error) {
 	if len(doomed) == 0 {
 		return 0, nil
 	}
-	f := floor{Gseq: v.LastGseq, Nodes: v.Nodes}
+	last := doomed[len(doomed)-1]
+	f := floor{Gseq: last.LastGseq, Nodes: last.Nodes}
 	data, err := json.Marshal(f)
 	if err != nil {
 		return 0, err
@@ -449,17 +452,12 @@ func (c *Compactor) expire(ctx context.Context, v view) (int, error) {
 	var removed []string
 	rows := 0
 	for _, chunk := range doomed {
-		key := manifestKey(c.options.Prefix, v.ref, chunk.Tier, chunk.FirstGseq)
-		for _, k := range []string{key, chunk.Chunk} {
-			if err := c.options.Store.Delete(ctx, k); err != nil {
-				return rows, err
-			}
-		}
-		removed = append(removed, key, chunk.Chunk)
+		// Keep the immutable manifest as a fence against delayed creates.
+		removed = append(removed, chunk.Chunk)
 		rows += chunk.Rows
 	}
-	c.cache.forget(removed...)
-	return rows, publish(ctx, c.options.Events, Event{Type: Compacted, Stream: v.ref, Removed: removed, LastGseq: v.LastGseq})
+	err = publish(ctx, c.options.Events, Event{Type: Compacted, Stream: v.ref, Removed: removed, LastGseq: v.LastGseq})
+	return rows, errors.Join(err, c.cleanupInputs(ctx, removed))
 }
 
 // commit writes part's chunk, then its manifest only if absent. A commit a
@@ -492,12 +490,15 @@ func (c *Compactor) commit(ctx context.Context, held lease.Lease, ref StreamRef,
 	if !created {
 		return errors.Join(errLostRace, c.options.Store.Delete(ctx, manifest.Chunk))
 	}
-	for _, input := range manifest.Inputs {
+	return nil
+}
+
+func (c *Compactor) cleanupInputs(ctx context.Context, inputs []string) error {
+	for _, input := range inputs {
 		if err := c.options.Store.Delete(ctx, input); err != nil {
 			return err
 		}
 	}
-	c.cache.forget(manifest.Inputs...)
 	return nil
 }
 

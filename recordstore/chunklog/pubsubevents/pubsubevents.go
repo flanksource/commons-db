@@ -46,23 +46,30 @@ func (p *Publisher) Publish(ctx context.Context, event chunklog.Event) error {
 func (p *Publisher) Close(ctx context.Context) error { return p.topic.Shutdown(ctx) }
 
 // Subscriber receives events from a subscription.
-type Subscriber struct{ subscription *pubsub.Subscription }
+type Subscriber struct {
+	subscription *pubsub.Subscription
+	onInvalid    func(error)
+}
 
 var _ chunklog.Subscriber = (*Subscriber)(nil)
 
-// OpenSubscriber opens the subscription at url.
-func OpenSubscriber(ctx context.Context, url string) (*Subscriber, error) {
+// OpenSubscriber opens the subscription at url and reports malformed messages to onInvalid.
+func OpenSubscriber(ctx context.Context, url string, onInvalid func(error)) (*Subscriber, error) {
+	if onInvalid == nil {
+		return nil, fmt.Errorf("pubsubevents: a decode error handler is required")
+	}
 	subscription, err := pubsub.OpenSubscription(ctx, url)
 	if err != nil {
 		return nil, fmt.Errorf("pubsubevents: open subscription: %w", err)
 	}
-	return &Subscriber{subscription: subscription}, nil
+	return &Subscriber{subscription: subscription, onInvalid: onInvalid}, nil
 }
 
 // Subscribe delivers each event to fn, acking it after fn returns, until ctx
 // ends, when it returns nil. A message that is not an event is acked, so it is
-// not redelivered, and ends Subscribe with the decode error.
-func (s *Subscriber) Subscribe(ctx context.Context, fn func(chunklog.Event)) error {
+// not redelivered, and reported to onInvalid.
+func (s *Subscriber) Subscribe(ctx context.Context, fn func(chunklog.Event), ready func()) error {
+	ready()
 	for {
 		message, err := s.subscription.Receive(ctx)
 		if err != nil && ctx.Err() != nil {
@@ -74,7 +81,8 @@ func (s *Subscriber) Subscribe(ctx context.Context, fn func(chunklog.Event)) err
 		var event chunklog.Event
 		if err := json.Unmarshal(message.Body, &event); err != nil {
 			message.Ack()
-			return fmt.Errorf("pubsubevents: decode message %s: %w", message.LoggableID, err)
+			s.onInvalid(fmt.Errorf("pubsubevents: decode message %s: %w", message.LoggableID, err))
+			continue
 		}
 		fn(event)
 		message.Ack()

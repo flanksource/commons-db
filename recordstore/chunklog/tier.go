@@ -22,8 +22,8 @@ type Tier struct {
 	After  time.Duration
 	Window time.Duration
 
-	// TargetBytes splits a pass's output into chunks of about this many
-	// encoded bytes; zero writes one chunk per window.
+	// TargetBytes splits sequencing output by approximate encoded size.
+	// Later tiers require zero and write one chunk per window.
 	TargetBytes int
 
 	// Drop removes the rows a rule selects: Where, a CEL expression over the
@@ -79,6 +79,9 @@ func validateTiers(tiers []Tier) error {
 		}
 		if index == 0 {
 			continue
+		}
+		if tier.TargetBytes != 0 {
+			return fmt.Errorf("chunklog: only the sequencing tier supports TargetBytes, got %d on tier %d", tier.TargetBytes, index)
 		}
 		if tier.Window <= 0 || tier.After < 0 {
 			return fmt.Errorf("chunklog: tier %d needs a positive Window and a non-negative After", index)

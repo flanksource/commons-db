@@ -53,6 +53,7 @@ var _ = Describe("events over a pub/sub topic", func() {
 		publisher *pubsubevents.Publisher
 		got       *received
 		done      chan error
+		invalid   chan error
 		cancel    context.CancelFunc
 	)
 
@@ -62,7 +63,8 @@ var _ = Describe("events over a pub/sub topic", func() {
 		publisher, err = pubsubevents.OpenPublisher(ctx, url)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(publisher.Close)
-		subscriber, err := pubsubevents.OpenSubscriber(ctx, fmt.Sprintf("%s?ackdeadline=%s", url, ackDeadline))
+		invalid = make(chan error, 1)
+		subscriber, err := pubsubevents.OpenSubscriber(ctx, fmt.Sprintf("%s?ackdeadline=%s", url, ackDeadline), func(err error) { invalid <- err })
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(subscriber.Close)
 
@@ -70,7 +72,7 @@ var _ = Describe("events over a pub/sub topic", func() {
 		var subscribeCtx context.Context
 		subscribeCtx, cancel = context.WithCancel(context.Background())
 		DeferCleanup(cancel)
-		go func() { done <- subscriber.Subscribe(subscribeCtx, got.add) }()
+		go func() { done <- subscriber.Subscribe(subscribeCtx, got.add, func() {}) }()
 	})
 
 	It("delivers each published event decoded, acked once, and returns nil on cancel", func(ctx SpecContext) {
@@ -83,10 +85,15 @@ var _ = Describe("events over a pub/sub topic", func() {
 		Eventually(done).Should(Receive(BeNil()))
 	})
 
-	It("ends with an error on a message that is not an event", func(ctx SpecContext) {
+	It("reports and acknowledges malformed JSON and continues delivering", func(ctx SpecContext) {
 		topic, err := pubsub.OpenTopic(ctx, url)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(topic.Send(ctx, &pubsub.Message{Body: []byte("not json")})).To(Succeed())
-		Eventually(done).Should(Receive(MatchError(ContainSubstring("decode"))))
+		Eventually(invalid).Should(Receive(MatchError(ContainSubstring("decode"))))
+		Expect(publisher.Publish(ctx, event)).To(Succeed())
+		Eventually(got.get).Should(Equal([]chunklog.Event{event}))
+		Consistently(invalid, 6*ackDeadline).ShouldNot(Receive())
+		cancel()
+		Eventually(done).Should(Receive(BeNil()))
 	})
 })

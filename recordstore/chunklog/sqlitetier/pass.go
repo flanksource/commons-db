@@ -36,20 +36,28 @@ func (b *Builder) Pass(ctx context.Context, held lease.Lease, ref chunklog.Strea
 	if err := b.collect(ctx, current); err != nil {
 		return err
 	}
-	f, err := b.fold(ctx, ref, current.Watermarks[ref.String()])
-	if err != nil {
-		return fmt.Errorf("sqlite tier %s: fold %s: %w", b.tier.Name, ref, err)
+	for {
+		f, err := b.fold(ctx, ref, current.Watermarks[ref.String()])
+		if err != nil {
+			return fmt.Errorf("sqlite tier %s: fold %s: %w", b.tier.Name, ref, err)
+		}
+		next, removed := b.next(current, ref, f.watermark, nil)
+		if f.watermark == current.Watermarks[ref.String()] && len(removed) == 0 {
+			return nil
+		}
+		written, err := b.write(ctx, next.Gen, current, table, ref.Kind, f.rows)
+		if err != nil {
+			return errors.Join(err, b.discard(ctx, written))
+		}
+		next, removed = b.next(current, ref, f.watermark, written)
+		if err := b.commit(ctx, held, ref, current, next, written, removed); err != nil {
+			return err
+		}
+		if !f.full {
+			return nil
+		}
+		current = next
 	}
-	next, removed := b.next(current, ref, f.watermark, nil)
-	if f.watermark == current.Watermarks[ref.String()] && len(removed) == 0 {
-		return nil
-	}
-	written, err := b.write(ctx, next.Gen, current, table, ref.Kind, f.rows)
-	if err != nil {
-		return errors.Join(err, b.discard(ctx, written))
-	}
-	next, removed = b.next(current, ref, f.watermark, written)
-	return b.commit(ctx, held, ref, current, next, written, removed)
 }
 
 func (b *Builder) table(kind string) (kindTable, error) {
@@ -75,12 +83,22 @@ func (b *Builder) table(kind string) (kindTable, error) {
 type folded struct {
 	rows      map[int64][]query.Row
 	watermark int64
+	full      bool
 }
+
+const batchRows = 1024
+
+var errBatchFull = errors.New("sqlite tier: batch full")
 
 func (b *Builder) fold(ctx context.Context, ref chunklog.StreamRef, after int64) (folded, error) {
 	f := folded{rows: map[int64][]query.Row{}, watermark: after}
 	keepAfter, retains := b.retainedFrom()
+	count := 0
 	err := b.options.Reader.ReadCommitted(ctx, ref, after, func(row chunklog.Row) error {
+		if count == batchRows {
+			return errBatchFull
+		}
+		count++
 		f.watermark = row.Seq.Global
 		start := b.start(row.TS)
 		if retains && start <= keepAfter {
@@ -93,6 +111,10 @@ func (b *Builder) fold(ctx context.Context, ref chunklog.StreamRef, after int64)
 		f.rows[start] = append(f.rows[start], record(ref, row, data))
 		return nil
 	})
+	if errors.Is(err, errBatchFull) {
+		f.full = true
+		return f, nil
+	}
 	return f, err
 }
 
@@ -232,7 +254,8 @@ func (b *Builder) collect(ctx context.Context, current Manifest) error {
 	for _, key := range keys {
 		writtenAt, isDB := dbWrittenAt(key)
 		stale := strings.HasSuffix(key, manifestSuffix) && key < manifestKey(b.options.Prefix, b.tier.Name, current.Gen)
-		if named[key] || !(stale || isDB && writtenAt < orphanBefore) {
+		orphan := isDB && writtenAt < orphanBefore
+		if named[key] || (!stale && !orphan) {
 			continue
 		}
 		if err := b.options.Store.Delete(ctx, key); err != nil {
