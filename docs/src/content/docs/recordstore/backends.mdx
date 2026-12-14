@@ -187,5 +187,6 @@ It implements only `recordstore.Backend`. The optional interfaces the sqlite bac
 - A **server** that other processes write to, or a fleet sharing streams: `kv` over valkey, mirrored into a derived `index.sqlite` for reads. Usually per tenant, through a [`Router`](../settings/#routing-per-tenant).
 - A **CLI or single process** that also serves what it captured: `sqlite`. One file, no index to keep in sync.
 - A **CLI** whose output is shipped or read elsewhere, or that must never fill the disk: `ndjson`.
+- **Several nodes appending to the same streams**, kept in object storage and aged over time: `ndjson` on each node behind a [replicated chunk log](../chunklog/) writer, with one compactor elected by a lease.
 
 You rarely construct these by hand. `recordstore.Settings.Resolve` picks the backend and `recordresults.Open` opens it, as described in [Settings and routing](../settings/) and [Opening a result store](../../recordresults/open/).
