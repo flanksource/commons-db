@@ -49,6 +49,14 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.notFound()
 }
 
+// IsPreconditionFailed reports whether err is S3 refusing a conditional
+// request because its condition does not hold: an If-None-Match: * upload of a
+// key that exists.
+func IsPreconditionFailed(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && (apiErr.Code == "PreconditionFailed" || apiErr.StatusCode == http.StatusPreconditionFailed)
+}
+
 // throttleCodes are the error codes AWS protocols use for rate limiting.
 var throttleCodes = map[string]bool{
 	"ThrottlingException": true, "Throttling": true, "ThrottledException": true, "RequestLimitExceeded": true,

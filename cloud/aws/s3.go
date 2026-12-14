@@ -2,6 +2,7 @@ package aws
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -164,16 +165,44 @@ func (c *S3) GetObject(ctx context.Context, ref S3ObjectRef) (*S3ObjectBody, err
 	return &S3ObjectBody{S3ObjectHead: *head, Body: resp.Body}, nil
 }
 
+// PutObjectOptions qualify an upload.
+type PutObjectOptions struct {
+	// IfAbsent writes the object only if the key does not exist
+	// (If-None-Match: *). An existing key fails with an error satisfying
+	// IsPreconditionFailed, and of several racing writers exactly one succeeds.
+	IfAbsent bool
+}
+
+// conditionalConflictRetries bounds the retries of a conditional upload S3
+// answered 409 ConditionalRequestConflict: another conditional write to the
+// key was in flight, so the outcome is decided by trying again.
+const conditionalConflictRetries = 5
+
 // PutObject uploads body. The SigV4 signer hashes the payload, so the body is
 // read fully before sending.
-func (c *S3) PutObject(ctx context.Context, ref S3ObjectRef, body io.Reader) error {
+func (c *S3) PutObject(ctx context.Context, ref S3ObjectRef, body io.Reader, options PutObjectOptions) error {
 	data, err := io.ReadAll(body)
 	if err != nil {
 		return fmt.Errorf("aws s3 PutObject: reading body for %s/%s: %w", ref.Bucket, ref.Key, err)
 	}
 	op := c.objectCall("PutObject", http.MethodPut, ref)
 	op.Body = data
-	return c.svc.do(ctx, op, nil, nil)
+	if !options.IfAbsent {
+		return c.svc.do(ctx, op, nil, nil)
+	}
+	op.Header = map[string]string{"If-None-Match": "*"}
+	for attempt := 1; ; attempt++ {
+		err := c.svc.do(ctx, op, nil, nil)
+		var apiErr *APIError
+		if attempt == conditionalConflictRetries || !errors.As(err, &apiErr) || apiErr.Code != "ConditionalRequestConflict" {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(time.Duration(attempt) * 50 * time.Millisecond):
+		}
+	}
 }
 
 // DeleteObject removes an object. S3 answers 204 for a missing key.

@@ -140,6 +140,19 @@ var _ = Describe("Storage client", func() {
 		Expect(string(requests[0].Body)).To(Equal("hello"))
 	})
 
+	It("creates only if absent with ifGenerationMatch=0 and reports an existing object as a failed precondition", func() {
+		api = newFakeAPI(func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			writeJSON(w, 412, `{"error":{"code":412,"message":"At least one of the pre-conditions you specified did not hold."}}`)
+		})
+
+		_, err := newClient(api.URL).WriteObject(ctx, gcp.WriteObjectOptions{
+			Bucket: "bkt", Name: "fence/k", Body: strings.NewReader("hello"), IfAbsent: true,
+		})
+
+		Expect(gcp.IsPreconditionFailed(err)).To(BeTrue(), "%v", err)
+		Expect(api.Requests()[0].Query["ifGenerationMatch"]).To(ConsistOf("0"))
+	})
+
 	It("streams a body larger than one chunk through a resumable session", func() {
 		const chunk = 256 * 1024
 		payload := bytes.Repeat([]byte("x"), 2*chunk+100)
