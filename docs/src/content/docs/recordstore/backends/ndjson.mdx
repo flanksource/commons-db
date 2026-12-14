@@ -1,0 +1,89 @@
+---
+title: ndjson
+description: recordstore/ndjson keeps each stream as a local newline-delimited JSON file beside a sidecar that commits it, with a byte cap and a per-kind stream budget.
+---
+
+import Figure from '../../../../components/docs/Figure.astro';
+
+`recordstore/ndjson` stores each record stream as a local file: one line per row in `<dir>/<kind>/<stream>.ndjson`, written `{"seq":N,"row":{…}}`, beside a `<stream>.meta.json` sidecar. It is the durable backend a CLI run writes when no shared store is configured, and the one to use when the output is shipped or read elsewhere as plain files.
+
+Two bounds keep it from filling a disk nobody watches: a per-stream byte cap, which refuses an append loudly instead of dropping it, and a per-kind count of streams kept.
+
+## What it stores and where
+
+<Figure
+  name="recordstore-ndjson-layout"
+  width={1200}
+  caption="The sidecar is the commit point. It names the data file and the byte length the last committed write left; anything past that length is a torn append."
+/>
+
+- **The sidecar is the commit point.** It records the stream's `Meta`, the data file, the byte length the last committed write left, the append marks `Trim` uses, and, for a keyed kind, the key-to-seq map. It is written to a temp file and renamed over. Anything in the data file past its byte count is cut before the next append.
+- **Trimming** moves the kept rows to `<stream>@<low seq>.ndjson`, which the sidecar then names. `@` is outside the stream-id alphabet, so it cannot collide with another stream. `backend.File(ctx, stream)` returns the current file.
+- **Resuming a scan** bisects the file by byte offset to find the first line after `afterSeq`, so an incremental read costs O(log size) reads, not a parse of every line before it.
+
+## Append and scan
+
+<Figure
+  name="recordstore-ndjson-append"
+  width={1200}
+  caption="An append runs under the stream lock. The data lines are written first and the sidecar rename commits them."
+/>
+
+## Open one
+
+```go
+import "github.com/flanksource/commons-db/recordstore/ndjson"
+
+backend, err := ndjson.New(ndjson.Options{
+	Dir:         filepath.Join(dir, "ndjson"),
+	Schema:      schemas.Kind,
+	MaxBytes:    256 << 20,
+	KeepStreams: 20,
+	TTL:         7 * 24 * time.Hour,
+	Sealed:      "zstd",
+})
+```
+
+## Options
+
+| Option | Required | Meaning |
+| --- | --- | --- |
+| `Dir` | yes | holds a directory per kind |
+| `Schema` | yes | resolves a kind to its key and retention |
+| `MaxBytes` | yes | caps one stream's file. An append that would take it past the cap is refused whole with `ErrCapacity`, and the stream is marked `Capped`. |
+| `KeepStreams` | yes | how many streams of a kind the directory keeps. Opening a new stream removes every expired stream of that kind, then the least recently written beyond the budget. A stream being written at that moment is skipped. |
+| `TTL` | no | stream lifetime from the first append, or per-row lifetime for `RetainRows`. Zero keeps a stream until it is expired or rotated out, and refuses a `RetainRows` kind. |
+| `Sealed` | no | the format a sealed stream's file is kept in: `gzip`, `zstd`, `zip`, or a registered format such as `parquet`. Empty keeps it plain. |
+| `Now` | no | the clock streams are stamped and expired by |
+
+The `Settings` properties `<prefix>.ndjson.maxBytes`, `<prefix>.ndjson.keepStreams` and `<prefix>.ndjson.sealedFormat` map to `MaxBytes`, `KeepStreams` and `Sealed`. See [Settings and routing](/recordstore/settings/).
+
+## Sealed formats
+
+With `Sealed` set, a stream's file is kept in a sealed format once the stream is sealed. `gzip` (`.gz`), `zstd` (`.zst`) and `zip` (`.zip`) are built in. The file suffix names the format, so a store switched to another format still reads streams sealed in the old one. `ndjson.SealedFormats()` lists the formats a build has, and `ndjson.New` refuses one it lacks.
+
+- **Sealing** rewrites the file as `<file><suffix>` through a temp file and a rename, then removes the plain file.
+- **Scans and trims** read a sealed file from its start, since a compressed file cannot be bisected.
+- **Reopening** the stream writes the file plain again, so appends and bisection work as before.
+- **`File()`** returns the sealed path while the stream is sealed.
+
+Other formats implement `ndjson.SealedCodec` and register with `ndjson.RegisterSealed`. [Parquet](/recordstore/backends/parquet/) is one, from an optional module.
+
+## Capabilities
+
+| | |
+| --- | --- |
+| Keyed kinds | yes |
+| Replacing kinds | no: `ErrUnsupported` |
+| `Compact` rules | no: `ErrUnsupported` |
+| TTL | optional |
+| Follow | `Notifier` wakes on appends made through it in this process |
+| Compaction | none; `Trim` and `Expire` remove from the low end |
+| Read-only | no, but `ndjson.OpenPageReader` opens a page-only reader over the committed files |
+| Sealing | yes, optionally compressed |
+
+## Limits
+
+- **Local, exclusive files.** There is no read-only mode, so the files are held by one process. `owner.Exclusive(<dir>/ndjson, build)` holds them, and `recordresults.Open` does this for its ndjson store. A second process gets a `*owner.LockedError` naming the holder.
+- **Not queryable directly.** Mirror it into a derived `index.sqlite`; `recordresults.Open` does.
+- **Rotation drops whole streams.** `KeepStreams` removes the least recently written stream of a kind, rows included.

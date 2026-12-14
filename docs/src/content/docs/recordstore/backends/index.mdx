@@ -1,0 +1,56 @@
+---
+title: Choosing a backend
+description: What each recordstore backend stores and where, the capabilities that differ between them, and which one to pick.
+sidebar:
+  label: Choosing a backend
+---
+
+Every backend implements `recordstore.Backend` and passes the same [conformance suite](/recordstore/custom-backend/), so they agree on what appending, scanning, trimming, expiring and sealing mean. They differ in where rows live, who can read them, and which kinds of stream they can hold. Each has its own page.
+
+| You need | Use | Page |
+| --- | --- | --- |
+| Streams in one process, with no server and nothing kept after exit | `kv` over `cache.NewMemory()` | [Memory](/recordstore/backends/memory/) |
+| Streams every process of a fleet shares, written to a server | `kv` over valkey or redis | [Valkey and Redis](/recordstore/backends/valkey/) |
+| A durable local store that is also the query index, with replacing and compacting kinds | `sqlite` | [SQLite](/recordstore/backends/sqlite/) |
+| Plain files a CLI run leaves behind, capped so they cannot fill a disk | `ndjson` | [ndjson](/recordstore/backends/ndjson/) |
+| A sealed stream kept as a columnar file | `ndjson` with the `parquet` sealed format | [Parquet](/recordstore/backends/parquet/) |
+| One DuckDB file holding every kind, queried with DuckDB SQL | `duckdb` | [DuckDB](/recordstore/backends/duckdb/) |
+| Several nodes appending to the same streams, kept in object storage and aged over time | `chunklog` | [Replicated chunk log](/recordstore/backends/chunklog/) |
+| A sqlite store that survives the loss of its disk | `sqlite` with `Options.Replica` | [Litestream replication to S3](/recordstore/backends/litestream/) |
+
+## Where each one stores rows
+
+| | `kv` | `sqlite` | `ndjson` | `duckdb` | `chunklog` |
+| --- | --- | --- | --- | --- | --- |
+| Package | `recordstore/kv` | `recordstore/sqlite` | `recordstore/ndjson` | `recordstore/duckdb` (own module, cgo) | `recordstore/chunklog` |
+| Storage | a clicky `cache.Store`: in-process memory or valkey/redis | one SQLite file, a table per kind | a directory per kind, a file per stream | one DuckDB file, three tables for every kind | each node's ndjson backend, shipped as chunks to object storage |
+| Shared across processes | yes, with valkey/redis | no, one owner writes the file | no, local files | no, local file | yes, through the shared store |
+| Queryable directly | no, needs a derived index | yes: the file is its own index | no, needs a derived index | with DuckDB SQL, over rows kept as JSON text | with `engine.SQL`, over the sqlite tier |
+| Built by `Settings.Resolve` | yes | yes | yes | no, construct it | no, construct it |
+
+## Capabilities
+
+| | `kv` | `sqlite` | `ndjson` | `duckdb` | `chunklog` |
+| --- | --- | --- | --- | --- | --- |
+| Keyed kinds | yes | yes | yes | yes | yes |
+| Replacing kinds (`OnConflictReplace`) | no, `ErrUnsupported` | yes | no, `ErrUnsupported` | yes | no, `ErrUnsupported` |
+| `Compact` rules | no, `ErrUnsupported` | yes | no, `ErrUnsupported` | no, `ErrUnsupported` | no, `ErrUnsupported` |
+| TTL | required | optional (0 keeps streams until expired) | optional (0 keeps streams until expired or rotated out) | optional (0 keeps streams until expired) | the local ndjson TTL, and the compactor's `Expire` |
+| Expired streams removed by | the store's own key expiry | a background sweeper, plus a purge before each write | lookup and rotation | a background sweeper | the compactor |
+| Bounds | `MaxChunkBytes` per chunk or keyed row | none beyond the disk | `MaxBytes` per stream, `KeepStreams` per kind | none beyond the disk | the local ndjson bounds |
+| Wakes followers of another process's writes | no | yes: it is a `ChangeSource` | no | no | through chunklog events and `Reader.Tail` |
+| Read-only open of a file another process writes | no | yes, `Options.ReadOnly` | no | no | readers use `Reader` |
+| Batches and spooled writes (`BatchAppender`) | no | yes | no | no | no |
+| Sealing | yes | yes, and it truncates the WAL | yes, and it can compress or convert the file | yes | local only |
+
+A backend that refuses a kind does so on the first append, with `ErrUnsupported`, never by storing it differently. Appends made through a `Notifier` wake local followers on any backend.
+
+## Choosing
+
+- **A server that other processes write to, or a fleet sharing streams:** `kv` over valkey, mirrored into a derived `index.sqlite` for reads. Usually per tenant, through a [`Router`](/recordstore/settings/#routing-per-tenant).
+- **A CLI or single process that also serves what it captured:** `sqlite`. One file, no index to keep in sync.
+- **A CLI whose output is shipped or read elsewhere, or that must never fill the disk:** `ndjson`.
+- **Several nodes appending to the same streams, kept in object storage and aged over time:** `ndjson` on each node behind a [replicated chunk log](/recordstore/backends/chunklog/) writer, with one compactor elected by a lease.
+- **Several processes on one host sharing a sqlite file:** open it through [`recordstore/owner`](/recordstore/multi-process/), which elects one writer and carries the others' writes over a spool. The spool is a write path into sqlite, not a backend.
+
+You rarely construct these by hand. `recordstore.Settings.Resolve` picks `kv`, `sqlite` or `ndjson` and `recordresults.Open` opens it, as described in [Settings and routing](/recordstore/settings/) and [Opening a result store](/recordresults/open/). Pass a `duckdb` or `chunklog` backend to `recordresults.Open` as `OpenOptions.Source`, and it is mirrored into a derived index like kv.

@@ -1,0 +1,131 @@
+---
+title: Connections guide
+description: How commons-db names a connection, finds its record, resolves its secrets and builds the typed client each backend needs.
+sidebar:
+  label: Overview
+  order: 1
+---
+
+import Figure from '../../../components/docs/Figure.astro';
+
+A connection is a named record that says where a backend is and how to authenticate to it: a type, a URL, credentials, a certificate and a properties map. Code refers to it by name, so a query, a filesystem or a probe never carries a password. The `connection` packages turn the record into a typed struct for each backend and from there into a client.
+
+| You need | Use | Page |
+| --- | --- | --- |
+| To look up a record by `connection://namespace/name` and resolve its `secret://` and `configmap://` values | `connection.Get`, or `Context.HydrateConnectionByURL` | [Resolution and storage](/connections/resolution/) |
+| Connections kept as YAML files in global, app and project layers | `store.Open(app)` and `Store.Attach` | [Resolution and storage](/connections/resolution/) |
+| Connections the host answers from its own configuration | `virtual.New` and `Registry.Attach` | [Resolution and storage](/connections/resolution/) |
+| Organization connections encrypted at rest | `catalog.New` | [Resolution and storage](/connections/resolution/) |
+| A `*sql.DB` for PostgreSQL, MySQL, SQL Server, ClickHouse or SQLite | `SQLConnection.Client` | [SQL address building](/connections/types/sql/) |
+| An AWS, Azure or Google Cloud session | `AWSConnection.Client`, `AzureConnection.Credential`, `GCPConnection.TokenSource` | [AWS](/connections/types/aws/), [Azure](/connections/types/azure/), [Google Cloud](/connections/types/google-cloud/) |
+| A filesystem over S3, GCS, SFTP or SMB | `Filesystem` on each connection | [S3](/connections/types/s3/), [GCS](/connections/types/gcs/), [SFTP](/connections/types/sftp/), [SMB](/connections/types/smb/) |
+| A Kubernetes client, for a kubeconfig, EKS, GKE or CNRM | `KubernetesConnection.Populate` | [Kubernetes](/connections/types/kubernetes/) |
+| An HTTP, Prometheus, Loki or OpenSearch client | `HTTPConnection`, `PrometheusConnection`, `Loki`, `OpenSearchConnection` | [HTTP](/connections/types/http/) |
+| A Jira REST client | `jira.NewClient` | [Jira](/connections/types/jira/) |
+| A key that encrypts secrets | `secret.KeeperFromConnection` | [KMS](/connections/types/kms/) |
+
+<Figure
+  name="connections-architecture"
+  width={1200}
+  caption="A reference names a record, hydration turns its references into values, a typed connection reads the record and the caller's overrides, and the client comes from the typed connection. Records are found in virtual registries, files, the connections table or an encrypted catalog."
+/>
+
+## How the pieces fit
+
+- **Record.** `models.Connection` holds `name`, `namespace`, `type`, `url`, `username`, `password`, `certificate`, `insecure_tls`, a `properties` map and a `secrets` map of further named credentials. Which fields a type reads is defined by its page. A connection is the same record whether it came from a file, the table or a catalog.
+- **Reference.** `connection://orders`, `connection://acme/orders` or the record's UUID. A string that is not a reference and has a scheme is read as an inline URL, with the user and password from its userinfo.
+- **Value sources.** Any string field may be a reference such as `secret://db-credentials/password` instead of a literal. `types.EnvVar` is the typed form, with `value` or `valueFrom`.
+- **Typed connection.** `connection.SQLConnection`, `AWSConnection`, `HTTPConnection` and the others read the hydrated record into named fields. Each has a `connection` field (YAML key `connection`) that names the record to fill the rest from, so a caller states only what differs.
+- **Client.** The typed connection builds the client. Query kinds, filesystems and probes accept the typed connection or the name, never raw credentials.
+
+A Connection resource declares one record in YAML. The resource uses `apiVersion: mission-control.flanksource.com/v1` and `kind: Connection`, and sets exactly one typed field under `spec`.
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: orders
+  namespace: acme
+spec:
+  postgres:
+    host:
+      value: db.example.com
+    database:
+      value: orders
+    username:
+      value: reader
+    password:
+      valueFrom:
+        secretKeyRef:
+          name: database-credentials
+          key: password
+```
+
+A query refers to this record as `connection://acme/orders`. From Go, hydrate it into a typed connection and open the client:
+
+```go
+sqlConn := connection.SQLConnection{ConnectionName: "connection://acme/orders"}
+if err := sqlConn.HydrateConnection(ctx); err != nil {
+	return err
+}
+db, err := sqlConn.Client(ctx)
+```
+
+## Connection resource fields
+
+`crd.ConnectionSpec` has one pointer field per type. `crd.Validate` refuses a resource that sets none of them and no deprecated `spec.type`, and one that sets two. `crd.ToModel` maps the typed field onto `type`, `url`, the credentials and `properties`, then merges `spec.properties` over the result.
+
+| `spec` field | Connection type | Page |
+| --- | --- | --- |
+| `aws`, `awskms`, `s3` | `aws`, `aws_kms`, `s3` | [AWS](/connections/types/aws/), [KMS](/connections/types/kms/), [S3](/connections/types/s3/) |
+| `azure`, `azureKeyVault`, `azureDevops` | `azure`, `azure_key_vault`, `azure_devops` | [Azure](/connections/types/azure/), [KMS](/connections/types/kms/), [Git](/connections/types/git/) |
+| `gcp`, `gcpkms`, `gcs` | `google_cloud`, `gcp_kms`, `gcs` | [Google Cloud](/connections/types/google-cloud/), [KMS](/connections/types/kms/), [GCS](/connections/types/gcs/) |
+| `postgres`, `mysql`, `mssql` | `postgres`, `mysql`, `sql_server` | [PostgreSQL](/connections/types/postgres/), [MySQL](/connections/types/mysql/), [SQL Server](/connections/types/sql-server/) |
+| `http`, `prometheus`, `loki`, `opensearch`, `elasticsearch` | `http`, `prometheus`, `loki`, `opensearch`, `elasticsearch` | [HTTP](/connections/types/http/), [Prometheus](/connections/types/prometheus/), [Loki](/connections/types/loki/), [OpenSearch](/connections/types/opensearch/) |
+| `git`, `github`, `gitlab` | `git`, `github`, `gitlab` | [Git](/connections/types/git/) |
+| `jira`, `kubernetes`, `folder`, `sftp`, `smb` | the same names | [Jira](/connections/types/jira/), [Kubernetes](/connections/types/kubernetes/), [Folder](/connections/types/folder/), [SFTP](/connections/types/sftp/), [SMB](/connections/types/smb/) |
+
+ClickHouse, SQLite and OpenTelemetry have no typed field. A resource for them uses the deprecated top-level `spec.type`, `spec.url`, `spec.username`, `spec.password`, `spec.certificate` and `spec.properties` instead.
+
+## Types without their own page
+
+These connection types are declared in `models/connections.go` and have no connection-package implementation of their own. Where something in the repository does use them, the table names it.
+
+| Type | Where it is used |
+| --- | --- |
+| `jaeger` | An HTTP-family connection: `NewHTTPConnection` builds it like `http`, `prometheus` and `loki`. See [HTTP](/connections/types/http/). |
+| `elasticsearch` | Read by the same code as `opensearch`. See [OpenSearch](/connections/types/opensearch/). |
+| `github`, `gitlab`, `azure_devops` | The `git` package builds a client for each. See [Git](/connections/types/git/). |
+| `local_kms` | `secret.KeeperFromConnection` reads a base64 key from the password. See [KMS](/connections/types/kms/). |
+| `slack`, `email`, `telegram`, `discord`, `teams`, `mattermost`, `ntfy`, `pushbullet`, `pushover` | The `notification` package sends through them. `email` is an SMTP connection from the `mail` package. A connection of another type that has a `url` is sent to as a webhook. |
+| `openai`, `anthropic`, `gemini`, `ollama`, `redis`, `mongo` | A Connection resource field maps each to a record. Workload URL expansion uses the `redis` and `mongodb` schemes for `redis` and `mongo`. Nothing in the `connection` package builds a client for them. |
+| `facet` | A Connection resource field maps it to a record. The `query` command's report schedules read a `facet` connection and refuse any other type. |
+| `dynatrace`, `google_chat`, `ifttt`, `jmeter`, `ldap`, `matrix`, `opsgenie`, `restic`, `rocketchat`, `slackwebhook`, `webhook`, `generic_webhook`, `windows`, `zulip_chat` | Declared as types and offered in the connection form. Nothing in the repository reads them. |
+
+## Guide map
+
+1. [Resolution and storage](/connections/resolution/): references, secret and environment lookups, Kubernetes cluster selection, files, virtual connections, the encrypted catalog and probes.
+2. Cloud: [AWS](/connections/types/aws/), [Azure](/connections/types/azure/), [Google Cloud](/connections/types/google-cloud/), and the filesystems on them, [S3](/connections/types/s3/) and [GCS](/connections/types/gcs/).
+3. Databases: [SQL address building](/connections/types/sql/), [PostgreSQL](/connections/types/postgres/), [MySQL](/connections/types/mysql/), [SQL Server](/connections/types/sql-server/), [ClickHouse](/connections/types/clickhouse/) and [SQLite](/connections/types/sqlite/).
+4. Observability: [HTTP](/connections/types/http/), [Prometheus](/connections/types/prometheus/), [Loki](/connections/types/loki/), [OpenSearch](/connections/types/opensearch/) and [OpenTelemetry](/connections/types/opentelemetry/).
+5. Platforms: [Kubernetes](/connections/types/kubernetes/), [Git](/connections/types/git/) and [Jira](/connections/types/jira/).
+6. Files and keys: [SFTP](/connections/types/sftp/), [SMB](/connections/types/smb/), [Folder](/connections/types/folder/) and [KMS](/connections/types/kms/).
+
+## Packages
+
+| Import path | Contents |
+| --- | --- |
+| `github.com/flanksource/commons-db/models` | `Connection`, the `ConnectionType*` constants |
+| `github.com/flanksource/commons-db/types` | `EnvVar`, `EnvVarSource`, `Authentication`, `OAuth` |
+| `github.com/flanksource/commons-db/context` | `HydrateConnectionByURL`, `GetEnvValueFromCache`, `WithConnectionResolver`, `WithConnectionDefaults` |
+| `github.com/flanksource/commons-db/connection` | One typed connection per backend, `Get`, `ProbeModel`, `ExecConnections` |
+| `github.com/flanksource/commons-db/connection/crd` | The `Connection` resource, `ToModel`, `FromModel`, `Validate` |
+| `github.com/flanksource/commons-db/connection/store` | File layers, `Open`, `DefaultLayers`, `Store.Attach` |
+| `github.com/flanksource/commons-db/connection/virtual` | `Registry`, `Entry` |
+| `github.com/flanksource/commons-db/connection/catalog` | The encrypted `Store` |
+| `github.com/flanksource/commons-db/connection/awssdk` | `Install`, the opt-in AWS SDK default chain |
+| `github.com/flanksource/commons-db/connection/azuresdk` | `Install`, the opt-in Azure SDK credential |
+| `github.com/flanksource/commons-db/secret` | `KeeperFromConnection` |
+| `github.com/flanksource/commons-db/jira` | The Jira REST client |
+| `github.com/flanksource/commons-db/git` | `FromConnection`, git and git host clients |
+| `github.com/flanksource/commons-db/fs` | Filesystems behind `Filesystem(ctx)` |

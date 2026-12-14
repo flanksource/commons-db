@@ -1,0 +1,82 @@
+---
+title: S3
+description: The s3 connection type, an AWS connection scoped to a bucket, and the filesystem it provides.
+sidebar:
+  label: S3
+  order: 13
+---
+
+An `s3` connection is an [AWS connection](/connections/types/aws/) with a bucket. `S3Connection` embeds `AWSConnection`, so credentials, assumed roles, the region and a custom endpoint work as they do there. `Filesystem` returns an `fs.FilesystemRW` over the bucket.
+
+## Fields
+
+`S3Connection` has every field of [AWS](/connections/types/aws/#fields) inline, plus these.
+
+| Field | YAML key | Meaning | Default |
+| --- | --- | --- | --- |
+| `Bucket` | `bucket` | The bucket | none |
+| `ObjectPath` | `objectPath` | A glob that restricts matches to a subset of keys | none |
+| `UsePathStyle` | `usePathStyle` | Uses `http://s3.amazonaws.com/BUCKET/KEY` and not `http://BUCKET.s3.amazonaws.com/KEY` | `false` |
+
+A stored record keeps these as the properties `bucket`, `objectPath` and `usePathStyle`.
+
+## Example
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: reports-bucket
+  namespace: acme
+spec:
+  s3:
+    bucket: acme-reports
+    region: eu-west-2
+    accessKey:
+      valueFrom:
+        secretKeyRef:
+          name: aws-credentials
+          key: access-key-id
+    secretKey:
+      valueFrom:
+        secretKeyRef:
+          name: aws-credentials
+          key: secret-access-key
+```
+
+An S3-compatible server needs an endpoint and path-style requests:
+
+```yaml
+spec:
+  s3:
+    bucket: reports
+    region: us-east-1
+    url:
+      value: https://minio.example.com
+    usePathStyle: true
+```
+
+```go
+s3 := connection.S3Connection{}
+s3.ConnectionName = "connection://acme/reports-bucket"
+filesystem, err := s3.Filesystem(ctx)
+if err != nil {
+	return err
+}
+defer filesystem.Close()
+reader, err := filesystem.Read(ctx, "2026/summary.json")
+```
+
+## Authentication
+
+Authentication is the [AWS chain](/connections/types/aws/#authentication). `Filesystem` populates the connection, builds the session and wraps it in `fs.NewS3FS` for the bucket.
+
+## Test
+
+`ProbeModel` tests an `s3` record. With a `bucket` property it runs `HeadBucket` on that bucket. Without one it lists buckets, which needs the `ListAllMyBuckets` permission. A `usePathStyle` that is not a boolean fails the probe.
+
+## Gotchas
+
+- **The record's bucket wins.** `Populate` replaces the caller's `Bucket`, `ObjectPath` and `UsePathStyle` with the record's whenever the record has those properties.
+- **Path style for compatible servers.** Servers such as MinIO usually need `usePathStyle` along with an endpoint.
+- **Deleting a missing key.** The `FilesystemRW` contract says `Delete` of a missing file is not an error.

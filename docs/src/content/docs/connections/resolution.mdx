@@ -1,0 +1,222 @@
+---
+title: Resolution and storage
+description: How a connection reference finds its record, how secret and environment references become values, where records are stored and how a connection is tested.
+sidebar:
+  label: Resolution and storage
+  order: 2
+---
+
+import Figure from '../../../components/docs/Figure.astro';
+
+Resolution answers two questions. Which record does a string such as `connection://acme/orders` name, and what are the values in that record once each `secret://` and `configmap://` reference has been read? Storage answers where the records live: virtual registries, YAML files in layers, the connections table or an encrypted catalog.
+
+<Figure
+  name="connections-resolution"
+  width={1200}
+  caption="A reference selects a record. HydrateConnection resolves each value of the record in five steps, reading references through the cluster the record selects, and every reference is read through a cache."
+/>
+
+## References
+
+`HydrateConnectionByURL` accepts these forms.
+
+| Form | Meaning |
+| --- | --- |
+| `connection://orders` | The connection named `orders`. Names are unique in the table, so the namespace is not inherited from the caller. |
+| `connection://acme/orders` | The connection `orders` in namespace `acme`. |
+| A UUID | The record with that id. |
+| `connection://postgres/acme/orders` | Deprecated. The first segment is a type. A warning is logged when it matches. |
+| A bare name such as `orders` | The context's resolver gets the first say. When it has no such connection, the string is parsed as a URL. |
+| `postgres://reader@db.example.com/orders` | An inline URL. `models.ConnectionFromURL` fills `username` and `password` from the userinfo and leaves the type empty. |
+
+A string that is none of these fails with an error naming the three accepted forms. A reference that matches no record fails with `connection "…" not found`. A record with `warnings`, such as a file that is not a valid Connection resource, can be listed but fails when hydrated.
+
+`connection.Get(ctx, name)` is `FindConnectionByURL` followed by `HydrateConnection`. Typed connections call `HydrateConnectionByURL` themselves when their `connection` field is set.
+
+## How a typed connection combines a record with its own fields
+
+Every typed connection has a `connection` field naming a record. Hydration reads the record, then resolves the references of whatever the caller also set. Which side wins differs by type.
+
+| Type | Fields the caller sets and keeps | Fields the record replaces |
+| --- | --- | --- |
+| `SQLConnection` | `url`, `username`, `password`, `type` and `properties`, each when set | Everything the caller left empty |
+| `GitConnection` | `url`, `username`, `password`, `certificate`, each when set | Empty ones |
+| `JiraConnection` | `url` and `cloudID` when set. Credentials are one set: any username, password or bearer on the caller means the record's credentials are not used | Empty `url` and `cloudID`, and the credentials when the caller set none |
+| `OpenSearchConnection` | `urls`, `index`, `username`, `password`, each when set | Empty ones. `insecureSkipVerify` is true when either side sets it |
+| `AWSConnection` | `endpoint`, `region`, `assumeRole` and `sessionToken` when set | `accessKey`, `secretKey` and `skipTLSVerify`, always |
+| `AzureConnection` | Whatever the record leaves empty | `clientID`, `clientSecret` and `tenantID`, when the record has them |
+| `GCPConnection` | `project` when set | `credentials` and `endpoint`, always |
+| `GCSConnection` | Nothing | `credentials` and `endpoint`, always, and `bucket` when the record has one |
+| `HTTPConnection` | Nothing | The whole struct is rebuilt from the record |
+| `SFTPConnection` | `port` when set | `username` and `password`, always, and `host` when the record has a url |
+| `SMBConnection` | `port` when set | `username` and `password`, always, and `domain` when the record has that property |
+
+Check the type's page before relying on an override.
+
+## Value sources
+
+A string field accepts a literal or a reference. `types.EnvVar` scans a string into one of these shapes, and a `valueFrom` mapping in a Connection resource is the structured form of the same thing.
+
+| String form | `valueFrom` form | Reads |
+| --- | --- | --- |
+| `secret://name/key` | `secretKeyRef: {name, key}` | A key of a Kubernetes Secret |
+| `configmap://name/key` | `configMapKeyRef: {name, key}` | A key of a ConfigMap |
+| `helm://release/path` | `helmRef: {name, key}` | A JSONPath into the merged values of the deployed Helm release |
+| `serviceaccount://name` | `serviceAccount: name` | A fresh token for a service account |
+| `op://vault/item/field` | `onePassword: op://vault/item/field` | A 1Password field, through the `op` CLI |
+
+A reference is read in the connection's namespace, or in the context's namespace when the connection has none. A `secret://` or `configmap://` string must have exactly the form shown. Anything else is invalid and fails at scan time.
+
+- **Helm.** The values are the release's `config` merged over the chart `values`. The key is a JSONPath, and a scalar result is returned as a string.
+- **Service account.** The token comes from a TokenRequest. It is cached until one minute before it expires, and a token that would expire within the minute is refused.
+- **1Password.** With `OP_SERVICE_ACCOUNT_TOKEN` set, `op` authenticates as that service account. Without it, `op` uses the ambient CLI session and may wait for a person to approve a prompt.
+
+### Timeouts and caching
+
+Lookups use the context's properties.
+
+| Property | Default | Effect |
+| --- | --- | --- |
+| `envvar.lookup.timeout` | `5s` | The time one lookup may take |
+| `envvar.1password.lookup.timeout` | `2m` | Replaces the lookup timeout for a 1Password reference read without a service account token, because the prompt waits for a person |
+| `envvar.cache.timeout` | `1m` | How long a Secret or ConfigMap value is cached |
+| `envvar.helm.cache.timeout` | the cache timeout | How long a Helm value is cached |
+
+Cache keys include a fingerprint of the Kubernetes API and authorization the read used, so a value fetched by one cluster or principal never satisfies a lookup by another. Hydrated connections are not cached, because they carry resolved credentials and, for port-forward URLs, an ephemeral local port. `InvalidateSecretCache`, `InvalidateConfigMapCache` and `InvalidateConnectionSecrets` drop cached values after a secret rotates.
+
+## Selecting the cluster that references are read through
+
+By default `secret://` and `configmap://` are read through the context's local Kubernetes client. Two properties on a record select another cluster for that connection.
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: orders
+  namespace: shop
+spec:
+  type: postgres
+  url: postgres://$(username):$(password)@db/orders
+  username: configmap://db/user
+  password: secret://db/password
+  properties:
+    kubeconfig: ~/.kube/target.yaml
+    kubecontext: staging-admin
+```
+
+`kubeconfig` is a file path on the machine running the application: absolute, relative to the working directory, or starting with `~/`. An empty value uses client-go's standard discovery, including merged `$KUBECONFIG` files. `kubecontext` names a context in that configuration, and an empty value uses its current context. With both empty the ambient client is used. An explicit file or context that does not exist fails rather than selecting another cluster, and no operation changes the source kubeconfig's current context.
+
+For a `kubernetes` connection the kubeconfig content may instead come from `certificate`, when `kubeconfig` is empty. Setting both a path and certificate content fails. [Kubernetes](/connections/types/kubernetes/) covers the connection type itself.
+
+## Templates
+
+After references are resolved, the `url` and the `properties` values are templated with `$(…)` and `{{ … }}` delimiters. The data available is `name`, `type`, `namespace`, `username`, `password`, `domain` and `properties`. `username` and `password` are URL-escaped, and `domain` is the part of the username after an `@`. Each value is also a function, so `$(username)` works without the leading dot that a Go template needs.
+
+```yaml
+url: postgres://$(username):$(password)@$(properties.host)/$(properties.database)
+```
+
+## Storage
+
+<Figure
+  name="connections-storage"
+  width={1200}
+  caption="File layers override one another by namespace and name, and the effective set is read on every call. The database holds plain rows, or an encrypted catalog when the host protects credentials at rest."
+/>
+
+### Files
+
+`store.Open(app)` returns a store over `store.DefaultLayers(app)`: a global layer under `$XDG_CONFIG_HOME/flanksource/connections` (or `~/.config/flanksource/connections`), the application's `<config>/<app>/connections` and `./.connections` in the working directory. A later layer's connection replaces an earlier one with the same namespace and name. `store.New(layers...)` builds a store over layers you name, in override order.
+
+Each file is a Connection resource ending in `.yaml`, `.yml` or `.json`. Files starting with `.` are skipped, and a layer whose directory does not exist has no connections. A file without `apiVersion` and `kind`, or with a field the resource does not define, becomes an entry with `warnings`, and hydrating it fails. If two files in a layer define the same namespace and name, the first is used and carries a warning. The connection takes its id from `metadata.uid` when present and otherwise from a stable hash of the layer, namespace and name.
+
+`Store.Find` and `Store.ResolveConnection` match a reference by name. A connection with no namespace answers any namespace that defines no connection of that name. A name defined in more than one namespace is an error that asks you to name the namespace. `Store.Save(layer, resource)` writes `<name>.yaml` with mode `0600` in a directory of mode `0700`, replacing the file that already defines that namespace and name, and `Store.Delete` removes it.
+
+```go
+files, err := store.Open("myapp")
+if err != nil {
+	return err
+}
+ctx = files.Attach(ctx)
+```
+
+`Attach` makes the context answer `connection://` references from the store first, then from the resolver the context already had, then from the connections table.
+
+### Moving a definition between layers
+
+The host service in `cmd/query/connections` lists the storage layer and source path of each connection. Its **Save to** choice offers the host's writable destinations.
+
+| Layer | Location |
+| --- | --- |
+| `db` | The host's configured connection database |
+| `global` | `$XDG_CONFIG_HOME/flanksource/connections` |
+| `app` | The app's connection directory, which Query sets to `<config-dir>/connections` |
+| `cwd` | `.connections` in the server's working directory |
+
+Paths refer to the server's filesystem. Changing the destination moves the definition, keeps its id, keeps credentials left blank in the edit, and removes the previous entry after the destination is saved. A conflicting destination or a read-only source is rejected. The host advertises its destinations at `GET /api/v1/connections/storage`, which also carries the default layer and the key status. Create and update requests carry `layer: "db"`, `"global"`, `"app"` or `"cwd"`.
+
+The `connections` command in `cmd/query/connections/cli` exposes the same choice as `--layer`, and a host embeds it under its own binary name. It has `add <type>`, `list`, `edit <reference>` and per-reference verbs, and reads the `--source` flag to choose between files and the database.
+
+```bash
+gavel connections add http --name example --url https://example.com --layer app
+gavel connections edit example --layer global
+```
+
+The connection form's `x-clicky-lookup` fields read saved-connection choices from `GET /api/v1/connection?__lookup=filters&__lookup_filter=connection`. The `type` or comma-separated `types` parameter limits accepted types and `__lookup_q` searches names. The response holds at most 100 options, with the full match count and a truncation indicator. Values keep their namespace as `connection://namespace/name`, and credentials are never included.
+
+```sh
+curl -fsS 'http://localhost:8080/api/v1/connection?types=postgres,sql_server&__lookup=filters&__lookup_filter=connection&__lookup_q=orders'
+```
+
+### Virtual connections
+
+`virtual.New(entries...)` validates a set of connections a host answers from its own configuration. Each `virtual.Entry` has a `Reference`, a `Type`, a `Resolve` function called with the request's context, and a `Default` flag. A registry refuses an entry without a reference, type or resolver, two entries with one reference, and two defaults of one type.
+
+`Registry.Attach(ctx)` makes the context resolve those references, passing every other reference to the resolver the context already had. It also installs the connection defaults, so a profile that names no connection runs against the default entry for the first connection type its provider can use. `Context.DefaultConnection(providerType)` returns that reference, or an empty string when the context has none.
+
+### The encrypted catalog
+
+`catalog.New(catalog.Options{DB, OrgID, Keeper, KeyID})` returns a store for one organization's connections. All four options are required. Saving a connection marshals it with the organization id, encrypts it with the `Keeper`, and stores `id`, `org_id`, `namespace`, `name`, `type`, the `key_id` and the ciphertext. Opening a row fails when its `key_id` is not the store's, naming the key to restore, and when the decrypted payload's organization, id, name, namespace or type differs from the row's. A reference that matches more than one row is ambiguous and must name the namespace.
+
+The host's key indicator reports `ready`, `missing`, `unavailable` or `not_configured`. Reading it never creates or replaces a key. A host without encrypted storage reports `not_configured`. A missing key in the macOS keychain is created interactively on the database host with `gavel connections kek init`. The keeper comes from a [KMS connection](/connections/types/kms/) or a local key.
+
+## Tests and health
+
+`connection.ProbeModel(ctx, model)` checks the service a stored connection points at, within 20 seconds. It resolves the url, username, password and certificate references first, then probes by type.
+
+| Types | Check |
+| --- | --- |
+| `postgres`, `mysql`, `sql_server`, `sqlite` | Opens a client and runs `PingContext` |
+| `git`, `github`, `gitlab`, `azure_devops` | `git ls-remote` for `git`, the authenticated user or projects API for the hosts |
+| `s3` | `HeadBucket` when `properties.bucket` is set, otherwise `ListBuckets`, which needs `ListAllMyBuckets` |
+| Any other type | An `unsupported connection type` error |
+
+`ProbeModel` returns `ProbeResult{OK}`. Credentials are resolved only for the call and are never returned. `jira.Probe` tests a Jira connection by calling `GET /rest/api/3/myself` and returns the `Identity` it authenticates as.
+
+The host service in `cmd/query/connections` also serves health for a list of connections through `POST /api/v1/connections/health`. Listing never probes. A probe reports one of these states.
+
+| State | Meaning |
+| --- | --- |
+| `healthy` | The server answered, with its product and version when the type has a version query |
+| `credentials` | Hydration failed, so a reference could not be read |
+| `unreachable` | The server did not answer, or the endpoint test failed |
+| `unverifiable` | The type has no version query and the connection has no endpoint to test |
+| `unknown` | The batch budget expired before the probe finished. It is never cached |
+
+A probe times out after 5 seconds, a batch after 30 seconds, and at most 6 probes run at once. Results are cached per connection id for 5 minutes (`connections.health.cache.ttl`), and the entry is dropped when the connection's update time changes. Concurrent probes of one connection share a single call. A forced probe also invalidates the cached secrets the connection reads, so a rotated secret is read again.
+
+## Running a command with a connection's credentials
+
+`connection.SetupConnection(ctx, ExecConnections{…}, cmd)` writes the credentials a command needs and sets its environment, then returns a `Cleanup` function that removes the files. `ExecConnections` can carry a `kubernetes`, `aws`, `gcp`, `azure` and `opensearch` connection.
+
+| Field | Effect on the command |
+| --- | --- |
+| `kubernetes` | Writes a kubeconfig into `.creds/` under the command's directory and sets `KUBECONFIG` |
+| `aws` | Writes a shared credentials file and sets `AWS_SHARED_CREDENTIALS_FILE`, `AWS_EC2_METADATA_DISABLED` and, with a region, `AWS_DEFAULT_REGION` |
+| `azure` | Runs `az login --service-principal` into an isolated `AZURE_CONFIG_DIR`. Needs `clientID`, `clientSecret` and `tenantID` |
+| `gcp` | Writes the credentials file, runs `gcloud auth activate-service-account` into an isolated `CLOUDSDK_CONFIG` and sets `GOOGLE_APPLICATION_CREDENTIALS` |
+| `opensearch` | Sets `OPENSEARCH_URLS`, `OPENSEARCH_USERNAME`, `OPENSEARCH_PASSWORD`, `OPENSEARCH_INDEX` and `OPENSEARCH_INSECURE_SKIP_VERIFY` |
+| `serviceAccount: true` | Passes the `KUBERNETES_*` and `KUBECONFIG` variables of the current process |
+| `eksPodIdentity: true` | Passes the `AWS_*` variables of the current process, when no `aws` connection is given |
+
+`fromConfigItem` is refused: it is specific to the scraper configs of another product.

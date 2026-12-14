@@ -1,0 +1,95 @@
+---
+title: Litestream replication to S3
+description: Replicate a sqlite record file to an S3 bucket with Litestream, restore it when the file is missing, and build the client from a commons-db S3 connection.
+---
+
+import Figure from '../../../../components/docs/Figure.astro';
+
+A sqlite record file can replicate itself with [Litestream](https://litestream.io). While the process that writes the file runs, Litestream ships the WAL's changes and periodic snapshots to object storage. When a writable open finds the file missing, for example on a fresh pod, it restores the file from the replica before the backend opens. `recordstore/litestreams3` builds the S3 client from a commons-db S3 connection.
+
+<Figure
+  name="recordstore-litestream"
+  width={1200}
+  caption="The writing process replicates its versioned file. A missing file is restored from the replica on open."
+/>
+
+## What it stores and where
+
+Each catalog version keeps its own copy. The replica client is asked for the name `v<catalog version>/<file>`, such as `v6/records.sqlite`, and `litestreams3.Client` puts it under the connection's `ObjectPath`: `<ObjectPath>/v6/records.sqlite` in the bucket. A build that reads another catalog version replicates to its own path and never overwrites another version's replica.
+
+## Enable it
+
+```go
+import (
+	"github.com/flanksource/commons-db/connection"
+	"github.com/flanksource/commons-db/recordstore/litestreams3"
+	"github.com/flanksource/commons-db/recordstore/sqlite"
+)
+
+// conn is a connection.S3Connection; call conn.Populate first so its keys are resolved.
+client, err := litestreams3.Client(conn)
+if err != nil {
+	return err
+}
+
+backend, err := sqlite.Open(sqlite.Options{
+	Path:          filepath.Join(dir, "records.sqlite"),
+	Schema:        schemas.Kind,
+	TTL:           30 * 24 * time.Hour,
+	SweepInterval: 10 * time.Minute,
+	Replica: &sqlite.Replica{
+		Client:            client,
+		SnapshotInterval:  6 * time.Hour,
+		SnapshotRetention: 7 * 24 * time.Hour,
+	},
+})
+```
+
+See the [connections guide](/connections/overview/) for how an S3 connection resolves its keys.
+
+## Options
+
+`sqlite.Options.Replica` is a `*sqlite.Replica`:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `Client` | yes | `func(name string) (litestream.ReplicaClient, error)`, which builds the storage client for `name`, the versioned file such as `v6/records.sqlite`. Its path must include `name`. `litestreams3.Client(conn)` returns one. |
+| `SnapshotInterval` | no | how often a full copy of the file is uploaded. Zero is Litestream's default of a day. |
+| `SnapshotRetention` | no | how long snapshots, and the changes after the oldest one kept, stay in the replica: how far back a restore can go. Zero is Litestream's default of a day. |
+
+`litestreams3.Client(conn)` reads these fields of the `connection.S3Connection`:
+
+| Connection field | Used as |
+| --- | --- |
+| `Bucket` | the bucket. Required. |
+| `ObjectPath` | the prefix `name` is joined under |
+| `AccessKey`, `SecretKey` | the static keys. Without keys the client falls back to the AWS default chain, such as the pod's IAM role. |
+| `Region` | the region |
+| `Endpoint` | a custom endpoint such as MinIO. It gets a scheme if it lacks one, and path-style addressing is forced. |
+| `UsePathStyle` | path-style addressing |
+| `SkipTLSVerify` | skips TLS verification |
+
+Litestream signs with static keys only, so a connection that sets `AssumeRole` or carries a `SessionToken` is refused with an error instead of being replicated with less than it asked for.
+
+## Lifecycle
+
+- **Open, writable.** The versioned file is restored from the replica when it does not exist, before the backend opens, so the restored file wins over copying an older build's file in. An empty replica leaves the file absent, and the backend creates it.
+- **Running.** Replication starts once the backend opens and runs until `Close`. Litestream runs the file's checkpoints from then on. Open does one sync before it returns, because Litestream only syncs a connected file on close.
+- **Read-only.** A read-only backend does not restore or replicate. It starts replicating when `Promote(ctx)` makes it the writer.
+- **Sealing.** Sealing a stream truncates the WAL through Litestream, which first ships the WAL's frames to the replica, so the replica stays continuous.
+- **Close.** Closing the backend stops replication and syncs what is left.
+
+## Capabilities
+
+| | |
+| --- | --- |
+| Applies to | a durable sqlite file (`records.sqlite`) |
+| Derived index | refused: it is rebuilt from its source |
+| Read-only | no replication until promoted |
+| Restore point | any moment within `SnapshotRetention` |
+
+## Limits
+
+- **Static keys only.** No assumed roles or session tokens.
+- **One writer per replica path.** Replicate from the process that owns the file; with [`recordstore/owner`](/recordstore/multi-process/), that is the owner.
+- **The replica is a copy of the file, not a stream log.** It restores the file as it was, including expired streams not yet swept.

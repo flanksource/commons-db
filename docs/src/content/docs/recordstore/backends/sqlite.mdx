@@ -1,0 +1,90 @@
+---
+title: SQLite
+description: recordstore/sqlite stores each kind in a typed table of one SQLite file, which is also the query index a sql profile reads.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import Figure from '../../../../components/docs/Figure.astro';
+
+`recordstore/sqlite` stores record streams in a SQLite file: a table per kind, keyed `(stream_id, seq)`, with the kind's columns typed from its schema, and a `record_streams` table describing every stream. Used as the durable backend (`records.sqlite`), the same file is the query index a `sql` profile pages through `backend.ReadDSN()`, so a stream is pageable, filterable and exportable by the profile engine without being copied. It is the only backend that supports `Compact` rules, batches and read-only opens, and it is the local fallback `Settings.Resolve` takes when a caller has no kv store.
+
+Behind kv or ndjson, a sqlite file is a **derived** index (`index.sqlite`) that an `Indexer` keeps caught up with the source.
+
+## What it stores and where
+
+The backend opens `<dir>/v<catalog version>/<file>`, so `Path: /data/records.sqlite` is the file `/data/v6/records.sqlite`. Each build keeps its own file, which lets two builds with different catalog versions run side by side during a rolling deploy.
+
+<Figure
+  name="recordstore-sqlite-layout"
+  width={1200}
+  caption="The catalog tables describe streams, kinds and appends. Each kind's rows live in their own records_<kind> table, typed from the kind's columns."
+/>
+
+The catalog, the versioned path, durable and derived files, and read leases are described on [The sqlite record file](/sqlite/record-file/). Column names are derived safe names, read through `backend.Table(kind)` or the result profile; see [sqlitetable](/sqlite/sqlitetable/).
+
+## Open one
+
+```go
+import "github.com/flanksource/commons-db/recordstore/sqlite"
+
+backend, err := sqlite.Open(sqlite.Options{
+	Path:          filepath.Join(dir, "records.sqlite"),
+	Schema:        schemas.Kind,
+	TTL:           30 * 24 * time.Hour,
+	SweepInterval: 10 * time.Minute,
+})
+defer backend.Close()
+```
+
+<Aside type="caution">
+`SweepInterval` is required. A file that never swept would keep every row it was ever given. `Close` stops the sweeper.
+</Aside>
+
+## Options
+
+| Option | Required | Meaning |
+| --- | --- | --- |
+| `Path` | yes | the database file as configured, `<dir>/<file>`. It must be a file, not memory: a profile reads it through a connection of its own. |
+| `Schema` | yes | resolves a kind to its columns, key and retention |
+| `TTL` | no | stream lifetime from the first append, or per-row lifetime for `RetainRows`. Zero keeps a stream until something expires it and refuses a `RetainRows` kind. |
+| `Derived` | no | marks the file as an index rebuilt from a source. A changed kind is dropped and refilled instead of refused. |
+| `TrackIngestion` | no | persists counts of committed rows in minute buckets. Ignored for a derived index. |
+| `SweepInterval` | yes | how often expired streams are removed, rows included |
+| `ReadOnly` | no | opens a file another process writes, without writing it. Mutations go to `Submit`. |
+| `Submit` | no | where a read-only backend's batches go. Without it a mutation fails with `sqlite.ErrReadOnly`. |
+| `Replica` | no | replicates the file with Litestream while this process writes it. See [Litestream replication](/recordstore/backends/litestream/). A derived index cannot be replicated. |
+| `Now` | no | the clock streams are stamped and expired by |
+
+## Append, import and scan
+
+<Figure
+  name="recordstore-sqlite-append"
+  width={1200}
+  caption="An append trims, deduplicates, numbers and inserts in one write transaction on the single writer connection, so a reader never sees rows without their record_streams row."
+/>
+
+A write holds the stream lock and runs in one transaction. Writer transactions begin immediately (`_txlock=immediate`), so a second process writing the file waits for the lock instead of failing mid-transaction. To share a file between processes, open it through [`recordstore/owner`](/recordstore/multi-process/): one process writes it, and the others open it with `ReadOnly` and hand their writes to it through `Submit`.
+
+**Sealing** a stream also truncates the WAL with `PRAGMA wal_checkpoint(TRUNCATE)`, so the sealed rows sit in the database file itself, ready to copy or archive. A replicated file is checkpointed through Litestream, which ships the WAL's frames to the replica first, so the replica stays continuous and restorable. A reader holding an older snapshot, such as a tail waiting inside a scan, keeps the truncation from finishing. The seal still succeeds, and the truncation is retried on the next sweep.
+
+## Capabilities
+
+| | |
+| --- | --- |
+| Keyed kinds | yes, backed by a unique `(stream_id, key)` index |
+| Replacing kinds | yes: the stored row is removed and the new one is numbered after the high seq, so a follower sees it. The replaced seq is left behind. |
+| `Compact` rules | yes: each sweep drops matching rows from the middle of a stream, up to 10,000 rows a pass. `Compact(ctx)` runs one now. The last row always stays. |
+| `Merge` | yes: copies several streams of one kind into a new one |
+| TTL | optional |
+| Follow | a `ChangeSource`: it watches `PRAGMA data_version` every 150ms, so a `Notifier` wakes on another process's writes |
+| Batches | `AppendBatch` applies several writes at once, exactly once by batch id |
+| Read-only | yes, with `Options.ReadOnly` and `Promote(ctx)` to take over writing |
+| Dynamic kinds | yes: a column is added for each undeclared key a row brings |
+| Compressed columns | yes: zstd blobs for large, read-only payloads |
+
+## Limits
+
+- **One writer process.** SQLite allows one writer. Use `recordstore/owner` when several processes share a file.
+- **Local disk.** `owner.Open` refuses a store on a network filesystem, where file locks and the WAL are unreliable.
+- **A durable file is not rebuilt.** A kind whose columns, key or conflict policy changed is an error (`ErrSchemaConflict`), because those rows exist nowhere else. A derived index drops the kind and refills it.
+- **Indexes only grow.** A kind's table gains indexes and columns, and never loses them. Building an index blocks the writer while it runs.
