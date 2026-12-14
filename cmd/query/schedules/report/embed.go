@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+
+	"github.com/flanksource/commons/xdg"
 )
 
 //go:embed template/*.tsx template/package.json
@@ -48,7 +50,7 @@ func extractTemplate() (string, error) {
 		return "", err
 	}
 
-	base, err := os.UserCacheDir()
+	base, err := xdg.CacheDir()
 	if err != nil {
 		base = os.TempDir()
 	}

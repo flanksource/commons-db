@@ -9,6 +9,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/spf13/cobra"
+	"k8s.io/client-go/kubernetes"
+
 	"github.com/flanksource/clicky/route"
 	"github.com/flanksource/clicky/rpc"
 	rpchttp "github.com/flanksource/clicky/rpc/http"
@@ -28,8 +31,6 @@ import (
 	"github.com/flanksource/commons-db/tracing"
 	flanksourceContext "github.com/flanksource/commons/context"
 	"github.com/flanksource/commons/logger"
-	"github.com/spf13/cobra"
-	"k8s.io/client-go/kubernetes"
 )
 
 type ServeOptions struct {
@@ -71,7 +72,14 @@ func (a *App) Serve(parent context.Context, root *cobra.Command, configDir strin
 	// Serve owns the cluster it starts, so unlike a sub-command it stops it on the
 	// way out. Rebinding the context first keeps the signal-aware ctx underneath
 	// the database handles EnsureDatabase layers on.
-	database := DatabaseOptions{URL: options.DatabaseURL, DataDir: resolveDataDir(configDir, options.DataDir)}
+	database := DatabaseOptions{URL: options.DatabaseURL}
+	if database.embedded() {
+		dir, err := resolveDataDir(options.DataDir)
+		if err != nil {
+			return err
+		}
+		database.DataDir = dir
+	}
 	if !database.Enabled() {
 		return fmt.Errorf("serve requires a database; --db is empty")
 	}

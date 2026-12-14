@@ -6,10 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/flanksource/commons-db/cmd/query/profiles"
-	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
+
+	"github.com/flanksource/commons-db/cmd/query/profiles"
+	dbcontext "github.com/flanksource/commons-db/context"
 )
 
 func newTestRuntime(t *testing.T, options DatabaseOptions) (*Runtime, *profiles.FileStore) {
@@ -66,10 +67,12 @@ func TestResolveDatabaseOptionsKeepsEmbeddedRunning(t *testing.T) {
 	root := t.TempDir()
 	unsetEnv(t, queryDBURLEnv)
 	unsetEnv(t, queryDataDirEnv)
+	t.Setenv("XDG_DATA_HOME", root)
 
-	options := ResolveDatabaseOptions([]string{"--config-dir", root})
+	options, err := ResolveDatabaseOptions([]string{"--config-dir", root})
+	require.NoError(t, err)
 	require.Equal(t, EmbeddedDatabase, options.URL)
-	require.Equal(t, filepath.Join(root, "postgres"), options.DataDir)
+	require.Equal(t, filepath.Join(root, "flanksource", "query", "postgres"), options.DataDir)
 	// A sub-command hands the cluster on to the next invocation instead of paying
 	// another cold start; only `serve` stops what it started.
 	require.True(t, options.KeepEmbeddedRunning)
