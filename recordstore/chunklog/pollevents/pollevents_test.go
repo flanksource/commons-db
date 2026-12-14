@@ -70,8 +70,9 @@ var _ = Describe("polling a store for events", func() {
 		var subscribeCtx context.Context
 		subscribeCtx, cancel = context.WithCancel(context.Background())
 		DeferCleanup(cancel)
-		go func() { done <- subscriber.Subscribe(subscribeCtx, received.add) }()
-		// the baseline is taken once the first poll has run; nothing is emitted for it
+		ready := make(chan struct{})
+		go func() { done <- subscriber.Subscribe(subscribeCtx, received.add, func() { close(ready) }) }()
+		Eventually(ready).Should(BeClosed())
 		Consistently(received.get, 50*time.Millisecond).Should(BeEmpty())
 	})
 

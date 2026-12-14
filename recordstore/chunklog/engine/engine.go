@@ -81,7 +81,7 @@ func (e *Engine) Run(ctx context.Context, events chunklog.Subscriber) error {
 			default:
 			}
 		}
-	})
+	}, func() {})
 	select {
 	case evictErr := <-failed:
 		return errors.Join(err, evictErr)

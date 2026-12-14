@@ -7,6 +7,7 @@ import (
 
 	rpchttp "github.com/flanksource/clicky/rpc/http"
 	"github.com/flanksource/gomplate/v4"
+	"github.com/flanksource/gomplate/v4/nilsafe"
 	"github.com/ohler55/ojg/jp"
 
 	"github.com/flanksource/commons-db/context"
@@ -237,7 +238,9 @@ func (plan rowTransformPlan) rowStyles(ctx context.Context, row Row) (map[string
 }
 
 func evalRowCEL(ctx context.Context, expression string, row Row) (any, error) {
-	template := gomplate.Template{Expression: expression}
+	// Require declared roots while keeping missing row fields and indexes nil-safe.
+	template := gomplate.Template{Expression: expression, Strict: true}
+	template.CelEnvs = append(template.CelEnvs, nilsafe.Library(nilsafe.WithZeroValues()))
 	for _, function := range context.CelEnvFuncs {
 		template.CelEnvs = append(template.CelEnvs, function(ctx))
 	}

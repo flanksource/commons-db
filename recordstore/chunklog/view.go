@@ -30,7 +30,7 @@ type Manifest struct {
 	CommittedFrom time.Time `json:"committedFrom"`
 	CommittedTo   time.Time `json:"committedTo"`
 
-	// Inputs are the keys this commit supersedes: chunks and their manifests.
+	// Inputs are the chunks this commit supersedes. Manifest keys stay fenced.
 	Inputs []string `json:"inputs,omitempty"`
 
 	// Nodes is, per node, the highest local seq sequenced by this commit or
@@ -161,12 +161,11 @@ func loadView(ctx context.Context, store Store, cache *manifests, prefix string,
 		for node, seq := range manifest.Nodes {
 			v.Nodes[node] = max(v.Nodes[node], seq)
 		}
-		key := manifestKey(prefix, ref, manifest.Tier, manifest.FirstGseq)
-		delete(chunkKeys, manifest.Chunk)
-		if superseded[manifest.Chunk] || superseded[key] {
-			v.Garbage = append(v.Garbage, key, manifest.Chunk)
+		if superseded[manifest.Chunk] || manifest.LastGseq <= v.FloorGseq {
+			superseded[manifest.Chunk] = true
 			continue
 		}
+		delete(chunkKeys, manifest.Chunk)
 		v.Chunks = append(v.Chunks, manifest)
 	}
 	slices.SortFunc(v.Chunks, func(a, b Manifest) int { return compareInt(a.FirstGseq, b.FirstGseq) })
@@ -244,10 +243,11 @@ func compareInt(a, b int64) int {
 
 // listStreams is every stream with an object under prefix.
 func listStreams(ctx context.Context, store Store, prefix string) ([]StreamRef, error) {
-	keys, err := store.List(ctx, strings.TrimSuffix(prefix, "/")+"/")
-	if prefix == "" {
-		keys, err = store.List(ctx, "")
+	root := prefix
+	if root != "" {
+		root = strings.TrimSuffix(root, "/") + "/"
 	}
+	keys, err := store.List(ctx, root)
 	if err != nil {
 		return nil, err
 	}

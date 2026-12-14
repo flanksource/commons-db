@@ -202,8 +202,15 @@ var _ = Describe("tiers", func() {
 		Expect(cursor.Gseq).To(Equal(int64(3)))
 		keys, err := store.List(ctx, prefix)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(keys).To(HaveLen(2))
-		Expect(keys).To(HaveEach(ContainSubstring("/t2/")))
+		Expect(keys).To(ConsistOf(And(ContainSubstring("/t1/"), HaveSuffix(".manifest.json")), And(ContainSubstring("/t2/"), HaveSuffix(".manifest.json")), And(ContainSubstring("/t2/"), HaveSuffix(".zst"))))
+	})
+
+	It("rejects size targets on merge tiers", func(ctx SpecContext) {
+		_, err := chunklog.NewCompactor(ctx, chunklog.CompactorOptions{
+			Store: newStore(), Node: "c1", Lease: newLocker(), LeaseKey: "k", Interval: time.Second,
+			Tiers: []chunklog.Tier{{}, {Window: time.Hour, TargetBytes: 1024}},
+		})
+		Expect(err).To(MatchError(ContainSubstring("TargetBytes")))
 	})
 
 	It("refuses a sequencing tier that sets a window", func(ctx SpecContext) {
@@ -216,6 +223,24 @@ var _ = Describe("tiers", func() {
 })
 
 var _ = Describe("expiry", func() {
+	It("resumes at a partial floor and keeps the allocation head", func(ctx SpecContext) {
+		clk, store := newClock(), newStore()
+		writer := newWriter(store, "n1", clk.Now, nil)
+		c := newCompactor(store, newLocker(), "c1", clk.Now, sequencingOnly, func(o *chunklog.CompactorOptions) { o.Expire = time.Hour })
+		for i := 1; i <= 3; i++ {
+			appendRows(ctx, writer, i, i)
+			Expect(writer.Flush(ctx)).To(Succeed())
+			_, err := c.Pass(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			if i == 1 {
+				clk.Advance(2 * time.Hour)
+			}
+		}
+		rows, cursor := read(ctx, newReader(store), chunklog.Cursor{Gseq: 1})
+		Expect(identities(rows)).To(Equal([]string{"n1/2", "n1/3"}))
+		Expect(cursor.Gseq).To(Equal(int64(3)))
+	})
+
 	It("removes old ranges, never reuses their gseqs and reports a cursor behind them expired", func(ctx SpecContext) {
 		clk, store := newClock(), newStore()
 		writer := newWriter(store, "n1", clk.Now, nil)
@@ -236,6 +261,10 @@ var _ = Describe("expiry", func() {
 
 		appendRows(ctx, writer, 3, 3)
 		Expect(writer.Flush(ctx)).To(Succeed())
+		_, pending := read(ctx, newReader(store), chunklog.Cursor{})
+		Expect(pending.Gseq).To(Equal(int64(2)))
+		repeat, _ := read(ctx, newReader(store), pending)
+		Expect(repeat).To(BeEmpty())
 		_, err = compactor.Pass(ctx)
 		Expect(err).NotTo(HaveOccurred())
 		rows, _ := read(ctx, newReader(store), chunklog.Cursor{})
@@ -245,6 +274,26 @@ var _ = Describe("expiry", func() {
 })
 
 var _ = Describe("fencing", func() {
+	It("rejects a delayed create even after the winner expires", func(ctx SpecContext) {
+		clk, base := newClock(), newStore()
+		writer := newWriter(base, "n1", clk.Now, nil)
+		appendRows(ctx, writer, 1, 1)
+		Expect(writer.Flush(ctx)).To(Succeed())
+		rival := newCompactor(base, newLocker(), "rival", clk.Now, sequencingOnly, func(o *chunklog.CompactorOptions) { o.Expire = time.Minute })
+		racing := &raceStore{Store: base, before: func() {
+			_, err := rival.Pass(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			clk.Advance(2 * time.Minute)
+			result, err := rival.Pass(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Expired).To(Equal(1))
+		}}
+		_, err := newCompactor(racing, newLocker(), "loser", clk.Now, sequencingOnly).Pass(ctx)
+		Expect(err).To(MatchError(ContainSubstring("committed this range first")))
+		rows, _ := read(ctx, newReader(base), chunklog.Cursor{})
+		Expect(rows).To(BeEmpty())
+	})
+
 	It("lets only one of two racing compactors commit a range, and the loser removes its chunk", func(ctx SpecContext) {
 		clk, base := newClock(), newStore()
 		writer := newWriter(base, "n1", clk.Now, nil)
@@ -372,6 +421,7 @@ var _ = Describe("several writers, a compactor and a tail at once", func() {
 		compacted := make(chan struct{})
 		go func() {
 			defer close(compacted)
+			defer GinkgoRecover()
 			for compacting.Err() == nil {
 				if _, err := compactor.Pass(compacting); err != nil && compacting.Err() == nil {
 					Fail(err.Error())

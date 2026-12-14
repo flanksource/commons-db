@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -40,6 +41,39 @@ var _ = Describe("live store", func() {
 		DeferCleanup(s.Close)
 		return s
 	}
+
+	DescribeTable("refreshes watched streams and stops on cancellation", func(ctx SpecContext, poll time.Duration) {
+		s := open(0)
+		run, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var events chunklog.Subscriber
+		bus := chunklog.NewBus()
+		if poll == 0 {
+			events = bus
+		}
+		ship(ctx, writer, 1, 1)
+		done := make(chan error, 1)
+		go func() { done <- s.Run(run, []chunklog.StreamRef{ref}, events, poll) }()
+		rows := func() []string { return stored(ctx, s.DB()) }
+		Eventually(rows).Should(HaveLen(1))
+		ship(ctx, writer, 2, 2)
+		if poll == 0 {
+			Expect(bus.Publish(ctx, chunklog.Event{Stream: chunklog.StreamRef{Kind: ref.Kind, Stream: "unwatched"}})).To(Succeed())
+			Consistently(rows, 50*time.Millisecond).Should(HaveLen(1))
+			Expect(bus.Publish(ctx, chunklog.Event{Stream: ref})).To(Succeed())
+		}
+		Eventually(rows).Should(HaveLen(2))
+		cancel()
+		Eventually(done).Should(Receive(BeNil()))
+	}, Entry("on events", time.Duration(0)), Entry("on a timer", 10*time.Millisecond))
+
+	It("returns subscription errors before refreshing", func(ctx SpecContext) {
+		failure := errors.New("subscription failed")
+		ship(ctx, writer, 1, 1)
+		s := open(0)
+		Expect(s.Run(ctx, []chunklog.StreamRef{ref}, failedSubscription{failure}, 0)).To(MatchError(failure))
+		Expect(stored(ctx, s.DB())).To(BeEmpty())
+	})
 
 	It("stores a row shipped twice once, and fills in its gseq after compaction", func(ctx SpecContext) {
 		s := open(0)
@@ -82,6 +116,12 @@ var _ = Describe("live store", func() {
 		Expect(stored(ctx, s.DB())).To(Equal([]string{"n1/3@-"}))
 	})
 })
+
+type failedSubscription struct{ err error }
+
+func (s failedSubscription) Subscribe(context.Context, func(chunklog.Event), func()) error {
+	return s.err
+}
 
 // stored is every row as node/seq@gseq, "-" for a row without one.
 func stored(ctx context.Context, db *sql.DB) []string {

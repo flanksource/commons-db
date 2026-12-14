@@ -80,6 +80,7 @@ func (r *Reader) Read(ctx context.Context, ref StreamRef, cursor Cursor, fn func
 		}
 		err = r.readCommitted(ctx, v, &cursor, fn)
 		if err == nil {
+			cursor.Gseq = max(cursor.Gseq, v.LastGseq)
 			cursor.collapse(v.Nodes)
 			err = r.readInterim(ctx, v, &cursor, fn)
 		}
@@ -217,19 +218,25 @@ func (r *Reader) Tail(ctx context.Context, ref StreamRef, cursor Cursor, fn func
 		return errors.New("chunklog: a tail needs events or a poll interval")
 	}
 	changed := make(chan struct{}, 1)
+	var failed <-chan error
 	if r.options.Events != nil {
 		subscribed, cancel := context.WithCancel(ctx)
 		defer cancel()
-		go func() {
-			_ = r.options.Events.Subscribe(subscribed, func(event Event) {
-				if event.Stream == ref {
-					select {
-					case changed <- struct{}{}:
-					default:
-					}
+		var err error
+		failed, err = StartSubscription(subscribed, r.options.Events, func(event Event) {
+			if event.Stream == ref {
+				select {
+				case changed <- struct{}{}:
+				default:
 				}
-			})
-		}()
+			}
+		})
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 	}
 	var poll <-chan time.Time
 	if r.options.PollInterval > 0 {
@@ -239,12 +246,20 @@ func (r *Reader) Tail(ctx context.Context, ref StreamRef, cursor Cursor, fn func
 	}
 	for {
 		var err error
-		if cursor, err = r.Read(ctx, ref, cursor, fn); err != nil && !errors.Is(err, context.Canceled) {
+		if cursor, err = r.Read(ctx, ref, cursor, fn); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
 			return err
 		}
 		select {
 		case <-ctx.Done():
 			return nil
+		case err := <-failed:
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
 		case <-changed:
 		case <-poll:
 		}

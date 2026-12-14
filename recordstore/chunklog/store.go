@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 var (
@@ -122,6 +123,9 @@ func (s *DirStore) PutIfAbsent(_ context.Context, key string, body io.Reader) (b
 		if errors.Is(err, fs.ErrExist) {
 			return false, nil
 		}
+		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EXDEV) || errors.Is(err, syscall.ENOSYS) {
+			return false, fmt.Errorf("chunklog: link %s: %w: %w", key, ErrConditionalUnsupported, err)
+		}
 		return false, fmt.Errorf("chunklog: put %s: %w", key, err)
 	}
 	return true, nil
@@ -141,7 +145,18 @@ func (s *DirStore) Get(_ context.Context, key string) (io.ReadCloser, error) {
 
 func (s *DirStore) List(_ context.Context, prefix string) ([]string, error) {
 	var keys []string
-	err := filepath.WalkDir(s.root, func(path string, entry fs.DirEntry, err error) error {
+	start := s.root
+	if i := strings.LastIndexByte(prefix, '/'); i > 0 {
+		dir, err := s.path(prefix[:i])
+		if err != nil {
+			return nil, err
+		}
+		start = dir
+	}
+	err := filepath.WalkDir(start, func(path string, entry fs.DirEntry, err error) error {
+		if path == start && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)) {
+			return filepath.SkipAll
+		}
 		if err != nil {
 			return err
 		}

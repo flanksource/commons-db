@@ -110,6 +110,8 @@ go compactor.Run(ctx)
 
 `Tiers[0]` is the sequencing tier: every pass folds the ready `t0` chunks into it, so it sets no `After` or `Window`. Each later tier merges the chunks of the tier before it into one chunk per `Window` of commit time, once that window ended more than `After` ago.
 
+Only the sequencing tier accepts a nonzero `TargetBytes`. Set it to split output by approximate encoded size.
+
 A tier can also drop rows and fields:
 - `Drop` takes `recordstore.CompactRule`s: a CEL `Where` over `row`, and `OlderThan` by the row's writer time.
 - `Fields` keeps or drops top-level or dotted fields.
@@ -133,6 +135,7 @@ A compactor that loses its lease stops its pass. Losing the lease and the next c
 ### Crash safety
 
 A crash at any point leaves a state readers agree on:
+- Merging and expiry delete chunk data but retain immutable manifests to fence delayed writes. Budget for one manifest per committed chunk over the stream's lifetime, including listing and cold reader startup costs.
 - A tier chunk without a manifest is ignored, and deleted once older than `OrphanAge`.
 - A chunk named in a committed manifest's inputs is ignored even if its delete never happened.
 - A first-tier pass split into several chunks commits them in order, each manifest recording per node how far it sequenced. A pass cut short neither loses nor repeats a row.
@@ -149,7 +152,8 @@ compactor, err := chunklog.NewCompactor(ctx, chunklog.CompactorOptions{ /* … *
 ```
 
 - **What a tier holds:** every kind, or only `Kinds`, filtered by a CEL `Where` and by `Fields`.
-  - `Partition` splits the rows into one file per window of writer time; zero keeps one full file.
+  - `Partition` splits rows into one file per window of writer time. Zero keeps one full file. Start with `24 * time.Hour` for busy streams and adjust for query ranges and the SQLite attachment limit.
+  - The builder processes up to 1,024 committed rows per generation per stream. Each batch downloads, rebuilds and uploads every partition it touches. With one shared file, each active stream can rewrite the entire database several times per pass. Manifests retain per-stream watermarks across expiry so a returning stream resumes at its previous position.
   - `Retain` drops partitions older than it.
 - **Tables:** each kind is a typed table built from its schema columns, plus `stream`, `gseq`, `chunk_ts`, `chunk_node` and `chunk_seq`. A view under the kind's name reads it with the declared column names.
 - **Each pass:**
@@ -181,6 +185,8 @@ rows, err := eng.SQL(ctx, engine.Range{From: since}, `SELECT chunk_node, count(*
 ## Events
 
 Events are hints that a stream changed: `ChunkAdded` when a writer ships, `Compacted` when chunks are committed, merged or expired, `SQLiteUpdated` when a partition is uploaded. The store is always the record, so a lost event only delays a reader until its next poll. `chunklog.Bus` delivers events within a process. `pollevents` derives them from store listings, with no broker. `pubsubevents` carries them over a pub/sub topic.
+
+Custom subscribers call `ready()` once registration or the initial polling baseline is complete. Both `Reader.Tail` and `live.Store.Run` wait for this signal before reading. Pass a decode error handler to `pubsubevents.OpenSubscriber(ctx, url, onInvalid)`. The subscriber acknowledges malformed JSON, calls the handler and continues receiving.
 
 ## Limits
 

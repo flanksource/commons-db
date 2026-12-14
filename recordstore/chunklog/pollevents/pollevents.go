@@ -46,11 +46,12 @@ func New(options Options) (*Subscriber, error) {
 
 // Subscribe lists the store every interval and delivers the changes to fn
 // until ctx ends, when it returns nil. A failed listing ends it with the error.
-func (s *Subscriber) Subscribe(ctx context.Context, fn func(chunklog.Event)) error {
+func (s *Subscriber) Subscribe(ctx context.Context, fn func(chunklog.Event), ready func()) error {
 	previous, err := s.list(ctx)
 	if err != nil {
 		return unlessDone(ctx, err)
 	}
+	ready()
 	ticker := time.NewTicker(s.options.Interval)
 	defer ticker.Stop()
 	for {

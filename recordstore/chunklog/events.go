@@ -2,6 +2,7 @@ package chunklog
 
 import (
 	"context"
+	"errors"
 	"sync"
 )
 
@@ -36,9 +37,31 @@ type Publisher interface {
 	Publish(ctx context.Context, event Event) error
 }
 
-// Subscriber delivers events to fn until ctx ends.
+// Subscriber calls ready once delivery is active, then delivers events until ctx ends.
 type Subscriber interface {
-	Subscribe(ctx context.Context, fn func(Event)) error
+	Subscribe(ctx context.Context, fn func(Event), ready func()) error
+}
+
+// StartSubscription waits for registration (including any polling baseline)
+// before the caller takes its first snapshot. Cancel ctx to stop delivery.
+func StartSubscription(ctx context.Context, events Subscriber, fn func(Event)) (<-chan error, error) {
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		err := events.Subscribe(ctx, fn, func() { close(ready) })
+		if err == nil && ctx.Err() == nil {
+			err = errors.New("chunklog: event subscription ended")
+		}
+		done <- err
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case err := <-done:
+		return nil, err
+	case <-ready:
+		return done, nil
+	}
 }
 
 // Bus delivers events within one process, to every subscriber. A slow
@@ -64,11 +87,12 @@ func (b *Bus) Publish(_ context.Context, event Event) error {
 	return nil
 }
 
-func (b *Bus) Subscribe(ctx context.Context, fn func(Event)) error {
+func (b *Bus) Subscribe(ctx context.Context, fn func(Event), ready func()) error {
 	ch := make(chan Event, 256)
 	b.mu.Lock()
 	b.subscribers[ch] = struct{}{}
 	b.mu.Unlock()
+	ready()
 	defer func() {
 		b.mu.Lock()
 		delete(b.subscribers, ch)
@@ -79,6 +103,9 @@ func (b *Bus) Subscribe(ctx context.Context, fn func(Event)) error {
 		case <-ctx.Done():
 			return nil
 		case event := <-ch:
+			if ctx.Err() != nil {
+				return nil
+			}
 			fn(event)
 		}
 	}

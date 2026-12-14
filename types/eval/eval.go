@@ -7,13 +7,16 @@ import (
 	"fmt"
 
 	"github.com/flanksource/gomplate/v4"
+	"github.com/flanksource/gomplate/v4/nilsafe"
 
 	"github.com/flanksource/commons-db/types"
 )
 
 // Cel evaluates a CEL expression against env.
 func Cel(env map[string]any, expr types.CelExpression) (string, error) {
-	return gomplate.RunTemplate(env, gomplate.Template{Expression: string(expr)})
+	template := gomplate.Template{Expression: string(expr), Strict: true}
+	template.CelEnvs = append(template.CelEnvs, nilsafe.Library(nilsafe.WithZeroValues()))
+	return gomplate.RunTemplate(env, template)
 }
 
 // Template renders a Go template against env.
