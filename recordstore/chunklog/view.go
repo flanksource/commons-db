@@ -1,0 +1,263 @@
+package chunklog
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Manifest commits one tier chunk: written only if absent, under a key named
+// by the chunk's first gseq, after the chunk itself.
+type Manifest struct {
+	Tier      int    `json:"tier"`
+	Chunk     string `json:"chunk"`
+	FirstGseq int64  `json:"firstGseq"`
+	LastGseq  int64  `json:"lastGseq"`
+	Rows      int    `json:"rows"`
+	Bytes     int64  `json:"bytes"`
+	FirstTS   int64  `json:"firstTs,omitempty"`
+	LastTS    int64  `json:"lastTs,omitempty"`
+
+	// CommittedFrom and CommittedTo span the first-tier commits the chunk's
+	// rows came from; they only grow with gseq, and tiers age chunks by them.
+	CommittedFrom time.Time `json:"committedFrom"`
+	CommittedTo   time.Time `json:"committedTo"`
+
+	// Inputs are the keys this commit supersedes: chunks and their manifests.
+	Inputs []string `json:"inputs,omitempty"`
+
+	// Nodes is, per node, the highest local seq sequenced by this commit or
+	// any before it.
+	Nodes map[string]int64 `json:"nodes,omitempty"`
+
+	Compactor string `json:"compactor"`
+}
+
+// floor records how far expired ranges reached, so gseqs are never reused and
+// a cursor behind them is reported expired rather than silently skipped.
+type floor struct {
+	Gseq  int64            `json:"gseq"`
+	Nodes map[string]int64 `json:"nodes,omitempty"`
+}
+
+// view is a stream as the store holds it at one listing.
+type view struct {
+	ref StreamRef
+
+	// Chunks are the committed tier chunks no later commit superseded, by
+	// first gseq; they cover disjoint gseq ranges.
+	Chunks []Manifest
+
+	// Interim are the t0 chunks holding rows no commit sequenced yet.
+	Interim []interimChunk
+
+	// LastGseq is the highest gseq ever committed and Nodes, per node, the
+	// highest local seq ever sequenced.
+	LastGseq int64
+	Nodes    map[string]int64
+
+	// FloorGseq is the highest gseq expiry removed.
+	FloorGseq int64
+
+	// Garbage are keys a commit superseded, interim chunks every row of which
+	// is sequenced, uncommitted tier chunks with their generation, and floors
+	// below the highest.
+	Garbage     []string
+	Uncommitted map[string]int64
+}
+
+// manifests caches manifests and floors by key: each key is written once.
+type manifests struct {
+	mu    sync.Mutex
+	cache map[string][]byte
+}
+
+func (m *manifests) get(ctx context.Context, store Store, key string) ([]byte, error) {
+	m.mu.Lock()
+	data, ok := m.cache[key]
+	m.mu.Unlock()
+	if ok {
+		return data, nil
+	}
+	data, err := read(ctx, store, key)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	if m.cache == nil {
+		m.cache = map[string][]byte{}
+	}
+	m.cache[key] = data
+	m.mu.Unlock()
+	return data, nil
+}
+
+func (m *manifests) forget(keys ...string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, key := range keys {
+		delete(m.cache, key)
+	}
+}
+
+// loadView lists ref and reads what its keys say. A manifest deleted between
+// the listing and its read was superseded or expired meanwhile, so it is
+// skipped; the next listing shows what replaced it.
+func loadView(ctx context.Context, store Store, cache *manifests, prefix string, ref StreamRef) (view, error) {
+	keys, err := store.List(ctx, streamPrefix(prefix, ref))
+	if err != nil {
+		return view{}, err
+	}
+	v := view{ref: ref, Nodes: map[string]int64{}, Uncommitted: map[string]int64{}}
+	var (
+		all       []Manifest
+		interim   []interimChunk
+		chunkKeys = map[string]bool{}
+		floors    []string
+	)
+	for _, key := range keys {
+		switch name := path.Base(key); {
+		case strings.HasSuffix(name, manifestSuffix):
+			data, err := cache.get(ctx, store, key)
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return view{}, err
+			}
+			var manifest Manifest
+			if err := json.Unmarshal(data, &manifest); err != nil {
+				return view{}, fmt.Errorf("manifest %s: %w", key, err)
+			}
+			all = append(all, manifest)
+		case path.Base(path.Dir(key)) == floorDir:
+			floors = append(floors, key)
+		default:
+			if chunk, ok := parseInterim(key); ok {
+				interim = append(interim, chunk)
+			} else if _, ok := tierChunkGen(key); ok {
+				chunkKeys[key] = true
+			}
+		}
+	}
+	if err := v.readFloor(ctx, store, cache, floors); err != nil {
+		return view{}, err
+	}
+	superseded := map[string]bool{}
+	for _, manifest := range all {
+		for _, input := range manifest.Inputs {
+			superseded[input] = true
+		}
+	}
+	for _, manifest := range all {
+		v.LastGseq = max(v.LastGseq, manifest.LastGseq)
+		for node, seq := range manifest.Nodes {
+			v.Nodes[node] = max(v.Nodes[node], seq)
+		}
+		key := manifestKey(prefix, ref, manifest.Tier, manifest.FirstGseq)
+		delete(chunkKeys, manifest.Chunk)
+		if superseded[manifest.Chunk] || superseded[key] {
+			v.Garbage = append(v.Garbage, key, manifest.Chunk)
+			continue
+		}
+		v.Chunks = append(v.Chunks, manifest)
+	}
+	slices.SortFunc(v.Chunks, func(a, b Manifest) int { return compareInt(a.FirstGseq, b.FirstGseq) })
+	for index := 1; index < len(v.Chunks); index++ {
+		if v.Chunks[index].FirstGseq <= v.Chunks[index-1].LastGseq {
+			return view{}, fmt.Errorf("stream %s: committed chunks %s and %s overlap in gseq", ref, v.Chunks[index-1].Chunk, v.Chunks[index].Chunk)
+		}
+	}
+	for key := range chunkKeys {
+		if superseded[key] {
+			v.Garbage = append(v.Garbage, key)
+		} else {
+			gen, _ := tierChunkGen(key)
+			v.Uncommitted[key] = gen
+		}
+	}
+	for _, chunk := range interim {
+		if superseded[chunk.Key] || chunk.LastSeq <= v.Nodes[chunk.Node] {
+			v.Garbage = append(v.Garbage, chunk.Key)
+			continue
+		}
+		v.Interim = append(v.Interim, chunk)
+	}
+	slices.SortFunc(v.Interim, func(a, b interimChunk) int {
+		if a.Node != b.Node {
+			return strings.Compare(a.Node, b.Node)
+		}
+		return compareInt(a.FirstSeq, b.FirstSeq)
+	})
+	return v, nil
+}
+
+func (v *view) readFloor(ctx context.Context, store Store, cache *manifests, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	slices.Sort(keys)
+	highest := keys[len(keys)-1]
+	v.Garbage = append(v.Garbage, keys[:len(keys)-1]...)
+	data, err := cache.get(ctx, store, highest)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var f floor
+	if err := json.Unmarshal(data, &f); err != nil {
+		return fmt.Errorf("floor %s: %w", highest, err)
+	}
+	v.FloorGseq, v.LastGseq = f.Gseq, f.Gseq
+	maps.Copy(v.Nodes, f.Nodes)
+	return nil
+}
+
+// interimByNode groups the unsequenced interim chunks by node, each in local
+// seq order.
+func (v view) interimByNode() map[string][]interimChunk {
+	out := map[string][]interimChunk{}
+	for _, chunk := range v.Interim {
+		out[chunk.Node] = append(out[chunk.Node], chunk)
+	}
+	return out
+}
+
+func compareInt(a, b int64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}
+
+// listStreams is every stream with an object under prefix.
+func listStreams(ctx context.Context, store Store, prefix string) ([]StreamRef, error) {
+	keys, err := store.List(ctx, strings.TrimSuffix(prefix, "/")+"/")
+	if prefix == "" {
+		keys, err = store.List(ctx, "")
+	}
+	if err != nil {
+		return nil, err
+	}
+	seen := map[StreamRef]bool{}
+	var refs []StreamRef
+	for _, key := range keys {
+		if ref, ok := streamOf(prefix, key); ok && !seen[ref] {
+			seen[ref] = true
+			refs = append(refs, ref)
+		}
+	}
+	return refs, nil
+}

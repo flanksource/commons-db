@@ -161,7 +161,7 @@ func (t *s3FS) Read(ctx context.Context, key string) (io.ReadCloser, error) {
 }
 
 func (t *s3FS) Write(ctx context.Context, path string, data io.Reader) (os.FileInfo, error) {
-	if err := t.Client.PutObject(ctx, cloudaws.S3ObjectRef{Bucket: t.Bucket, Key: path}, data); err != nil {
+	if err := t.Client.PutObject(ctx, cloudaws.S3ObjectRef{Bucket: t.Bucket, Key: path}, data, cloudaws.PutObjectOptions{}); err != nil {
 		return nil, err
 	}
 

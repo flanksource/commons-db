@@ -1,6 +1,6 @@
 module github.com/flanksource/commons-db
 
-go 1.27.4
+go 1.27.5
 
 // Local scratch programs are absent from release and CI checkouts.
 ignore ./hack
@@ -143,7 +143,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.36.6 // indirect
 	github.com/aws/smithy-go v1.27.3 // indirect
 	github.com/aymanbagabas/go-osc52/v2 v2.0.1 // indirect
-	github.com/benbjohnson/immutable v0.4.3 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bmatcuk/doublestar v1.3.4 // indirect
 	github.com/caarlos0/env/v11 v11.3.1 // indirect

@@ -30,6 +30,7 @@ export default defineConfig({
             { label: "Following and indexing", slug: "recordstore/following" },
             { label: "Probes: cursor sources", slug: "recordstore/probes" },
             { label: "Multiple processes", slug: "recordstore/multi-process" },
+            { label: "Replicated chunk log", slug: "recordstore/chunklog" },
             { label: "Writing a backend", slug: "recordstore/custom-backend" },
             { label: "Worked examples", slug: "recordstore/examples" },
           ],
