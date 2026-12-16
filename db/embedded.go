@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -60,19 +61,26 @@ func performanceDiagnosticStartParameters(enabled bool) map[string]string {
 	}
 }
 
+// PerformanceDiagnosticsError reports a running server that lacks a setting
+// PerformanceDiagnostics needs. Both settings only change with a restart or a
+// configuration reload, so callers can tell it from an incompatible server.
+type PerformanceDiagnosticsError struct {
+	Setting string
+}
+
+func (e *PerformanceDiagnosticsError) Error() string {
+	return fmt.Sprintf(
+		"PostgreSQL performance diagnostics require %s; update the server configuration and restart PostgreSQL",
+		e.Setting,
+	)
+}
+
 func validatePerformanceDiagnosticSettings(preloadedLibraries, trackIOTiming string) error {
-	foundStatementStats := false
-	for _, library := range strings.Split(preloadedLibraries, ",") {
-		if strings.TrimSpace(library) == "pg_stat_statements" {
-			foundStatementStats = true
-			break
-		}
-	}
-	if !foundStatementStats {
-		return errors.New("PostgreSQL performance diagnostics require shared_preload_libraries=pg_stat_statements; update the server configuration and restart PostgreSQL")
+	if !slices.Contains(splitPreloadLibraries(preloadedLibraries), statementStatsLibrary) {
+		return &PerformanceDiagnosticsError{Setting: "shared_preload_libraries=" + statementStatsLibrary}
 	}
 	if trackIOTiming != "on" {
-		return errors.New("PostgreSQL performance diagnostics require track_io_timing=on; update the server configuration and restart PostgreSQL")
+		return &PerformanceDiagnosticsError{Setting: "track_io_timing=on"}
 	}
 	return nil
 }

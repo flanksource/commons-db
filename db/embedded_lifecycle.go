@@ -234,7 +234,16 @@ func (r *embeddedRuntime) reuseRunningServer(dsn string) (bool, error) {
 	// A FastTesting server is validated as disposable (fsync off), so any one
 	// on the port can host test databases, whichever data directory it was
 	// started from. A durable server must be this config's own cluster.
-	if err := r.validateServer(dsn, !r.config.FastTesting); err != nil {
+	err = r.validateServer(dsn, !r.config.FastTesting)
+	if isPerformanceDiagnosticsError(err) && !r.config.FastTesting {
+		// validateServer has already saved the settings in the cluster; only
+		// a restart loads pg_stat_statements.
+		if err := r.restartForPerformanceDiagnostics(dsn); err != nil {
+			return false, err
+		}
+		err = r.validateServer(dsn, true)
+	}
+	if err != nil {
 		return false, fmt.Errorf(
 			"port %d is occupied by an incompatible PostgreSQL server: %w",
 			r.port,
@@ -272,6 +281,11 @@ func (r *embeddedRuntime) validateServer(dsn string, requireOwnDataDirectory boo
 		}
 	}
 	if r.config.PerformanceDiagnostics {
+		if requireOwnDataDirectory {
+			if err := persistPerformanceDiagnostics(ctx, conn); err != nil {
+				return err
+			}
+		}
 		if err := EnsurePerformanceDiagnostics(ctx, dsn); err != nil {
 			return err
 		}
@@ -279,9 +293,12 @@ func (r *embeddedRuntime) validateServer(dsn string, requireOwnDataDirectory boo
 	return nil
 }
 
+func (r *embeddedRuntime) pgCtl() string {
+	return filepath.Join(r.config.BinariesDir, string(r.version), "bin", "pg_ctl")
+}
+
 func (r *embeddedRuntime) stopCommand() string {
-	pgCtl := filepath.Join(r.config.BinariesDir, string(r.version), "bin", "pg_ctl")
-	return pgCtl + " stop -D " + r.dataPath
+	return r.pgCtl() + " stop -D " + r.dataPath
 }
 
 func validateEmbeddedDataDirectory(ctx context.Context, conn *pgx.Conn, expected string) error {
