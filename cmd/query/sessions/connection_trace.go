@@ -2,7 +2,6 @@ package sessions
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -10,9 +9,7 @@ import (
 
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
-	"github.com/flanksource/commons-db/query"
-	"github.com/flanksource/commons-db/tracing/sqlserver/xeprovider"
-	"github.com/flanksource/commons-db/types"
+	"github.com/flanksource/commons-db/tracing"
 	"github.com/google/uuid"
 )
 
@@ -48,8 +45,18 @@ func (input connectionTraceInput) providerOptions(sessionName string) map[string
 	return options
 }
 
-// startConnectionTrace creates an ephemeral profile in the shared session
-// registry. Only POST starts capture; connection discovery remains read-only.
+func (input connectionTraceInput) startRequest(id uuid.UUID, reference string, duration time.Duration) (tracing.StartRequest, error) {
+	profile := connectionTraceProfile(id)
+	options := input.providerOptions(profile)
+	options["connection"] = reference
+	params, err := json.Marshal(options)
+	if err != nil {
+		return tracing.StartRequest{}, err
+	}
+	stopAt := time.Now().Add(duration)
+	return tracing.StartRequest{Kind: "sql_xevent", SessionProfile: profile, Params: params, StopAt: &stopAt, Labels: map[string]string{"connection": id.String()}}, nil
+}
+
 func (h *sessionHandler) startConnectionTrace(w http.ResponseWriter, r *http.Request, id string) {
 	var input connectionTraceInput
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
@@ -75,25 +82,24 @@ func (h *sessionHandler) startConnectionTrace(w http.ResponseWriter, r *http.Req
 		http.Error(w, "XEvents tracing requires a SQL Server connection", http.StatusBadRequest)
 		return
 	}
-	profile := query.Profile{
-		Name: connectionTraceProfile(conn.ID), Virtual: true,
-		// The server-side session carries the same name this connection's trace
-		// profile does, so a DBA reading sys.dm_xe_sessions can tell which
-		// connection asked for it.
-		Provider: query.ProviderConfig{Type: xeprovider.SQLXEventProviderType, Connection: reference,
-			Options: input.providerOptions(connectionTraceProfile(conn.ID))},
-		Trace: &query.TraceSpec{MaxDuration: types.Duration{Duration: duration}},
-	}
-	session, err := query.ExecuteStream(h.sessionContext(r), h.registry, profile)
-	if err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, query.ErrMaxSessions) {
-			status = http.StatusConflict
-		}
-		http.Error(w, err.Error(), status)
+	if h.traces == nil {
+		http.Error(w, "trace recording unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	h.writeLive(w, r, http.StatusCreated, session)
+	request, err := input.startRequest(conn.ID, reference, duration)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if h.principal != nil {
+		request.Principal = h.principal(r)
+	}
+	managed, err := h.traces.Start(h.sessionContext(r), request)
+	if err != nil {
+		http.Error(w, err.Error(), sessionStartErrorStatus(err))
+		return
+	}
+	h.writeLive(w, r, http.StatusCreated, managed.Session())
 }
 
 // traceableConnection resolves the connection id names, with the reference it

@@ -1,0 +1,134 @@
+---
+title: Streaming and sessions
+description: Trace and top profiles, follow and tail, the StreamProvider contract, and the session registry that bounds, persists and fans out a live read.
+sidebar:
+  label: Streaming and sessions
+  order: 5
+---
+
+import Figure from '../../../components/docs/Figure.astro';
+
+A normal read answers one question and stops. A **session** waits for rows that do not exist yet, or samples the source on an interval, and fans what it sees out to subscribers. A profile becomes a session by declaring `trace:` or `top:`, or by being promoted to one when a caller asks to follow it.
+
+| Profile shape | What runs | Provider requirement |
+| --- | --- | --- |
+| No `trace` or `top` | One read, buffered or paged. `Execute`, `ExecutePages` | `Provider` |
+| `trace` | A long-running stream that emits one row at a time until stopped or out of time | `StreamProvider` |
+| `top` | The query re-executed every interval. Each tick replaces the previous snapshot | Any provider |
+
+A profile cannot declare both. `Execute` refuses a trace profile with `profile is a trace; use ExecuteStream`, and `ExecuteStream` refuses a profile that declares neither.
+
+<Figure
+  name="query-sessions"
+  width={1200}
+  caption="A trace session. The provider's emitted rows pass through the trace pipeline into the session's ring buffer, which feeds live subscribers and, for a capture, the registry's session store and event sink."
+/>
+
+## Trace profiles
+
+A trace profile starts an explicit session, streams events while it runs, and is stopped, so opening it reads nothing.
+
+```yaml
+profile: Checkout logs (live)
+render: logs
+provider:
+  type: k8s
+  connection: connection://kubernetes
+query: "kind=Deployment namespace=tenant-a name=checkout"
+trace:
+  maxDuration: 10m
+  maxEvents: 5000
+  buffer:
+    maxRows: 200
+    maxWait: 1s
+```
+
+| YAML key | Meaning |
+| --- | --- |
+| `trace.maxDuration` | Bounds the session. The registry may clamp it lower. Defaults to 15 minutes |
+| `trace.maxEvents` | Caps the in-memory ring buffer. Defaults to 10,000 |
+| `trace.buffer.maxRows`, `trace.buffer.maxWait` | Batch raw provider rows before the processor chain runs. The first bound reached flushes the batch. At least one must be positive |
+
+Without `trace.buffer`, every processor must implement `PageProcessor`, and the row-at-a-time pipeline hands each processor a single row. A page-capable processor such as `logs.dedupe` folds nothing from a single row, so a profile that dedupes a live tail needs a buffer. See [processors](/query/processors/).
+
+A kind opts in by implementing `StreamProvider`, whose `Stream(ctx, req, emit)` blocks and calls `emit` for each row until the context is cancelled or the source ends. A nil return means the source ended normally. `query.SupportsStreaming(kind)` answers whether a kind can, so a surface never offers a Follow control it cannot honour.
+
+| Kind | How it tails |
+| --- | --- |
+| `k8s` | One held-open read per container the target resolves to, interleaved into one stream. One container failing ends the whole tail. A target that matches no containers fails with `nothing to tail`, because a session that ends the instant it starts reads exactly like a source that went quiet |
+| `loki` | The websocket tail, the only Loki endpoint that serves lines as they are written. Only `query`, `start` and `limit` carry over, since an end, a step or a direction describe a window nobody is asking for |
+| `opensearch` | A poll. It re-asks for documents past the last one emitted, every `tailPoll` (2s by default). It opens no point in time, because a frozen view cannot contain a document that did not exist when it was taken |
+
+An OpenSearch tail emits a document only if it is indexed before the cursor passes its instant. Ingest is not instantaneous, so a document buffered past that point is skipped and nothing can tell. `tailLag` holds the cursor that far behind now to leave room for late documents. It defaults to no lag.
+
+## Follow
+
+`query.Follow(profile)` rewrites a plain query profile into a session that tails its source from now onward. It is what a `?follow=true` request does. It drops the `time-to` parameter, because a closing time bound resolved when the session starts would be the moment it stops tailing instead of a bound on what it reads. It leaves the lower bound, which is where "now" begins, and it installs a default buffer of 200 rows or one second so page-capable processors have a batch to fold.
+
+A followed session is a view over data that already exists, so it is never persisted. An author's declared `trace` keeps any closing time bound it states, since quietly discarding half a window the author wrote down would be a worse answer.
+
+## Top profiles
+
+```yaml
+profile: Running statements (top)
+provider:
+  type: postgres
+  connection: connection://app-db
+query: >
+  SELECT pid, usename, state, query,
+         EXTRACT(EPOCH FROM (now() - query_start)) AS running_seconds
+  FROM pg_stat_activity WHERE state <> 'idle'
+top:
+  interval: 5s
+  sortBy: running_seconds
+  limit: 20
+```
+
+| YAML key | Meaning |
+| --- | --- |
+| `top.interval` | The sampling period. Defaults to 5 seconds, with a floor of 1 second |
+| `top.maxDuration` | Bounds the session. The registry may clamp it lower. Defaults to 15 minutes |
+| `top.sortBy` | The column each snapshot is sorted by, descending |
+| `top.limit` | Truncates each snapshot after sorting |
+
+Each tick re-runs the whole pipeline and publishes the snapshot as one event whose `Rows` replace the previous snapshot. A top profile is not streamable in the paging sense, because it sorts the whole result before its first row is correct.
+
+## Sessions
+
+`query.ExecuteStream(ctx, registry, profile, params...)` validates the profile, resolves its parameters, and returns immediately with the session in the `starting` state. `ctx` must be a long-lived application context, since the run is bounded only by the session's clamped `maxDuration` or by `Stop`.
+
+A session moves through `starting`, `running`, `stopping` and then one of `completed`, `failed`, `stopped` or `interrupted`. `Terminal` is true for the last four, and no further events occur after one.
+
+- **Events.** An `Event` carries the session id, a monotonically increasing `Sequence`, a `Time`, and either one `Row` (trace) or a full set of `Rows` (top), or an `Error`. A trace event also carries `ClickyRow`, the same row as an interactive table page presents it, so a live table can insert it beside the rows of a page it fetched.
+- **Ring buffer.** The session keeps the last `maxEvents` events. `Events()` returns them and `Latest()` returns the newest top snapshot as a result.
+- **Subscribers.** `Subscribe()` returns the buffered events to replay and a live channel. `SubscribeFrom(after)` replays only events after a sequence, which is how a reconnecting client resumes. `Emit` never blocks. A subscriber whose 256-event channel is full drops events, and the ring stays complete.
+- **Stop.** `Stop(reason)` moves the session to `stopping`, cancels its context and runs the provider's teardown. A stop that overruns the registry's stop timeout fails the session.
+
+### The registry
+
+A `SessionRegistry` tracks live and recently finished sessions and owns the status writes of the ones it persists. `query.NewSessionRegistry(RegistryOptions{...})` takes defaults for every zero value, and profile-declared limits are clamped to these caps, never raised by them.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `MaxSessions` | 5 | Concurrent capture sessions. Counted per `Scope` when one is set |
+| `MaxViews` | 50 | Concurrent view sessions. Views never count against `MaxSessions` |
+| `MaxDuration` | 15m | Caps any session's run duration |
+| `MaxEvents` | 10,000 | Caps any session's ring buffer |
+| `RetainDone` | 50 | Terminal sessions kept in memory before the oldest are pruned |
+| `HeartbeatEvery` | 30s | How often active sessions' heartbeats are written |
+| `StaleAfter` | 2m | How old a heartbeat must be before `Sweep` interrupts the record |
+| `ViewGrace` | 15s | How long a view may have no subscriber before it is reaped |
+| `ProgressEvery` | 5s | How often progress alone writes a status |
+| `StopTimeout` | 30s per profile | A function that bounds each profile's stop |
+| `Store`, `Events` | none | Persist capture records and every event. Nil keeps sessions in memory only |
+| `Scope` | none | Partitions sessions by a label a context names, for several environments or tenants in one process |
+| `BeforeRead` | none | Prepares a profile's data before a session reads it, and again before each top tick |
+| `Restarters`, `Restartable` | none | Re-arm ended sessions by profile prefix |
+
+A session has one of two roles. A **capture** is persisted: the registry begins a record in the `SessionStore`, heartbeats it, and appends every event to the `EventSink`, and `CloseSession` makes the sink durable before the final status is written, so a reader that finds a record finished finds every event it claims. A **view** is never persisted and is reaped after `ViewGrace` with no event subscriber, which bounds a view a client abandoned by reloading or closing a tab.
+
+A record whose heartbeat goes stale, or whose owning process restarted, is interrupted with the stop reason `heartbeat lost` or `owner restarted`. `Restart` re-arms an ended capture with the previous session's profile, labels and parameters, and records which session it restarted.
+
+A host that drives its own capture, such as a [trace plugin](/query/trace-plugins/), starts a session with `SessionRegistry.Track` instead of `ExecuteStream`. It names only a profile and supplies its own run, and the registry still owns its record, heartbeat and events.
+
+The SQL Server `sqlserver-xevent` kind is a trace-only provider. Its profile declares `trace:` and sets the provider's options for the Extended Events session, and it has no single-shot form.

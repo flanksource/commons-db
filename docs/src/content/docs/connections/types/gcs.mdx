@@ -1,0 +1,58 @@
+---
+title: GCS
+description: The gcs connection type, a Google Cloud connection scoped to a bucket, and the storage client and filesystem it provides.
+sidebar:
+  label: GCS
+  order: 14
+---
+
+A `gcs` connection is a [Google Cloud connection](/connections/types/google-cloud/) with a bucket. `GCSConnection` embeds `GCPConnection`, so the service account key, endpoint and TLS setting work as they do there. `Client` returns a Cloud Storage client and `Filesystem` returns an `fs.FilesystemRW` over the bucket.
+
+## Fields
+
+`GCSConnection` has every field of [Google Cloud](/connections/types/google-cloud/#fields) inline, plus one.
+
+| Field | YAML key | Meaning | Default |
+| --- | --- | --- | --- |
+| `Bucket` | `bucket` | The bucket | none |
+
+A stored record keeps the bucket in `properties.bucket`.
+
+## Example
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: archive-bucket
+  namespace: acme
+spec:
+  gcs:
+    bucket: acme-archive
+    project: acme-prod
+    certificate:
+      valueFrom:
+        secretKeyRef:
+          name: gcp-service-account
+          key: key.json
+```
+
+```go
+gcs := connection.GCSConnection{}
+gcs.ConnectionName = "connection://acme/archive-bucket"
+filesystem, err := gcs.Filesystem(ctx)
+if err != nil {
+	return err
+}
+defer filesystem.Close()
+```
+
+## Authentication
+
+`Client` resolves the `credentials` reference and asks the Google Cloud connection for client options scoped to full-control storage access (`gcp.ScopeDevStorageFull`). A connection with no credentials builds an unauthenticated client, which is what an emulator or a public bucket needs.
+
+## Gotchas
+
+- **The project is not copied.** `GCSConnection.HydrateConnection` takes `credentials`, the endpoint and the bucket from the record, and unlike the Google Cloud connection does not read `properties.project`.
+- **Always replaced.** A named record's credentials and endpoint replace the caller's.
+- **Emulators.** Set `endpoint` and leave the credentials empty. A real bucket then answers with an authorization error.

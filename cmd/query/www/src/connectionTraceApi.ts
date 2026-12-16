@@ -1,3 +1,9 @@
+import {
+  parseSessionInfo,
+  type SessionInfo,
+  type SqlServerEvent,
+  type QueryPlan,
+} from "@flanksource/clicky-ui";
 import { mountPath } from "./mount";
 
 export type TraceState =
@@ -7,29 +13,6 @@ export type TraceState =
   | "stopping"
   | "stopped"
   | "error";
-
-export type SessionInfo = {
-  id: string;
-  state: string;
-  error?: string;
-};
-
-export type TraceRow = {
-  timestamp?: string;
-  statement?: string;
-  name?: string;
-  duration?: number;
-  cpu_time?: number;
-  logical_reads?: number;
-  writes?: number;
-  row_count?: number;
-  database_name?: string;
-  username?: string;
-  client_app_name?: string;
-  error_message?: string;
-};
-
-export type TraceSnapshot = { session: SessionInfo; rows: TraceRow[] };
 
 export type TraceFilters = {
   database: string;
@@ -120,16 +103,34 @@ export function createTraceSession(
   );
 }
 
-/** Reads a trace session's state together with the events captured so far. */
-export async function fetchTraceSnapshot(
-  sessionID: string,
-): Promise<TraceSnapshot> {
-  const base = `${mountPath}/api/v1/sessions/${encodeURIComponent(sessionID)}`;
-  const [session, rows] = await Promise.all([
-    requestJSON<SessionInfo>(base),
-    requestJSON<TraceRow[]>(`${base}/result`),
-  ]);
-  return { session, rows };
+export async function fetchTraceSession(id: string): Promise<SessionInfo> {
+  return parseSessionInfo(
+    await requestJSON<unknown>(
+      `${mountPath}/api/v1/sessions/${encodeURIComponent(id)}`,
+    ),
+    "connection trace",
+  );
+}
+
+export function extendTrace(id: string, duration: number) {
+  return requestJSON<SessionInfo>(
+    `${mountPath}/api/v1/sessions/${encodeURIComponent(id)}/extend?duration=${duration}ms`,
+    { method: "POST" },
+  );
+}
+
+export function explainEvent(id: string, event: SqlServerEvent) {
+  return requestJSON<{ plan: string; parsed: QueryPlan }>(
+    `${mountPath}/api/v1/connection/${encodeURIComponent(id)}/browser/explain`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sql: event.statement || event.raw_statement,
+        database: event.database_name,
+      }),
+    },
+  );
 }
 
 export function isTerminalSession(session: SessionInfo): boolean {
@@ -138,35 +139,4 @@ export function isTerminalSession(session: SessionInfo): boolean {
 
 export function errorMessage(reason: unknown, fallback: string): string {
   return reason instanceof Error ? reason.message : fallback;
-}
-
-export function formatDuration(value?: number): string {
-  if (value == null) return "—";
-  if (value < 1_000_000) return `${(value / 1_000).toFixed(1)} µs`;
-  if (value < 1_000_000_000) return `${(value / 1_000_000).toFixed(1)} ms`;
-  return `${(value / 1_000_000_000).toFixed(2)} s`;
-}
-
-/**
- * Keys rows by their content plus the occurrence number of identical rows,
- * so a re-polled result keeps each row's identity without relying on position.
- */
-export function keyTraceRows(
-  rows: TraceRow[],
-): { key: string; row: TraceRow }[] {
-  const seen = new Map<string, number>();
-  return rows.map((row) => {
-    const signature = [
-      row.timestamp,
-      row.name,
-      row.statement,
-      row.error_message,
-      row.duration,
-      row.database_name,
-      row.username,
-    ].join("|");
-    const occurrence = seen.get(signature) ?? 0;
-    seen.set(signature, occurrence + 1);
-    return { key: `${signature}#${occurrence}`, row };
-  });
 }

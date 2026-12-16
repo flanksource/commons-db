@@ -1,0 +1,65 @@
+---
+title: MySQL
+description: The mysql connection type, a go-sql-driver DSN opened through SQLConnection, and how a host and database become one.
+sidebar:
+  label: MySQL
+  order: 22
+---
+
+A `mysql` connection opens a MySQL or MariaDB database with the `go-sql-driver/mysql` driver through `SQLConnection`. [SQL address building](/connections/types/sql/) covers the fields, how the address is built and how credentials are applied. This page covers what is specific to MySQL.
+
+## Fields
+
+The fields are those of [SQL](/connections/types/sql/#fields), with `type: mysql`. In a Connection resource, `spec.mysql` has these fields.
+
+| `spec.mysql` field | Stored as | Meaning |
+| --- | --- | --- |
+| `url` | `url` | The driver address |
+| `host` | `properties.host` | The server, which may include a port |
+| `database` | `properties.database` | The database |
+| `username`, `password` | `username`, `password` | The login |
+| `insecureTLS` | `properties.insecure_tls` | Appends `sslMode=disabled` to the URL |
+
+The connection form also offers `host`, `port` and `database` properties.
+
+## Address format
+
+The driver address is go-sql-driver's DSN format, `user:password@tcp(host:3306)/database?param=value`. `SQLConnection` hands the `url` to that parser. Credentials are set on the parsed DSN and the DSN is re-formatted. A host, port and database become `tcp(host:port)/database`.
+
+The default URL that `spec.mysql` writes when `url` is empty is `mysql://$(username):$(password)@$(properties.host)/$(properties.database)`. That is not the DSN format the driver parses. Set `url` in the driver format, or store the host, port and database as properties on a record with no `url`.
+
+## Example
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: inventory
+  namespace: acme
+spec:
+  type: mysql
+  username:
+    value: reader
+  password:
+    valueFrom:
+      secretKeyRef:
+        name: inventory-database
+        key: password
+  properties:
+    host: mysql.example.com
+    port: "3306"
+    database: inventory
+```
+
+## Authentication
+
+The `username` and `password` replace the user and password in the DSN. TLS and other driver options are DSN parameters, such as `tls=skip-verify`.
+
+## Used by
+
+The `mysql` and `sql` profile providers run against `mysql` connections.
+
+## Gotchas
+
+- **`UseDatabase` re-formats the DSN.** It parses the URL and sets the database, so an invalid DSN fails with `invalid mysql connection string`.
+- **`insecureTLS` is a parameter.** It appends `sslMode=disabled` to the URL. It does not apply to a record built from properties alone.

@@ -1,0 +1,60 @@
+---
+title: OpenTelemetry
+description: The opentelemetry connection type, a trace source with its own identity that stores traces in a nested OpenSearch connection.
+sidebar:
+  label: OpenTelemetry
+  order: 44
+---
+
+An `opentelemetry` connection is a trace source that keeps its own name and identity but delegates trace storage to a nested [OpenSearch](/connections/types/opensearch/) connection. It has no endpoint or credentials of its own.
+
+## Fields
+
+An `opentelemetry` record has no typed Connection resource field. Declare it with the top-level `spec.type` and `spec.properties`.
+
+| Property | Meaning | Required |
+| --- | --- | --- |
+| `connection` | The OpenSearch connection that stores the traces, as `connection://namespace/name` | Yes |
+| `index` | The default index | No |
+| `format` | The trace document format | No |
+| `span_layout` | Overrides for how span fields map onto documents | No |
+
+`connection.OpenTelemetry` has two fields, `Name` and `Connection`. `NewOpenTelemetry(model)` builds one from a record.
+
+## Example
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: traces
+  namespace: acme
+spec:
+  type: opentelemetry
+  properties:
+    connection: connection://acme/search
+    index: otel-traces-*
+```
+
+```go
+otel, err := connection.NewOpenTelemetry(model)
+if err != nil {
+	return err
+}
+search, err := otel.ResolveOpenSearch(ctx)
+```
+
+`ResolveOpenSearch` hydrates the nested connection and returns its `models.Connection`.
+
+## Authentication
+
+An OpenTelemetry connection authenticates through the nested OpenSearch connection. It stores no credentials.
+
+## Used by
+
+The `opentelemetry` profile provider accepts `opentelemetry` connections and `opensearch` connections.
+
+## Gotchas
+
+- **Type checks.** `NewOpenTelemetry` fails for a connection that is not of type `opentelemetry`. `ResolveOpenSearch` fails when the nested connection is not found or is not type `opensearch`. An `elasticsearch` connection is not accepted here.
+- **Missing or self reference.** A record without `properties.connection` fails with `is missing properties.connection`, and one that references itself fails with `cannot reference itself`.

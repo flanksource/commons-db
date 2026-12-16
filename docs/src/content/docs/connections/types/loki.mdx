@@ -1,0 +1,54 @@
+---
+title: Loki
+description: The loki connection type, an HTTP endpoint with the shared HTTP authentication, used for log queries and tails.
+sidebar:
+  label: Loki
+  order: 42
+---
+
+A `loki` connection is an [HTTP connection](/connections/types/http/) for a Loki server. The `Loki` struct embeds `HTTPConnection`, which is what makes basic, OAuth, bearer and mTLS all available to it, as for [Prometheus](/connections/types/prometheus/).
+
+## Fields
+
+The fields are those of [HTTP](/connections/types/http/#fields). A Connection resource's `spec.loki` has only `url`, `username` and `password`. Use the stored record's properties for the other authentication kinds.
+
+## Example
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: logs
+  namespace: acme
+spec:
+  loki:
+    url: https://loki.example.com
+    username:
+      value: reader
+    password:
+      valueFrom:
+        secretKeyRef:
+          name: loki-reader
+          key: password
+```
+
+```go
+var loki connection.Loki
+loki.ConnectionName = "connection://acme/logs"
+if err := loki.Populate(ctx); err != nil {
+	return err
+}
+```
+
+## Authentication
+
+The same as [HTTP](/connections/types/http/#authentication). A log tail over a websocket needs the same certificates as the HTTP calls, so `TLSConfig.TLSClientConfig()` is exported for the websocket dialer to use.
+
+## Used by
+
+The `loki` profile provider runs against `loki` connections.
+
+## Gotchas
+
+- **An inline URL survives an empty record.** `Populate` hydrates against the record, but when the record has no URL the caller's own URL is kept.
+- **A named record replaces the other fields.** As for all `HTTPConnection` types, the record's credentials and TLS settings are used and the caller's are discarded.

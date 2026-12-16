@@ -1,0 +1,65 @@
+---
+title: SQL Server
+description: The sql_server connection type, a sqlserver URL opened with go-mssqldb, instances, the trust server certificate setting and default-database login.
+sidebar:
+  label: SQL Server
+  order: 23
+---
+
+A `sql_server` connection opens a Microsoft SQL Server database with the `go-mssqldb` driver, registered as `sqlserver`, through `SQLConnection`. [SQL address building](/connections/types/sql/) covers the fields, how the address is built and how credentials are applied. This page covers what is specific to SQL Server.
+
+## Fields
+
+The fields are those of [SQL](/connections/types/sql/#fields), with `type: sql_server`. In a Connection resource, `spec.mssql` has these fields.
+
+| `spec.mssql` field | Stored as | Meaning |
+| --- | --- | --- |
+| `url` | `url` | The connection URL |
+| `host` | `properties.host` | The server, which may include a port |
+| `database` | `properties.database` | The database |
+| `username`, `password` | `username`, `password` | The login |
+| `trustServerCertificate` | `properties.trust_server_certificate` | Accepts the server's certificate without validation. Appended to the default URL as `&TrustServerCertificate=…` |
+
+When `url` is empty, the record's URL is `sqlserver://$(username):$(password)@$(properties.host)?database=$(properties.database)`. The connection form also offers `host`, `port` and `database` properties.
+
+## Example
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: ledger
+  namespace: acme
+spec:
+  mssql:
+    host:
+      value: sql.example.com:1433
+    database:
+      value: ledger
+    username:
+      value: reader
+    password:
+      valueFrom:
+        secretKeyRef:
+          name: ledger-database
+          key: password
+    trustServerCertificate: true
+```
+
+## Authentication
+
+SQL Server login with the username and password, set on the parsed `msdsn` configuration. A host with an instance name, `host\instance`, is accepted by the driver and appears in `Target()` as `host\instance`.
+
+## Default database
+
+`UseDefaultDatabase()` returns a copy of a SQL Server connection with no initial database, so SQL Server selects the login's default database. `UseDatabase(name)` scopes a copy to another database. Calling `UseDefaultDatabase` on any other type fails with `default database selection is only supported for sqlserver connections`.
+
+## Used by
+
+The `sqlserver` and `sql` profile providers run against `sql_server` connections.
+
+## Gotchas
+
+- **The type is `sql_server`.** The profile provider is named `sqlserver`, and the driver is `sqlserver`. The connection type is `sql_server`, which is also what the connection list filters on.
+- **The address uses a query parameter.** Built from properties, the database is `?database=`, not a path.
+- **`trustServerCertificate` only applies to the default URL.** With an explicit `url`, put `TrustServerCertificate=true` in the URL.

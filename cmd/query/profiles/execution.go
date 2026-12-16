@@ -208,7 +208,6 @@ func (h *execHandler) resolveExecution(w http.ResponseWriter, r *http.Request, n
 		writeExecError(w, http.StatusBadRequest, "invalid_export_request", err)
 		return executionRequest{}, false
 	}
-	export.maxRows = p.RowLimits().MaxExportRows
 	return executionRequest{profile: p, params: params, export: export}, true
 }
 
@@ -340,7 +339,7 @@ func (h *execHandler) execute(w http.ResponseWriter, r *http.Request, name strin
 		// is not the number to report. Overshooting it is refused below rather
 		// than truncated: a PDF that silently drops four fifths of its rows looks
 		// exactly like a complete one.
-		export.maxRows = maxPDFRows
+		export.maxRows = min(export.maxRows, maxPDFRows)
 		var output bytes.Buffer
 		if _, err := formatters.WriteTableStream(r.Context(), &output, clickyRows, opts); err != nil {
 			writeExecError(w, http.StatusUnprocessableEntity, "render_failed", err)
@@ -528,6 +527,13 @@ func parseExportRequest(r *http.Request, profile query.Profile) (exportRequest, 
 	if request.scope != "page" && request.scope != "all" {
 		return request, fmt.Errorf("invalid export scope %q", request.scope)
 	}
+	if r.URL.Query().Has("exportLimit") {
+		limit, err := strconv.Atoi(r.URL.Query().Get("exportLimit"))
+		if err != nil || request.scope != "all" || limit <= 0 || limit > limits.MaxExportRows {
+			return request, fmt.Errorf("exportLimit requires scope=all and a value between 1 and %d", limits.MaxExportRows)
+		}
+		request.maxRows = limit
+	}
 	if !supportedExportFormat(request.format) {
 		return request, fmt.Errorf("unsupported export format %q", request.format)
 	}
@@ -569,7 +575,7 @@ func parseExportRequest(r *http.Request, profile query.Profile) (exportRequest, 
 // format, content-negotiation) rather than a profile filter param.
 func IsReservedParam(key string) bool {
 	switch key {
-	case "format", "scope", "page", "limit", "offset", "sort", "order", "filename", "_download", "args", "__schema", "__lookup", "__lookup_filter", "__lookup_q", ConnectionParam, devtools.LevelParam:
+	case "format", "scope", "exportLimit", "page", "limit", "offset", "sort", "order", "filename", "_download", "args", "__schema", "__lookup", "__lookup_filter", "__lookup_q", ConnectionParam, devtools.LevelParam:
 		return true
 	default:
 		return false

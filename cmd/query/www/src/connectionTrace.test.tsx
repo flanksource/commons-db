@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createOperationsApiClient } from "@flanksource/clicky-ui";
 import { ConnectionTrace } from "./connectionTrace";
 
 vi.mock("@flanksource/clicky-ui/profiles", () => ({
@@ -13,6 +14,23 @@ vi.mock("@flanksource/clicky-ui/profiles", () => ({
   useInspection: () => ({ databases: [], loading: false, error: undefined }),
 }));
 
+const session = {
+  id: "s1",
+  state: "running",
+  profile: "connection-c1-sql-xevent",
+  kind: "capture",
+  role: "capture",
+  startedAt: "2026-01-01T12:00:00Z",
+  updatedAt: "2026-01-01T12:01:00Z",
+  heartbeatAt: "2026-01-01T12:01:00Z",
+  owner: { host: "localhost", pid: 1, boot: "one" },
+  eventCount: 0,
+  controllable: true,
+  localWriter: true,
+  eventsAvailable: true,
+  unresponsive: false,
+  restartable: false,
+};
 const STOP_URL = "/api/v1/sessions/s1/stop";
 
 type Deferred = { resolve: (response: Response) => void };
@@ -33,7 +51,7 @@ function serveTraceAPI(deferStart: boolean) {
   fetchMock = vi.fn((url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     if (method === "POST" && url === "/api/v1/connection/c1/trace/sessions") {
-      if (!deferStart) return Promise.resolve(json({ id: "s1", state: "running" }));
+      if (!deferStart) return Promise.resolve(json(session));
       return new Promise<Response>((resolve) => {
         pendingStart = { resolve };
       });
@@ -41,9 +59,8 @@ function serveTraceAPI(deferStart: boolean) {
     if (method === "POST" && url === STOP_URL)
       return Promise.resolve(json({ id: "s1", state: "stopped" }));
     if (method === "GET" && url === "/api/v1/sessions/s1")
-      return Promise.resolve(json({ id: "s1", state: "running" }));
-    if (method === "GET" && url === "/api/v1/sessions/s1/result")
-      return Promise.resolve(json([]));
+      return Promise.resolve(json(session));
+
     return Promise.resolve(new Response("404 page not found", { status: 404 }));
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -65,7 +82,7 @@ async function click(label: string) {
 
 async function resolveStart() {
   await act(async () => {
-    pendingStart?.resolve(json({ id: "s1", state: "running" }));
+    pendingStart?.resolve(json(session));
   });
 }
 
@@ -85,7 +102,9 @@ function expectStopSent() {
 
 describe("ConnectionTrace stop", () => {
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
     pendingStart = undefined;
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -101,7 +120,14 @@ describe("ConnectionTrace stop", () => {
     await act(async () => {
       root.render(
         <QueryClientProvider client={new QueryClient()}>
-          <ConnectionTrace id="c1" />
+          <ConnectionTrace
+            id="c1"
+            visible
+            client={createOperationsApiClient({ baseUrl: "" })}
+            onEditor={vi.fn()}
+            href={(id) => "?traceSession=" + id}
+            onSelect={vi.fn()}
+          />
         </QueryClientProvider>,
       );
     });
@@ -113,9 +139,13 @@ describe("ConnectionTrace stop", () => {
     await click("Start");
     await click("Stop");
 
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).endsWith("/result")),
+    ).toBe(false);
     expectStopSent();
     expect(container.querySelector('[role="alert"]')).toBeNull();
     await unmount();
+    expect(fetchMock.mock.calls.filter(([url]) => url === STOP_URL)).toHaveLength(1);
   });
 
   it("stops a running trace when the page unmounts", async () => {

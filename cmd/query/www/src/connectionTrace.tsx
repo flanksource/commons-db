@@ -1,18 +1,33 @@
+import {
+  SessionsCatalog,
+  SqlServerTraceView,
+  isSessionTerminal,
+} from "@flanksource/clicky-ui";
 import { browserBaseUrl, useInspection } from "@flanksource/clicky-ui/profiles";
 import { useState } from "react";
 import { emptyTraceFilters, type TraceFilters } from "./connectionTraceApi";
 import { TraceFilterFields } from "./connectionTraceFilters";
-import { TraceTable } from "./connectionTraceTable";
+import { TraceTable, traceLink, type TraceHost } from "./connectionTraceTable";
 import { useTraceSession } from "./useTraceSession";
 
 /** Owns one SQL Server trace session and tears it down with its connection view. */
+type ConnectionTraceProps = TraceHost & {
+  defaultDatabase?: string;
+  selected?: string | undefined;
+  href: (id?: string) => string;
+  onSelect: (id?: string) => void;
+  visible: boolean;
+};
 export function ConnectionTrace({
   id,
+  client,
   defaultDatabase,
-}: {
-  id: string;
-  defaultDatabase?: string;
-}) {
+  selected,
+  href,
+  onSelect,
+  onEditor,
+  visible,
+}: ConnectionTraceProps) {
   const [filters, setFilters] = useState<TraceFilters>(() =>
     emptyTraceFilters(defaultDatabase ?? ""),
   );
@@ -20,64 +35,111 @@ export function ConnectionTrace({
     cacheKey: "connection-browser-inspection",
     id,
     baseUrl: browserBaseUrl(id),
-    enabled: true,
+    enabled: visible,
     database: "",
     fallbackDatabase: defaultDatabase ?? "",
     target: "",
   });
-  const trace = useTraceSession(id);
+  const trace = useTraceSession(id, selected, onSelect);
   const { state, error, sessionID, hasActiveSession } = trace;
-  const busy =
-    state === "starting" || state === "running" || state === "stopping";
-  const canStart = !busy && !hasActiveSession;
-  const canStop = state === "starting" || hasActiveSession;
-  return (
-    <div className="flex min-h-[32rem] flex-col gap-3 rounded-xl border bg-card p-4">
-      <div className="flex flex-wrap items-end gap-3">
-        <TraceFilterFields
-          filters={filters}
-          onChange={(change) => setFilters((current) => ({ ...current, ...change }))}
-          disabled={busy}
-          inspection={inspection}
-        />
+  const { session } = trace;
+  if (!visible) return null;
+  const busy = state === "starting" || state === "stopping" || hasActiveSession;
+  const config = (
+    <div className="flex flex-wrap items-end gap-3">
+      <TraceFilterFields
+        filters={filters}
+        onChange={(change) =>
+          setFilters((current) => ({ ...current, ...change }))
+        }
+        disabled={busy}
+        inspection={inspection}
+      />
+      <button
+        className="h-8 rounded-md bg-primary px-4 text-sm text-primary-foreground disabled:opacity-50"
+        disabled={busy}
+        onClick={() => void trace.start(filters)}
+      >
+        Start
+      </button>
+      {busy && !session && (
         <button
-          className="h-8 rounded-md bg-primary px-4 text-sm text-primary-foreground disabled:opacity-50"
-          disabled={!canStart}
-          onClick={() => void trace.start(filters)}
-        >
-          Start
-        </button>
-        <button
-          className="h-8 rounded-md border px-4 text-sm disabled:opacity-50"
-          disabled={!canStop}
+          disabled={state === "stopping"}
           onClick={() => void trace.stop()}
         >
           Stop
         </button>
-        {state === "error" && hasActiveSession ? (
-          <button
-            className="h-8 rounded-md border px-4 text-sm"
-            onClick={trace.retryPolling}
-          >
-            Retry polling
-          </button>
-        ) : null}
-      </div>
-      <div className="flex items-center gap-2 text-sm">
-        <span className="font-medium capitalize">{state}</span>
-        {sessionID ? (
-          <span className="text-muted-foreground">Session {sessionID}</span>
-        ) : null}
-      </div>
-      {error ? (
-        <div
-          role="alert"
-          className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
-        >
+      )}
+    </div>
+  );
+  return (
+    <div className="flex h-[calc(100dvh-14rem)] min-h-80 min-w-0 flex-col gap-2 text-sm">
+      {error && (
+        <div role="alert" className="text-destructive">
           {error}
+          {sessionID && (
+            <button className="ml-2 underline" onClick={trace.retryPolling}>
+              Retry polling
+            </button>
+          )}
         </div>
-      ) : null}
-      <TraceTable rows={trace.rows} idle={state === "idle"} />
+      )}
+      {sessionID && !hasActiveSession && (
+        <button className="self-start text-xs underline" onClick={trace.clear}>
+          All connection traces
+        </button>
+      )}
+      {!sessionID ? (
+        <>
+          {config}
+          <h3 className="font-medium">Recorded traces</h3>
+          <SessionsCatalog
+            client={client}
+            renderLink={traceLink}
+            lockedValues={{ profile: `connection-${id}-sql-xevent` }}
+            title="Connection traces"
+            getRowDetailHref={href}
+            urlState={{ prefix: "captures" }}
+          />
+        </>
+      ) : session ? (
+        <>
+          <details>
+            <summary className="cursor-pointer text-xs">
+              Capture settings
+            </summary>
+            {config}
+          </details>
+          <SqlServerTraceView
+            session={session}
+            getSessionHref={href}
+            onStop={() => void trace.stop()}
+            onExtend={(ms) => void trace.extend(ms)}
+            onRestart={trace.clear}
+            pendingAction={
+              state === "stopping" && !isSessionTerminal(session.state)
+                ? "stop"
+                : null
+            }
+          >
+            <TraceTable
+              session={session}
+              client={client}
+              id={id}
+              onEditor={onEditor}
+            />
+          </SqlServerTraceView>
+        </>
+      ) : (
+        !error && (
+          <p>
+            Loading trace…{" "}
+            {hasActiveSession && (
+              <button onClick={() => void trace.stop()}>Stop</button>
+            )}
+          </p>
+        )
+      )}
     </div>
   );
 }
