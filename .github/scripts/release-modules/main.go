@@ -31,6 +31,11 @@ var modules = []moduleSpec{
 		dependencies: []string{"github.com/flanksource/commons-db"},
 	},
 	{
+		file:         "git/comments/go.mod",
+		module:       "github.com/flanksource/commons-db/git/comments",
+		dependencies: []string{"github.com/flanksource/commons-db"},
+	},
+	{
 		file:   "recordstore/parquet/go.mod",
 		module: "github.com/flanksource/commons-db/recordstore/parquet",
 		dependencies: []string{

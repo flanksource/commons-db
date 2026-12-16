@@ -60,7 +60,11 @@ func commitInIndex(ctx context.Context, mirror, base string, request ChangeReque
 	if err := os.Mkdir(index.tree, 0o755); err != nil {
 		return "", fmt.Errorf("create scratch work tree: %w", err)
 	}
-	if _, err := index.run(ctx, nil, "read-tree", "--end-of-options", base); err != nil {
+	read := []string{"read-tree", "--empty"}
+	if base != "" {
+		read = []string{"read-tree", "--end-of-options", base}
+	}
+	if _, err := index.run(ctx, nil, read...); err != nil {
 		return "", err
 	}
 	if err := index.stage(ctx, request.Files); err != nil {
@@ -69,6 +73,10 @@ func commitInIndex(ctx context.Context, mirror, base string, request ChangeReque
 	tree, err := index.run(ctx, nil, "write-tree")
 	if err != nil {
 		return "", err
+	}
+	if base == "" {
+		return run(ctx, command{dir: mirror, env: append(baseEnv(), identity...), stdin: []byte(cleanupWhitespace(request.Message)),
+			args: []string{"commit-tree", "-F", "-", "--end-of-options", tree}})
 	}
 	baseTree, err := run(ctx, command{dir: mirror, args: []string{"rev-parse", "--verify", "--end-of-options", base + "^{tree}"}})
 	if err != nil {
