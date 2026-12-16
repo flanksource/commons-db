@@ -29,7 +29,7 @@ require (
 	github.com/exaring/otelpgx v0.11.1
 	github.com/fergusstrange/embedded-postgres v1.34.0
 	github.com/flanksource/clicky v1.21.115-0.20261213115755-a97c8eaf54ad
-	github.com/flanksource/commons v1.65.0
+	github.com/flanksource/commons v1.67.0
 	github.com/flanksource/deps v1.0.53
 	github.com/flanksource/deps/start v1.0.53
 	github.com/flanksource/gomplate/v4 v4.0.6
