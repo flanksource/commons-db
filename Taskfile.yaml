@@ -95,6 +95,13 @@ tasks:
     cmds:
       - go generate .
 
+  git-comments:build:
+    cmds: [make -C git/comments build]
+  git-comments:lint:
+    cmds: [make -C git/comments lint]
+  git-comments:test:
+    cmds: [make -C git/comments test]
+
   recordstore:build:
     desc: Build the recordstore Go module
     cmds:
