@@ -14,3 +14,5 @@ specs/
 out.*
 /docs/plans/
 dist/
+*.html
+/docs/public/diagrams/.render-cache.json
