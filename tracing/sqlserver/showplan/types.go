@@ -220,6 +220,13 @@ func (s *PlanStatement) HasActuals() bool {
 	return s != nil && s.Root != nil && s.Root.Actual != nil
 }
 
+func (op *PlanOperator) estimatedTotalRows() float64 {
+	if op.Actual != nil && !op.Estimate.Parallel && op.Actual.Executions > 1 {
+		return op.Estimate.Rows * float64(op.Actual.Executions)
+	}
+	return op.Estimate.Rows
+}
+
 // rowEstimateSkew is how far actual rows diverged from the estimate, as a
 // factor >= 1, or 0 when there is nothing to compare. A large skew is why the
 // optimizer picked the plan it did.
@@ -231,8 +238,9 @@ func (op *PlanOperator) rowEstimateSkew() float64 {
 	if actual <= 0 {
 		return 0
 	}
-	if actual > op.Estimate.Rows {
-		return actual / op.Estimate.Rows
+	estimated := op.estimatedTotalRows()
+	if actual > estimated {
+		return actual / estimated
 	}
-	return op.Estimate.Rows / actual
+	return estimated / actual
 }

@@ -2,6 +2,7 @@ package showplan
 
 import (
 	"fmt"
+	"iter"
 	"strings"
 )
 
@@ -74,11 +75,37 @@ func parseImplicitConvert(detail string) *ImplicitConvert {
 	return c
 }
 
+func punctuation(s string) iter.Seq2[int, byte] {
+	return func(yield func(int, byte) bool) {
+		bracketed := false
+		for i := 0; i < len(s); i++ {
+			if bracketed {
+				if s[i] == ']' {
+					if i+1 < len(s) && s[i+1] == ']' {
+						i++
+					} else {
+						bracketed = false
+					}
+				}
+				continue
+			}
+			switch s[i] {
+			case '[':
+				bracketed = true
+			case '(', ')', ',':
+				if !yield(i, s[i]) {
+					return
+				}
+			}
+		}
+	}
+}
+
 // splitTopLevel splits s at the commas outside any parentheses.
 func splitTopLevel(s string) []string {
 	var out []string
 	depth, start := 0, 0
-	for i, r := range s {
+	for i, r := range punctuation(s) {
 		switch r {
 		case '(':
 			depth++
@@ -121,7 +148,7 @@ func (d PlanDiagnostic) Fix(statement string) DiagnosticFix {
 		index := *d.Index
 		index.Impact = 0
 		definition := MissingIndexText(index)
-		return DiagnosticFix{Key: "index|" + strings.ToLower(definition), Message: "missing index: " + definition}
+		return DiagnosticFix{Key: "index|" + strings.ToLower(index.Database+"|"+definition), Message: "missing index: " + definition}
 	case d.Warning != nil && d.Warning.Kind == "PlanAffectingConvert":
 		expression := convertExpression(d.Warning.Detail)
 		return DiagnosticFix{Key: "convert|" + strings.ToLower(expression), Message: warningText(PlanWarning{Kind: d.Warning.Kind, Detail: expression})}
@@ -146,7 +173,7 @@ func convertExpression(detail string) string {
 		expression = detail
 	}
 	depth := 0
-	for i, r := range expression {
+	for i, r := range punctuation(expression) {
 		switch r {
 		case '(':
 			depth++
@@ -185,8 +212,8 @@ func operatorDiagnostics(op *PlanOperator) []PlanDiagnostic {
 	if op.Object != "" {
 		if skew := op.rowEstimateSkew(); skew >= skewThreshold {
 			out = append(out, PlanDiagnostic{Kind: DiagnosticEstimateSkew, Operator: label, Table: op.Table, Message: fmt.Sprintf("estimate off %.0fx (est %s, actual %s)",
-				skew, formatRows(op.Estimate.Rows), groupDigits(op.Actual.Rows)),
-				Estimate: &RowEstimate{Estimated: op.Estimate.Rows, Actual: op.Actual.Rows, Factor: skew}})
+				skew, formatRows(op.estimatedTotalRows()), groupDigits(op.Actual.Rows)),
+				Estimate: &RowEstimate{Estimated: op.estimatedTotalRows(), Actual: op.Actual.Rows, Factor: skew}})
 		}
 	}
 	for _, w := range op.Warnings {
