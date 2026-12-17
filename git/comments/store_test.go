@@ -44,6 +44,51 @@ var _ = Describe("comment stream", func() {
 		root = comments.Comment{ID: "thread", TenantID: "tenant", Target: comments.Target{ScopeURI: "oipa://example", URI: "oipa://example/requirements/1", Kind: "requirement"}, Version: 1, Status: "open", Phase: comments.Active, CreatedAt: time.Now().UTC()}
 		event = comments.Event{CommentID: root.ID, Kind: "created", At: root.CreatedAt}
 	})
+	It("attributes Git commits to the thread author, reply author and reviewer", func(ctx SpecContext) {
+		log := func() string { return cmd("log", "-1", "--format=format:%an <%ae>%n%s%n%b", opt.Branch) }
+		root.Author = comments.Actor{Kind: "user", ID: "ada@example.org", Label: "Ada Lovelace"}
+		root.Body = "Please review.\n\nCheck the limits."
+		event.Actor = comments.Actor{Kind: "user", ID: "importer"}
+		_, err := store.Create(ctx, root, "req", "hash", event)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(log()).To(Equal("Ada Lovelace <ada@example.org>\ncomments: created thread\nPlease review.\n\nCheck the limits.\n"))
+
+		agent := comments.Actor{Kind: "agent", ID: "codex:session-1", Label: "Review Model"}
+		_, err = store.Mutate(ctx, root.TenantID, root.ID, 1, func(r comments.Comment) (comments.Change, error) {
+			r.Version++
+			event.Kind, event.Actor = "reply", agent
+			return comments.Change{Comment: r, Event: event, Message: &comments.Message{
+				ID: "answer", Author: agent, Body: "Confirmed.\x1e\x00",
+			}}, nil
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(log()).To(MatchRegexp(`^Review Model <agent-[a-f0-9]+@git\.invalid>\ncomments: reply thread\nConfirmed\.\\x1e\\x00\n$`))
+
+		_, err = store.Mutate(ctx, root.TenantID, root.ID, 2, func(r comments.Comment) (comments.Change, error) {
+			r.Version++
+			event.Kind, event.Actor = "resolve", comments.Actor{Kind: "user", ID: "grace"}
+			return comments.Change{Comment: r, Event: event}, nil
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(log()).To(MatchRegexp(`^grace <user-[a-f0-9]+@git\.invalid>\ncomments: resolve thread\n$`))
+	})
+	It("credits each author once in a batched import", func(ctx SpecContext) {
+		Expect(store.Transaction(ctx, func(tx *comments.Store) error {
+			for i, id := range []string{"first", "second", "third"} {
+				root.ID, root.Body, event.CommentID = id, id, id
+				root.Author = comments.Actor{Kind: "user", ID: "ada@example.org", Label: "Ada"}
+				if i > 0 {
+					root.Author = comments.Actor{Kind: "user", ID: "grace@example.org", Label: "Grace"}
+				}
+				if _, err := tx.Create(ctx, root, id, id, event); err != nil {
+					return err
+				}
+			}
+			return nil
+		})).To(Succeed())
+		Expect(cmd("log", "-1", "--format=format:%an <%ae>%n%B", opt.Branch)).To(Equal(
+			"Ada <ada@example.org>\ncomments: batch 3 events\n\nfirst\n\nsecond\n\nthird\n\nCo-authored-by: Grace <grace@example.org>\n"))
+	})
 	It("shares a stale read across requests, advances from Git and guards writes", func(ctx SpecContext) {
 		_, err := store.Create(ctx, root, "request", "hash", event)
 		Expect(err).NotTo(HaveOccurred())

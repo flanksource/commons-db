@@ -35,11 +35,13 @@ A thread can be retargeted within its original scope. Mutate rejects changes to 
 
 Each blob operation outside a transaction publishes separately.
 
+Git records the comment or reply author and puts the new text in the commit body. Edits and review actions use the acting reviewer. The name comes from the display label or actor ID. User IDs that are email addresses supply the Git email. Other identities use a stable address under `git.invalid` derived from the actor kind and ID. Agent sessions therefore show the model name without exposing the session ID in the email. A batch credits its first author and lists additional authors in Git co-author trailers. Resource writes without a comment event use the service identity.
+
 ## Inspection and recovery
 
 ```sh
 git fetch origin refs/heads/review/comments:refs/remotes/origin/review/comments
-git log --oneline FETCH_HEAD
+git log --format=full FETCH_HEAD
 git show FETCH_HEAD:manifest.json
 git bundle create comments.bundle refs/remotes/origin/review/comments
 ```
