@@ -87,6 +87,24 @@ var _ = Describe("comment stream", func() {
 		Expect(os.Rename(dir, filepath.Join(GinkgoT().TempDir(), "offline"))).To(Succeed())
 		Expect(reader.Get(ctx, "tenant", root.ID)).To(Equal(root))
 	})
+	It("advances over a record separator in a commit subject", func(ctx SpecContext) {
+		_, err := store.Create(ctx, root, "req", "hash", event)
+		Expect(err).NotTo(HaveOccurred())
+		opt.Reads = comments.NewReadCache(nil)
+		reader, err := comments.New(opt)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(reader.Get(ctx, "tenant", root.ID)).To(Equal(root))
+		event.Kind = "edited\x1eextra"
+		_, err = store.Mutate(ctx, "tenant", root.ID, 1, func(r comments.Comment) (comments.Change, error) {
+			r.Version++
+			return comments.Change{Comment: r, Event: event}, nil
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(reader.Transaction(ctx, func(tx *comments.Store) error {
+			Expect(tx.Get(ctx, "tenant", root.ID)).To(HaveField("Version", int64(2)))
+			return nil
+		})).To(Succeed())
+	})
 	It("advances quoted thread and attachment paths and detects deleted blobs", func(ctx SpecContext) {
 		root.ID = "a\"b\t "
 		event.CommentID = root.ID

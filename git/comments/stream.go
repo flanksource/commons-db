@@ -295,20 +295,24 @@ func (s *stream) commit(ctx context.Context, base *snapshot, tx *transaction) er
 				next.files[f.Path] = f.Content
 			}
 		}
-		s.mu.Lock()
-		if previous := s.current.Load(); previous == nil || previous.sha == tip.sha {
-			s.current.Store(next)
-			if err := s.observe(context.WithoutCancel(ctx), next); err != nil {
-				slog.Warn("Git discussion committed but cache observation failed", "sha", sha, "error", err)
-			}
-		} else if previous.sha != sha {
-			s.current.Store(nil)
-		}
-		s.mu.Unlock()
+		s.publish(ctx, tip.sha, next)
 		return nil
 	}
 	return ErrConflict
 }
+
+func (s *stream) publish(ctx context.Context, parent string, next *snapshot) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if previous := s.current.Load(); previous != nil && previous.sha != parent {
+		return
+	}
+	s.current.Store(next)
+	if err := s.observe(context.WithoutCancel(ctx), next); err != nil {
+		slog.Warn("Git discussion committed but cache observation failed", "sha", next.sha, "error", err)
+	}
+}
+
 func (s *stream) unchanged(ctx context.Context, base, tip *snapshot, path string) (bool, error) {
 	a, exists, err := s.content(ctx, base, path)
 	if err != nil {
@@ -344,7 +348,8 @@ func (t *transaction) subject() string {
 		return fmt.Sprintf("comments: batch %d events", len(t.events))
 	}
 	e := t.events[0].event
-	return "comments: " + e.Kind + " " + e.CommentID
+	// Cache.Log uses ASCII RS to delimit commits.
+	return "comments: " + strings.ReplaceAll(e.Kind+" "+e.CommentID, "\x1e", `\x1e`)
 }
 func (t *transaction) prepare(tip *snapshot) ([]git.FileChange, error) {
 	m, err := tip.manifest()
