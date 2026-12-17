@@ -23,13 +23,14 @@ type localStore struct {
 // WithPrivateLocalWrites limits newly created local directories and files to
 // the owner. Object stores retain their configured access controls.
 func WithPrivateLocalWrites(store Store) Store {
-	local, ok := store.(*localStore)
-	if !ok {
+	switch store := store.(type) {
+	case *prefixStore:
+		return &prefixStore{store: WithPrivateLocalWrites(store.store), prefix: store.prefix}
+	case *localStore:
+		return &localStore{root: store.root, private: true}
+	default:
 		return store
 	}
-	private := *local
-	private.private = true
-	return &private
 }
 
 // Local returns a Store over the directory root, which is created on the first write.

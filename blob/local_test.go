@@ -52,6 +52,21 @@ func TestPrivateLocalWritesAreReadableByTheOwnerOnly(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o600), mode("shared.txt"), "a private write narrows an existing file")
 }
 
+func TestPrivateLocalWritesApplyThroughAPrefix(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "blobs")
+	store, err := Open(ctx, Config{Path: root, Prefix: "logs"})
+	require.NoError(t, err)
+	require.NoError(t, WithPrivateLocalWrites(store).Write(ctx, "job.txt", strings.NewReader("private")))
+	info, err := os.Stat(filepath.Join(root, "logs", "job.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	require.NoError(t, store.Write(ctx, "shared.txt", strings.NewReader("shared")))
+	info, err = os.Stat(filepath.Join(root, "logs", "shared.txt"))
+	require.NoError(t, err)
+	assert.NotEqual(t, os.FileMode(0o600), info.Mode().Perm(), "the original store keeps its modes")
+}
+
 func TestLocalRefusesSymlinksThatEscapeItsRoot(t *testing.T) {
 	ctx := context.Background()
 	root, outside := t.TempDir(), t.TempDir()
