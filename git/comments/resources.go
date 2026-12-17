@@ -62,6 +62,7 @@ func facet(values []string, value string) bool {
 	in, ex := SplitFacet(values)
 	return (len(in) == 0 || slices.Contains(in, value)) && !slices.Contains(ex, value)
 }
+
 // regionSelector inspects raw fields only, so any valid JSON selector decodes.
 func regionSelector(selector json.RawMessage) (bool, error) {
 	if !bytes.HasPrefix(bytes.TrimSpace(selector), []byte("{")) {
