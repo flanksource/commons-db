@@ -31,7 +31,7 @@ The root manifest.json contains format git-comments, version 1 and tenants index
 | `reads/<actor digest>/<id>.json` | ReadMarker for the actor's kind and ID, separated by a zero byte before hashing |
 | `attachments/<id>` | Raw attachment bytes |
 
-A thread's path stays stable when it is retargeted. The scope URI selects a collection and the target URI selects a resource. The supported facets are file, image and page. The host interprets selector JSON and source revisions. Use a target prefix to find domain-specific resources such as requirements.
+A thread can be retargeted within its original scope. Mutate rejects changes to the scope URI with ErrInvalid so historical events stay in the same collection. The target URI selects a resource. The supported facets are file, image and page. The host interprets selector JSON and source revisions. Use a target prefix to find domain-specific resources such as requirements.
 
 Each blob operation outside a transaction publishes separately.
 
@@ -53,6 +53,12 @@ git -C recovered.git show refs/heads/review/comments:manifest.json
 ```
 
 Use a single authoritative remote. Never merge configuration branches into the comments branch.
+
+## Cached reads
+
+Create one process-wide `reads := comments.NewReadCache(time.Now)` and pass `Reads: reads, Namespace: tenant` in each request's options. Authorize every request before opening the store. Up to 32 branch projections are shared within a namespace, repository credential identity and branch. Omitting Reads checks Git on every read.
+
+Clicky SWR keeps the branch tip fresh for five seconds. During the next minute a read returns the last snapshot and starts one background refresh with a 30-second timeout. Expired reads and transactions consult Git synchronously. A refresh walks the linear commit log and reads changed paths at the new tip. Rewritten history and missing branches cause errors. A successful write updates the shared projection immediately.
 
 Anyone with Git read access can see retained history, including deleted content, attachments and read markers. Use a dedicated private repository for different access or retention requirements. Tenant paths only separate application queries.
 

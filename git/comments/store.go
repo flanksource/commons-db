@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 type request struct {
@@ -15,7 +16,7 @@ type request struct {
 }
 
 func valid(id string) bool {
-	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, "/\\\x00\r\n")
+	return id != "" && utf8.ValidString(id) && id != "." && id != ".." && !strings.ContainsAny(id, "/\\\x00\r\n")
 }
 func threadPath(tenant, id string) string { return prefix(tenant) + "threads/" + id + ".json" }
 func eventPath(tenant string, n int64) string {
@@ -51,7 +52,10 @@ func (s *Store) write(ctx context.Context, fn func(*Store) error) error {
 	return s.Transaction(ctx, func(tx *Store) error { return fn(tx) })
 }
 func (s *Store) Create(ctx context.Context, root Comment, key, hash string, e Event) (out Comment, err error) {
-	if key == "" || hash == "" || root.Version != 1 {
+	if key == "" || hash == "" || !utf8.ValidString(key) || !utf8.ValidString(hash) {
+		return out, ErrInvalid
+	}
+	if root.Version != 1 || !valid(root.ID) || !utf8.ValidString(root.TenantID) {
 		return out, ErrInvalid
 	}
 	path := prefix(root.TenantID) + "requests/" + digest(key) + ".json"
@@ -100,15 +104,16 @@ func (s *Store) Mutate(ctx context.Context, tenant, id string, expected int64, f
 		if root.Version != expected {
 			return ErrConflict
 		}
+		originalMessages := slices.Clone(root.Messages)
 		change, err := fn(root)
 		if err != nil {
 			return err
 		}
 		out = change.Comment
-		if out.Version != expected+1 || out.TenantID != tenant || out.ID != id {
+		if out.Version != expected+1 || out.TenantID != tenant || out.ID != id || out.Target.ScopeURI != root.Target.ScopeURI {
 			return ErrInvalid
 		}
-		if out.Messages, err = applyMessages(out.Messages, change); err != nil {
+		if out.Messages, err = applyMessages(originalMessages, change); err != nil {
 			return err
 		}
 		if change.Attachment != nil {
@@ -121,8 +126,10 @@ func (s *Store) Mutate(ctx context.Context, tenant, id string, expected int64, f
 	}
 	return out, nil
 }
-func applyMessages(messages []Message, change Change) ([]Message, error) {
-	messages = slices.Clone(messages)
+
+// applyMessages validates deletions against the messages before the mutation callback ran.
+func applyMessages(original []Message, change Change) ([]Message, error) {
+	messages := slices.Clone(change.Comment.Messages)
 	for _, m := range change.EditMessages {
 		i := slices.IndexFunc(messages, func(x Message) bool { return x.ID == m.ID })
 		if i < 0 {
@@ -131,10 +138,11 @@ func applyMessages(messages []Message, change Change) ([]Message, error) {
 		messages[i] = m
 	}
 	if id := change.DeleteMessageID; id != "" {
-		n := len(messages)
-		if messages = slices.DeleteFunc(messages, func(x Message) bool { return x.ID == id }); len(messages) == n {
+		matches := func(x Message) bool { return x.ID == id }
+		if !slices.ContainsFunc(original, matches) {
 			return nil, fmt.Errorf("%w: message %s of comment %s", ErrNotFound, id, change.Comment.ID)
 		}
+		messages = slices.DeleteFunc(messages, matches)
 	}
 	if change.Message != nil {
 		messages = append(messages, *change.Message)
@@ -142,6 +150,18 @@ func applyMessages(messages []Message, change Change) ([]Message, error) {
 	return messages, nil
 }
 func (s *Store) Events(ctx context.Context, tenant, scope string, after int64, limit int) ([]Event, error) {
+	return s.events(ctx, tenant, &scope, after, limit)
+}
+
+// TenantEvents reads the tenant's sequence across all scopes for background consumers.
+func (s *Store) TenantEvents(ctx context.Context, tenant string, after int64, limit int) ([]Event, error) {
+	if tenant == "" || after < 0 || limit <= 0 {
+		return nil, ErrInvalid
+	}
+	return s.events(ctx, tenant, nil, after, limit)
+}
+
+func (s *Store) events(ctx context.Context, tenant string, scope *string, after int64, limit int) ([]Event, error) {
 	v, err := s.view(ctx)
 	if err != nil {
 		return nil, err
@@ -160,11 +180,15 @@ func (s *Store) Events(ctx context.Context, tenant, scope string, after int64, l
 		if e.Sequence != n {
 			return nil, fmt.Errorf("invalid event sequence %d at %d", e.Sequence, n)
 		}
+		if scope == nil {
+			events = append(events, e)
+			continue
+		}
 		thread, err := v.thread(tenant, e.CommentID)
 		if err != nil {
 			return nil, err
 		}
-		if thread.Target.ScopeURI == scope {
+		if thread.Target.ScopeURI == *scope {
 			events = append(events, e)
 		}
 	}
