@@ -329,6 +329,12 @@ var _ = Describe("comment stream", func() {
 		Expect(store.Get(ctx, "tenant", root.ID)).To(Equal(root))
 	})
 
+	DescribeTable("rejects invalid UTF-8 request fields before publishing", func(ctx SpecContext, key, hash string) {
+		_, err := store.Create(ctx, root, key, hash, event)
+		Expect(err).To(MatchError(comments.ErrInvalid))
+		Expect(cmd("for-each-ref")).To(BeEmpty())
+	}, Entry("key", "request\xff", "hash"), Entry("hash", "request", "hash\xff"))
+
 	It("rejects invalid UTF-8 thread IDs before deriving Git paths", func(ctx SpecContext) {
 		root.ID = "thread\xff"
 		event.CommentID = root.ID

@@ -52,7 +52,10 @@ func (s *Store) write(ctx context.Context, fn func(*Store) error) error {
 	return s.Transaction(ctx, func(tx *Store) error { return fn(tx) })
 }
 func (s *Store) Create(ctx context.Context, root Comment, key, hash string, e Event) (out Comment, err error) {
-	if key == "" || hash == "" || root.Version != 1 || !valid(root.ID) || !utf8.ValidString(root.TenantID) {
+	if key == "" || hash == "" || !utf8.ValidString(key) || !utf8.ValidString(hash) {
+		return out, ErrInvalid
+	}
+	if root.Version != 1 || !valid(root.ID) || !utf8.ValidString(root.TenantID) {
 		return out, ErrInvalid
 	}
 	path := prefix(root.TenantID) + "requests/" + digest(key) + ".json"
