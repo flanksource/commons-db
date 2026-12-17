@@ -77,6 +77,11 @@ func ExplainPlan(ctx context.Context, sqlDB *sql.DB, req ExplainRequest) (plan s
 		discard = req.Database != ""
 	}()
 
+	// req.SQL is the caller's whole statement, planned by design: values reach it
+	// only as bound Args, never interpolated. CodeQL's go/sql-injection alert here
+	// (alert 153) is that intended boundary and must be dismissed in the Security
+	// tab — an inline codeql comment does not suppress go alerts. SHOWPLAN keeps
+	// it from executing, and scanShowplanRows fails loudly if it ever does.
 	rows, err := conn.QueryContext(ctx, req.SQL, req.Args...)
 	if err != nil {
 		return "", fmt.Errorf("run plan: %w", err)
