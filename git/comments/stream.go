@@ -74,6 +74,8 @@ type transaction struct {
 type pending struct {
 	tenant string
 	event  Event
+	author Actor
+	body   string
 }
 type cursor struct {
 	ID   string `json:"id"`
@@ -280,7 +282,7 @@ func (s *stream) commit(ctx context.Context, base *snapshot, tx *transaction) er
 		if err != nil {
 			return err
 		}
-		sha, err := s.push(ctx, tip.sha, changes, tx.subject())
+		sha, err := s.push(ctx, tip.sha, changes, tx)
 		if errors.Is(err, git.ErrBaseMoved) || errors.Is(err, git.ErrBranchExists) {
 			continue
 		}
@@ -348,8 +350,7 @@ func (t *transaction) subject() string {
 		return fmt.Sprintf("comments: batch %d events", len(t.events))
 	}
 	e := t.events[0].event
-	// Cache.Log uses ASCII RS to delimit commits.
-	return "comments: " + strings.ReplaceAll(e.Kind+" "+e.CommentID, "\x1e", `\x1e`)
+	return "comments: " + e.Kind + " " + e.CommentID
 }
 func (t *transaction) prepare(tip *snapshot) ([]git.FileChange, error) {
 	m, err := tip.manifest()
@@ -381,8 +382,8 @@ func (t *transaction) prepare(tip *snapshot) ([]git.FileChange, error) {
 	}
 	return files, nil
 }
-func (s *stream) push(ctx context.Context, base string, files []git.FileChange, msg string) (string, error) {
-	author := git.Signature{Name: "Git comments", Email: "comments@git.invalid"}
+func (s *stream) push(ctx context.Context, base string, files []git.FileChange, tx *transaction) (string, error) {
+	author, msg := tx.commitMetadata()
 	if base == "" {
 		return s.Cache.CreateOrphan(ctx, s.Repository, git.OrphanOptions{Branch: s.Branch, Author: author, Message: msg, Files: files})
 	}

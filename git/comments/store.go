@@ -74,7 +74,7 @@ func (s *Store) Create(ctx context.Context, root Comment, key, hash string, e Ev
 		if _, exists := tx.tx.files[threadPath(root.TenantID, root.ID)]; exists {
 			return ErrConflict
 		}
-		if err := tx.tx.save(root, e); err != nil {
+		if err := tx.tx.save(root, pending{event: e, author: root.Author, body: root.Body}); err != nil {
 			return err
 		}
 		out = root
@@ -85,14 +85,19 @@ func (s *Store) Create(ctx context.Context, root Comment, key, hash string, e Ev
 	}
 	return out, nil
 }
-func (tx *transaction) save(root Comment, e Event) error {
+func (tx *transaction) save(root Comment, item pending) error {
+	e := item.event
 	if !valid(root.ID) || root.TenantID == "" || root.Target.ScopeURI == "" || root.Target.URI == "" || root.ID != e.CommentID || e.Kind == "" || (root.Phase == Final) != (root.Outcome != nil) {
 		return ErrInvalid
 	}
 	if err := tx.set(threadPath(root.TenantID, root.ID), root); err != nil {
 		return err
 	}
-	tx.events = append(tx.events, pending{root.TenantID, e})
+	item.tenant = root.TenantID
+	if item.author.ID == "" {
+		item.author = e.Actor
+	}
+	tx.events = append(tx.events, item)
 	return nil
 }
 func (s *Store) Mutate(ctx context.Context, tenant, id string, expected int64, fn func(Comment) (Change, error)) (out Comment, err error) {
@@ -119,7 +124,20 @@ func (s *Store) Mutate(ctx context.Context, tenant, id string, expected int64, f
 		if change.Attachment != nil {
 			out.Attachments = append(out.Attachments, *change.Attachment)
 		}
-		return tx.tx.save(out, change.Event)
+		item := pending{event: change.Event}
+		switch {
+		case change.Message != nil:
+			item.author, item.body = change.Message.Author, change.Message.Body
+		case len(change.EditMessages) > 0:
+			var bodies []string
+			for _, edit := range change.EditMessages {
+				bodies = append(bodies, edit.Body)
+			}
+			item.body = strings.Join(bodies, "\n\n")
+		case out.Body != root.Body:
+			item.body = out.Body
+		}
+		return tx.tx.save(out, item)
 	})
 	if err != nil {
 		return Comment{}, err
