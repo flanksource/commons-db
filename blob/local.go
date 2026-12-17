@@ -16,7 +16,21 @@ import (
 )
 
 type localStore struct {
-	root string
+	root    string
+	private bool
+}
+
+// WithPrivateLocalWrites limits newly created local directories and files to
+// the owner. Object stores retain their configured access controls.
+func WithPrivateLocalWrites(store Store) Store {
+	switch store := store.(type) {
+	case *prefixStore:
+		return &prefixStore{store: WithPrivateLocalWrites(store.store), prefix: store.prefix}
+	case *localStore:
+		return &localStore{root: store.root, private: true}
+	default:
+		return store
+	}
 }
 
 // Local returns a Store over the directory root, which is created on the first write.
@@ -46,7 +60,11 @@ func (s *localStore) Write(ctx context.Context, key string, r io.Reader) (retErr
 	if err := validateKey(key); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(s.root, 0o755); err != nil {
+	dirMode := fs.FileMode(0o755)
+	if s.private {
+		dirMode = 0o700
+	}
+	if err := os.MkdirAll(s.root, dirMode); err != nil {
 		return fmt.Errorf("create blob directory %s: %w", s.root, err)
 	}
 	root, err := s.open()
@@ -55,7 +73,7 @@ func (s *localStore) Write(ctx context.Context, key string, r io.Reader) (retErr
 	}
 	defer root.Close()
 	if dir := path.Dir(key); dir != "." {
-		if err := root.MkdirAll(dir, 0o755); err != nil {
+		if err := root.MkdirAll(dir, dirMode); err != nil {
 			return fmt.Errorf("write blob %s: %w", key, err)
 		}
 	}
@@ -65,6 +83,9 @@ func (s *localStore) Write(ctx context.Context, key string, r io.Reader) (retErr
 		mode = existing.Mode().Perm()
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("stat blob %s: %w", key, err)
+	}
+	if s.private {
+		mode = 0o600
 	}
 	temp := path.Join(path.Dir(key), ".blob-"+rand.Text())
 	file, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
