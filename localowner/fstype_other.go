@@ -3,6 +3,6 @@
 
 //go:build !linux && !darwin
 
-package owner
+package localowner
 
 func filesystemName(string) (string, error) { return "", nil }

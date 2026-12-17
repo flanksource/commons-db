@@ -1,6 +1,6 @@
 // The filesystem type of a directory on Linux, named from statfs's magic
 // number.
-package owner
+package localowner
 
 import (
 	"fmt"
