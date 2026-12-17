@@ -65,6 +65,7 @@ func (v *snapshot) index() {
 
 type transaction struct {
 	*snapshot
+	base    map[string][]byte
 	changes map[string]git.FileChange
 	events  []pending
 }
@@ -196,7 +197,11 @@ func (t *transaction) set(path string, value any) error {
 	return nil
 }
 func (t *transaction) stage(f git.FileChange) {
-	t.changes[f.Path] = f
+	if _, existed := t.base[f.Path]; f.Delete && !existed {
+		delete(t.changes, f.Path)
+	} else {
+		t.changes[f.Path] = f
+	}
 	if f.Delete {
 		delete(t.files, f.Path)
 	} else {
@@ -212,7 +217,7 @@ func (s *Store) Transaction(ctx context.Context, fn func(*Store) error) error {
 	if err != nil {
 		return err
 	}
-	tx := &transaction{snapshot: &snapshot{sha: base.sha, files: maps.Clone(base.files)}, changes: map[string]git.FileChange{}}
+	tx := &transaction{snapshot: &snapshot{sha: base.sha, files: maps.Clone(base.files)}, base: base.files, changes: map[string]git.FileChange{}}
 	if err = fn(&Store{stream: s.stream, tx: tx}); err != nil {
 		return err
 	}
@@ -235,9 +240,9 @@ func (s *stream) commit(ctx context.Context, base *snapshot, tx *transaction) er
 				return ErrConflict
 			}
 			for path := range tx.changes {
-				a, exists := base.files[path]
-				b, present := tip.files[path]
-				if exists != present || !bytes.Equal(a, b) {
+				if same, err := s.unchanged(ctx, base, tip, path); err != nil {
+					return err
+				} else if !same {
 					return ErrConflict
 				}
 			}
@@ -267,6 +272,33 @@ func (s *stream) commit(ctx context.Context, base *snapshot, tx *transaction) er
 		return nil
 	}
 	return ErrConflict
+}
+func (s *stream) unchanged(ctx context.Context, base, tip *snapshot, path string) (bool, error) {
+	a, exists, err := s.content(ctx, base, path)
+	if err != nil {
+		return false, err
+	}
+	b, present, err := s.content(ctx, tip, path)
+	if err != nil {
+		return false, err
+	}
+	return exists == present && bytes.Equal(a, b), nil
+}
+
+// content returns the bytes at path, reading attachments that load lazily as nil.
+func (s *stream) content(ctx context.Context, v *snapshot, path string) ([]byte, bool, error) {
+	data, ok := v.files[path]
+	if !ok || data != nil {
+		return data, ok, nil
+	}
+	blobs, err := s.Cache.ReadBlobs(ctx, s.Repository, []git.BlobRequest{{SHA: v.sha, Path: path}})
+	if err != nil {
+		return nil, false, err
+	}
+	if !blobs[0].Present {
+		return nil, false, fmt.Errorf("missing attachment %s at %s", path, v.sha)
+	}
+	return blobs[0].Content, true, nil
 }
 func (t *transaction) subject() string {
 	if len(t.events) == 0 {
