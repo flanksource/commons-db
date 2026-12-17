@@ -118,6 +118,82 @@ var _ = Describe("comment stream", func() {
 		Expect(err).To(MatchError(comments.ErrNotFound))
 		Expect(other.Delete(ctx, "tenant", "blob")).To(Succeed())
 	})
+	It("applies message edits and deletions and rejects unknown messages", func(ctx SpecContext) {
+		root.Messages = []comments.Message{{ID: "a", Body: "one"}, {ID: "b", Body: "two"}}
+		Expect(store.Create(ctx, root, "request", "hash", event)).To(Equal(root))
+		change := func(edit []comments.Message, del string) func(comments.Comment) (comments.Change, error) {
+			return func(current comments.Comment) (comments.Change, error) {
+				current.Version++
+				return comments.Change{Comment: current, EditMessages: edit, DeleteMessageID: del, Event: comments.Event{CommentID: root.ID, Kind: "edit"}}, nil
+			}
+		}
+		out, err := store.Mutate(ctx, "tenant", root.ID, 1, change([]comments.Message{{ID: "a", Body: "edited"}}, "b"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out.Messages).To(Equal([]comments.Message{{ID: "a", Body: "edited"}}))
+		_, err = store.Mutate(ctx, "tenant", root.ID, 2, change([]comments.Message{{ID: "missing"}}, ""))
+		Expect(err).To(MatchError(comments.ErrNotFound))
+		_, err = store.Mutate(ctx, "tenant", root.ID, 2, change(nil, "missing"))
+		Expect(err).To(MatchError(comments.ErrNotFound))
+		Expect(store.Get(ctx, "tenant", root.ID)).To(HaveField("Messages", out.Messages))
+	})
+	It("lists non-object selectors and matches target prefixes at directory boundaries", func(ctx SpecContext) {
+		root.Target.URI = "oipa://example/files/foo/a.txt"
+		root.Target.Selector = []byte("[]")
+		Expect(store.Create(ctx, root, "one", "hash", event)).To(Equal(root))
+		sibling := root
+		sibling.ID = "sibling"
+		sibling.Target.URI = "oipa://example/files/foobar/a.txt"
+		event.CommentID = sibling.ID
+		Expect(store.Create(ctx, sibling, "two", "hash", event)).To(Equal(sibling))
+		ids := func(prefix string) []string {
+			list, err := store.List(ctx, "tenant", comments.Filter{ScopeURI: root.Target.ScopeURI, TargetPrefix: prefix, Limit: 10})
+			Expect(err).NotTo(HaveOccurred())
+			out := []string{}
+			for _, c := range list {
+				out = append(out, c.ID)
+			}
+			return out
+		}
+		Expect(ids("oipa://example/files/foo/")).To(Equal([]string{root.ID}))
+		Expect(ids("oipa://example/files/foo")).To(Equal([]string{root.ID}))
+		Expect(ids("")).To(Equal([]string{sibling.ID, root.ID}))
+	})
+	It("drops an attachment added and deleted within one transaction", func(ctx SpecContext) {
+		Expect(store.Transaction(ctx, func(tx *comments.Store) error {
+			if _, err := tx.Create(ctx, root, "request", "hash", event); err != nil {
+				return err
+			}
+			if err := tx.Put(ctx, "tenant", "blob", []byte("data")); err != nil {
+				return err
+			}
+			return tx.Delete(ctx, "tenant", "blob")
+		})).To(Succeed())
+		_, err := store.Open(ctx, "tenant", "blob")
+		Expect(err).To(MatchError(comments.ErrNotFound))
+	})
+	It("rejects deleting an attachment replaced concurrently", func(ctx SpecContext) {
+		Expect(store.Put(ctx, "tenant", "blob", []byte("first"))).To(Succeed())
+		fresh := func() *comments.Store {
+			opt.Cache = &git.Cache{Root: GinkgoT().TempDir()}
+			s, err := comments.New(opt)
+			Expect(err).NotTo(HaveOccurred())
+			return s
+		}
+		writer, other := fresh(), fresh()
+		err := writer.Transaction(ctx, func(tx *comments.Store) error {
+			if err := tx.Delete(ctx, "tenant", "blob"); err != nil {
+				return err
+			}
+			if err := other.Delete(ctx, "tenant", "blob"); err != nil {
+				return err
+			}
+			return other.Put(ctx, "tenant", "blob", []byte("second"))
+		})
+		Expect(err).To(MatchError(comments.ErrConflict))
+		r, err := fresh().Open(ctx, "tenant", "blob")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(io.ReadAll(r)).To(Equal([]byte("second")))
+	})
 	It("leaves existing branches and HEAD alone and reports remote refusal", func(ctx SpecContext) {
 		head := cmd("symbolic-ref", "HEAD")
 		Expect(store.Create(ctx, root, "one", "hash", event)).To(Equal(root))

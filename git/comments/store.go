@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -107,8 +108,8 @@ func (s *Store) Mutate(ctx context.Context, tenant, id string, expected int64, f
 		if out.Version != expected+1 || out.TenantID != tenant || out.ID != id {
 			return ErrInvalid
 		}
-		if change.Message != nil {
-			out.Messages = append(out.Messages, *change.Message)
+		if out.Messages, err = applyMessages(out.Messages, change); err != nil {
+			return err
 		}
 		if change.Attachment != nil {
 			out.Attachments = append(out.Attachments, *change.Attachment)
@@ -119,6 +120,26 @@ func (s *Store) Mutate(ctx context.Context, tenant, id string, expected int64, f
 		return Comment{}, err
 	}
 	return out, nil
+}
+func applyMessages(messages []Message, change Change) ([]Message, error) {
+	messages = slices.Clone(messages)
+	for _, m := range change.EditMessages {
+		i := slices.IndexFunc(messages, func(x Message) bool { return x.ID == m.ID })
+		if i < 0 {
+			return nil, fmt.Errorf("%w: message %s of comment %s", ErrNotFound, m.ID, change.Comment.ID)
+		}
+		messages[i] = m
+	}
+	if id := change.DeleteMessageID; id != "" {
+		n := len(messages)
+		if messages = slices.DeleteFunc(messages, func(x Message) bool { return x.ID == id }); len(messages) == n {
+			return nil, fmt.Errorf("%w: message %s of comment %s", ErrNotFound, id, change.Comment.ID)
+		}
+	}
+	if change.Message != nil {
+		messages = append(messages, *change.Message)
+	}
+	return messages, nil
 }
 func (s *Store) Events(ctx context.Context, tenant, scope string, after int64, limit int) ([]Event, error) {
 	v, err := s.view(ctx)
