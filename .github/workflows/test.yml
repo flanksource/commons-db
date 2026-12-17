@@ -105,18 +105,8 @@ jobs:
           tar -xzf .tmp/deps-start-linux-amd64.tar.gz -C "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      # COMMONS_DB_URL names the maintenance database; COMMONS_DB_CREATE defaults
-      # to true, so each test carves out and drops its own database on this server.
-      # Docker rather than binary: the binary runtime resolves its version against
-      # Maven Central (zonky embedded-postgres-binaries), which rate-limits CI with
-      # HTTP 429. The docker runtime pulls postgres:16 and never touches Maven.
-      - name: Start postgres
-        run: |
-          set -euo pipefail
-          url=$(deps-start postgres@16 --runtime docker -o json --wait-timeout 5m \
-            | jq -er '.connection.url')
-          echo "::add-mask::$url"
-          echo "COMMONS_DB_URL=$url" >> "$GITHUB_ENV"
+      - name: Start PostgreSQL 16 from GHCR
+        run: bash .github/scripts/start-postgres.sh
 
       # The fs and connection storage tests skip unless these name a server.
       # adobe/s3mock stands in for S3 (MinIO's images can no longer be pulled
@@ -174,6 +164,10 @@ jobs:
           # GITHUB_TOKEN is read-only on fork PRs, so the sticky comment would fail.
           comment: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
           fail-on-error: "true"
+
+      - name: Stop PostgreSQL
+        if: always() && env.COMMONS_DB_CONTAINER != ''
+        run: docker rm -f "$COMMONS_DB_CONTAINER"
 
       - name: Stop services
         if: always()

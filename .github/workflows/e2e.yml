@@ -70,28 +70,21 @@ jobs:
           tar -xzf .tmp/deps-start-linux-amd64.tar.gz -C "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      # deps-start writes the JSON envelope to stdout and its status line to
-      # stderr, so piping straight into jq is safe. The postgres URL
-      # carries a generated password and has to be masked.
-      - name: Start services
+      - name: Start PostgreSQL 16 from GHCR
+        run: bash .github/scripts/start-postgres.sh
+
+      - name: Start OpenSearch
+        id: opensearch
         run: |
           set -euo pipefail
-          # Docker rather than binary: the binary runtime resolves its version
-          # against Maven Central (zonky embedded-postgres-binaries), which
-          # rate-limits CI with HTTP 429.
-          pg=$(deps-start postgres@16 --runtime docker -o json --wait-timeout 5m \
-            | jq -er '.connection.url')
           opensearch=$(deps-start opensearch@2 --runtime docker --volume-mode persistent \
             -o json --wait-timeout 5m \
             | jq -er '.connection.url')
-          echo "::add-mask::$pg"
-          {
-            echo "COMMONS_DB_URL=$pg"
-            echo "OPENSEARCH_URL=$opensearch"
-          } >> "$GITHUB_ENV"
+          echo "::add-mask::$opensearch"
+          echo "OPENSEARCH_URL=$opensearch" >> "$GITHUB_ENV"
 
       - name: Show OpenSearch logs on startup failure
-        if: failure()
+        if: failure() && steps.opensearch.outcome == 'failure'
         run: docker logs --tail 40 deps-start-opensearch
 
       - name: Test with gavel
@@ -117,6 +110,10 @@ jobs:
                 OR left(datname, length('commons_db_pool_')) = 'commons_db_pool_'")
           echo "leftover databases: $leaked"
           test "$leaked" -eq 0
+
+      - name: Stop PostgreSQL
+        if: always() && env.COMMONS_DB_CONTAINER != ''
+        run: docker rm -f "$COMMONS_DB_CONTAINER"
 
       - name: Stop services
         if: always()
