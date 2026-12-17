@@ -62,14 +62,22 @@ func facet(values []string, value string) bool {
 	in, ex := SplitFacet(values)
 	return (len(in) == 0 || slices.Contains(in, value)) && !slices.Contains(ex, value)
 }
-func kind(t Target) (string, error) {
-	var sel any
-	if len(t.Selector) > 0 {
-		if err := json.Unmarshal(t.Selector, &sel); err != nil {
-			return "", err
-		}
+// regionSelector inspects raw fields only, so any valid JSON selector decodes.
+func regionSelector(selector json.RawMessage) (bool, error) {
+	if !bytes.HasPrefix(bytes.TrimSpace(selector), []byte("{")) {
+		return false, nil
 	}
-	if m, ok := sel.(map[string]any); ok && m["kind"] == "region" {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(selector, &fields); err != nil {
+		return false, err
+	}
+	var kind string
+	return json.Unmarshal(fields["kind"], &kind) == nil && kind == "region", nil
+}
+func kind(t Target) (string, error) {
+	if region, err := regionSelector(t.Selector); err != nil {
+		return "", err
+	} else if region {
 		return "image", nil
 	}
 	if !strings.HasPrefix(t.URI, t.ScopeURI+"/files/") {

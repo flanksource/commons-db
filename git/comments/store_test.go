@@ -143,10 +143,11 @@ var _ = Describe("comment stream", func() {
 		sibling := root
 		sibling.ID = "sibling"
 		sibling.Target.URI = "oipa://example/files/foobar/a.txt"
+		sibling.Target.Selector = []byte(`{"scale": 1e1000, "kind": "region"}`)
 		event.CommentID = sibling.ID
 		Expect(store.Create(ctx, sibling, "two", "hash", event)).To(Equal(sibling))
-		ids := func(prefix string) []string {
-			list, err := store.List(ctx, "tenant", comments.Filter{ScopeURI: root.Target.ScopeURI, TargetPrefix: prefix, Limit: 10})
+		ids := func(prefix string, kind ...string) []string {
+			list, err := store.List(ctx, "tenant", comments.Filter{ScopeURI: root.Target.ScopeURI, TargetPrefix: prefix, Kind: kind, Limit: 10})
 			Expect(err).NotTo(HaveOccurred())
 			out := []string{}
 			for _, c := range list {
@@ -157,6 +158,8 @@ var _ = Describe("comment stream", func() {
 		Expect(ids("oipa://example/files/foo/")).To(Equal([]string{root.ID}))
 		Expect(ids("oipa://example/files/foo")).To(Equal([]string{root.ID}))
 		Expect(ids("")).To(Equal([]string{sibling.ID, root.ID}))
+		Expect(ids("", "image")).To(Equal([]string{sibling.ID}))
+		Expect(ids("", "file")).To(Equal([]string{root.ID}))
 	})
 	It("drops an attachment added and deleted within one transaction", func(ctx SpecContext) {
 		Expect(store.Transaction(ctx, func(tx *comments.Store) error {
