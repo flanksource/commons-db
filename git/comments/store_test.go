@@ -89,6 +89,16 @@ var _ = Describe("comment stream", func() {
 		Expect(cmd("log", "-1", "--format=format:%an <%ae>%n%B", opt.Branch)).To(Equal(
 			"Ada <ada@example.org>\ncomments: batch 3 events\n\nfirst\n\nsecond\n\nthird\n\nCo-authored-by: Grace <grace@example.org>\n"))
 	})
+	DescribeTable("uses a Git-safe author name when publishing a comment", func(ctx SpecContext, id, label, author string) {
+		root.Author = comments.Actor{Kind: "user", ID: id, Label: label}
+		Expect(store.Create(ctx, root, "request", "hash", event)).To(Equal(root))
+		Expect(cmd("log", "-1", "--format=format:%an <%ae>", opt.Branch)).To(MatchRegexp(author))
+	},
+		Entry("empty normalized label", "ada@example.org", "<>", `^ada@example\.org <ada@example\.org>$`),
+		Entry("punctuation-only label", "ada@example.org", ":", `^ada@example\.org <ada@example\.org>$`),
+		Entry("punctuation-only label and ID", ":", "<>", `^Git comments <user-[a-f0-9]+@git\.invalid>$`),
+		Entry("interior punctuation", "ada@example.org", "Ada: Reviewer", `^Ada: Reviewer <ada@example\.org>$`),
+	)
 	It("shares a stale read across requests, advances from Git and guards writes", func(ctx SpecContext) {
 		_, err := store.Create(ctx, root, "request", "hash", event)
 		Expect(err).NotTo(HaveOccurred())
@@ -364,15 +374,18 @@ var _ = Describe("comment stream", func() {
 		root.Messages = []comments.Message{{ID: "remove"}, {ID: "keep", Body: "old"}}
 		Expect(store.Create(ctx, root, "request", "hash", event)).To(Equal(root))
 		edited := comments.Message{ID: "keep", Body: "edited"}
-		reply := comments.Message{ID: "new"}
+		reply := comments.Message{ID: "new", Author: comments.Actor{Kind: "user", ID: "ada@example.org"}, Body: "answer"}
 		file := comments.Attachment{ID: "attachment"}
 		_, err := store.Mutate(ctx, "tenant", root.ID, 1, func(c comments.Comment) (comments.Change, error) {
 			c.Version++
+			c.Body = "updated root"
 			return comments.Change{Comment: c, EditMessages: []comments.Message{edited}, DeleteMessageID: "remove",
 				Message: &reply, Attachment: &file, Event: comments.Event{CommentID: c.ID, Kind: "update"}}, nil
 		})
 		Expect(err).NotTo(HaveOccurred())
+		Expect(cmd("log", "-1", "--format=format:%ae%n%b", opt.Branch)).To(Equal("ada@example.org\nanswer\n\nedited\n\nupdated root\n"))
 		root.Version++
+		root.Body = "updated root"
 		root.Messages = []comments.Message{edited, reply}
 		root.Attachments = []comments.Attachment{file}
 		Expect(store.Get(ctx, "tenant", root.ID)).To(Equal(root))

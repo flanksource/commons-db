@@ -125,18 +125,18 @@ func (s *Store) Mutate(ctx context.Context, tenant, id string, expected int64, f
 			out.Attachments = append(out.Attachments, *change.Attachment)
 		}
 		item := pending{event: change.Event}
-		switch {
-		case change.Message != nil:
-			item.author, item.body = change.Message.Author, change.Message.Body
-		case len(change.EditMessages) > 0:
-			var bodies []string
-			for _, edit := range change.EditMessages {
-				bodies = append(bodies, edit.Body)
-			}
-			item.body = strings.Join(bodies, "\n\n")
-		case out.Body != root.Body:
-			item.body = out.Body
+		var bodies []string
+		if change.Message != nil {
+			item.author = change.Message.Author
+			bodies = append(bodies, change.Message.Body)
 		}
+		for _, edit := range change.EditMessages {
+			bodies = append(bodies, edit.Body)
+		}
+		if out.Body != root.Body {
+			bodies = append(bodies, out.Body)
+		}
+		item.body = strings.Join(bodies, "\n\n")
 		return tx.tx.save(out, item)
 	})
 	if err != nil {
