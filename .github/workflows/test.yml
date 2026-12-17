@@ -108,6 +108,13 @@ jobs:
       - name: Start PostgreSQL 16 from GHCR
         run: bash .github/scripts/start-postgres.sh
 
+      - name: Log in to Docker Hub
+        if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
       # The fs and connection storage tests skip unless these name a server.
       # adobe/s3mock stands in for S3 (MinIO's images can no longer be pulled
       # anonymously), fake-gcs-server for GCS, and Samba for SMB. SFTP runs
