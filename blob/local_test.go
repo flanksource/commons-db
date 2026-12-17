@@ -30,6 +30,28 @@ func TestLocalKeepsThePreviousObjectWhenReplacingItFails(t *testing.T) {
 	assert.Equal(t, "previous", string(data))
 }
 
+func TestPrivateLocalWritesAreReadableByTheOwnerOnly(t *testing.T) {
+	ctx := context.Background()
+	root := filepath.Join(t.TempDir(), "blobs")
+	open := Local(root)
+	private := WithPrivateLocalWrites(open)
+	require.NoError(t, private.Write(ctx, "logs/job.txt", strings.NewReader("private")))
+	mode := func(name string) os.FileMode {
+		info, err := os.Stat(filepath.Join(root, name))
+		require.NoError(t, err)
+		return info.Mode().Perm()
+	}
+	assert.Equal(t, []os.FileMode{0o700, 0o700, 0o600}, []os.FileMode{mode("."), mode("logs"), mode("logs/job.txt")})
+
+	shared := filepath.Join(root, "shared.txt")
+	require.NoError(t, os.WriteFile(shared, []byte("shared"), 0o644))
+	require.NoError(t, os.Chmod(shared, 0o644))
+	require.NoError(t, open.Write(ctx, "shared.txt", strings.NewReader("still shared")))
+	assert.Equal(t, os.FileMode(0o644), mode("shared.txt"), "the original store keeps its modes")
+	require.NoError(t, private.Write(ctx, "shared.txt", strings.NewReader("now private")))
+	assert.Equal(t, os.FileMode(0o600), mode("shared.txt"), "a private write narrows an existing file")
+}
+
 func TestLocalRefusesSymlinksThatEscapeItsRoot(t *testing.T) {
 	ctx := context.Background()
 	root, outside := t.TempDir(), t.TempDir()
