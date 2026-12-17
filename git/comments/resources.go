@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"path"
 	"slices"
@@ -63,16 +62,23 @@ func facet(values []string, value string) bool {
 	in, ex := SplitFacet(values)
 	return (len(in) == 0 || slices.Contains(in, value)) && !slices.Contains(ex, value)
 }
+
+// regionSelector inspects raw fields only, so any valid JSON selector decodes.
+func regionSelector(selector json.RawMessage) (bool, error) {
+	if !bytes.HasPrefix(bytes.TrimSpace(selector), []byte("{")) {
+		return false, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(selector, &fields); err != nil {
+		return false, err
+	}
+	var kind string
+	return json.Unmarshal(fields["kind"], &kind) == nil && kind == "region", nil
+}
 func kind(t Target) (string, error) {
-	var sel struct {
-		Kind string `json:"kind"`
-	}
-	if len(t.Selector) > 0 {
-		if err := json.Unmarshal(t.Selector, &sel); err != nil {
-			return "", err
-		}
-	}
-	if sel.Kind == "region" {
+	if region, err := regionSelector(t.Selector); err != nil {
+		return "", err
+	} else if region {
 		return "image", nil
 	}
 	if !strings.HasPrefix(t.URI, t.ScopeURI+"/files/") {
@@ -84,9 +90,13 @@ func kind(t Target) (string, error) {
 	}
 	return "file", nil
 }
+func beneath(uri, dir string) bool {
+	dir = strings.TrimRight(dir, "/")
+	return dir == "" || uri == dir || strings.HasPrefix(uri, dir+"/")
+}
 func matches(root Comment, f Filter) (bool, error) {
 	t := root.Target
-	if root.DeletedAt != nil || t.ScopeURI != f.ScopeURI || root.ID <= f.After || (f.TargetURI != "" && f.TargetURI != t.URI) || !strings.HasPrefix(t.URI, f.TargetPrefix) {
+	if root.DeletedAt != nil || t.ScopeURI != f.ScopeURI || root.ID <= f.After || (f.TargetURI != "" && f.TargetURI != t.URI) || !beneath(t.URI, f.TargetPrefix) {
 		return false, nil
 	}
 	k, err := kind(t)
@@ -173,20 +183,12 @@ func (s *Store) Open(ctx context.Context, tenant, id string) (io.ReadCloser, err
 	if err != nil {
 		return nil, err
 	}
-	key := blobPath(tenant, id)
-	data, ok := v.files[key]
+	data, ok, err := s.content(ctx, v, blobPath(tenant, id))
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
 		return nil, ErrNotFound
-	}
-	if data == nil {
-		blobs, err := s.Cache.ReadBlobs(ctx, s.Repository, []git.BlobRequest{{SHA: v.sha, Path: key}})
-		if err != nil {
-			return nil, err
-		}
-		if !blobs[0].Present {
-			return nil, fmt.Errorf("missing attachment %s at %s", key, v.sha)
-		}
-		data = blobs[0].Content
 	}
 	return io.NopCloser(bytes.NewReader(data)), nil
 }

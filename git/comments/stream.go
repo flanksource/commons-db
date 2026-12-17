@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -20,6 +21,8 @@ type Options struct {
 	Cache      *git.Cache
 	Repository *git.Repository
 	Branch     string
+	Reads      *ReadCache
+	Namespace  string
 }
 
 type Store struct {
@@ -28,8 +31,7 @@ type Store struct {
 }
 type stream struct {
 	Options
-	mu     sync.Mutex
-	cached *snapshot
+	*branchState
 }
 type snapshot struct {
 	sha       string
@@ -65,12 +67,15 @@ func (v *snapshot) index() {
 
 type transaction struct {
 	*snapshot
+	base    map[string][]byte
 	changes map[string]git.FileChange
 	events  []pending
 }
 type pending struct {
 	tenant string
 	event  Event
+	author Actor
+	body   string
 }
 type cursor struct {
 	ID   string `json:"id"`
@@ -93,7 +98,11 @@ func New(o Options) (*Store, error) {
 	if err := git.ValidateBranchName(o.Branch); err != nil {
 		return nil, err
 	}
-	return &Store{stream: &stream{Options: o}}, nil
+	state, err := o.state()
+	if err != nil {
+		return nil, err
+	}
+	return &Store{stream: &stream{Options: o, branchState: state}}, nil
 }
 func (s *Store) view(ctx context.Context) (*snapshot, error) {
 	if err := ctx.Err(); err != nil {
@@ -102,11 +111,15 @@ func (s *Store) view(ctx context.Context) (*snapshot, error) {
 	if s.tx != nil {
 		return s.tx.snapshot, nil
 	}
-	return s.latest(ctx)
+	return s.read(ctx)
 }
 func (s *stream) latest(ctx context.Context) (*snapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.resolve(ctx)
+}
+func (s *stream) resolve(ctx context.Context) (*snapshot, error) {
+	cached := s.current.Load()
 	refs, err := s.Repository.LsRemote(git.WithFreshRefs(ctx))
 	if err != nil {
 		return nil, err
@@ -115,20 +128,27 @@ func (s *stream) latest(ctx context.Context) (*snapshot, error) {
 		if r.Name != s.Branch {
 			continue
 		}
-		if s.cached != nil && s.cached.sha == r.SHA {
-			return s.cached, nil
+		if cached != nil && cached.sha == r.SHA {
+			return cached, nil
 		}
-		snap, err := s.load(ctx, r.SHA)
+		var snap *snapshot
+		if cached != nil && cached.sha != "" && s.heads != nil {
+			snap, err = s.advance(ctx, cached, r.SHA)
+		} else {
+			snap, err = s.load(ctx, r.SHA)
+		}
 		if err != nil {
 			return nil, err
 		}
-		s.cached = snap
+		s.current.Store(snap)
 		return snap, nil
 	}
-	if s.cached != nil {
+	if cached != nil && cached.sha != "" {
 		return nil, fmt.Errorf("comment branch %s disappeared", s.Branch)
 	}
-	return &snapshot{files: map[string][]byte{}}, nil
+	empty := &snapshot{files: map[string][]byte{}}
+	s.current.Store(empty)
+	return empty, nil
 }
 func (s *stream) load(ctx context.Context, sha string) (*snapshot, error) {
 	paths, err := s.Cache.Files(ctx, s.Repository, sha)
@@ -136,12 +156,20 @@ func (s *stream) load(ctx context.Context, sha string) (*snapshot, error) {
 		return nil, err
 	}
 	snap := &snapshot{sha: sha, files: map[string][]byte{}}
-	var req []git.BlobRequest
+	touched := map[string]bool{}
 	for _, path := range paths {
 		if strings.Contains(path, "/attachments/") {
 			snap.files[path] = nil
 			continue
 		}
+		touched[path] = true
+	}
+	return s.readFiles(ctx, snap, touched)
+}
+func (s *stream) readFiles(ctx context.Context, snap *snapshot, touched map[string]bool) (*snapshot, error) {
+	sha := snap.sha
+	var req []git.BlobRequest
+	for _, path := range slices.Sorted(maps.Keys(touched)) {
 		req = append(req, git.BlobRequest{SHA: sha, Path: path})
 	}
 	blobs, err := s.Cache.ReadBlobs(ctx, s.Repository, req)
@@ -149,7 +177,11 @@ func (s *stream) load(ctx context.Context, sha string) (*snapshot, error) {
 		return nil, err
 	}
 	for i, b := range blobs {
-		if !b.Present || !json.Valid(b.Content) {
+		if !b.Present {
+			delete(snap.files, req[i].Path)
+			continue
+		}
+		if !json.Valid(b.Content) {
 			return nil, fmt.Errorf("invalid comment record %s at %s", req[i].Path, sha)
 		}
 		snap.files[req[i].Path] = b.Content
@@ -196,7 +228,11 @@ func (t *transaction) set(path string, value any) error {
 	return nil
 }
 func (t *transaction) stage(f git.FileChange) {
-	t.changes[f.Path] = f
+	if _, existed := t.base[f.Path]; f.Delete && !existed {
+		delete(t.changes, f.Path)
+	} else {
+		t.changes[f.Path] = f
+	}
 	if f.Delete {
 		delete(t.files, f.Path)
 	} else {
@@ -212,7 +248,7 @@ func (s *Store) Transaction(ctx context.Context, fn func(*Store) error) error {
 	if err != nil {
 		return err
 	}
-	tx := &transaction{snapshot: &snapshot{sha: base.sha, files: maps.Clone(base.files)}, changes: map[string]git.FileChange{}}
+	tx := &transaction{snapshot: &snapshot{sha: base.sha, files: maps.Clone(base.files)}, base: base.files, changes: map[string]git.FileChange{}}
 	if err = fn(&Store{stream: s.stream, tx: tx}); err != nil {
 		return err
 	}
@@ -235,9 +271,9 @@ func (s *stream) commit(ctx context.Context, base *snapshot, tx *transaction) er
 				return ErrConflict
 			}
 			for path := range tx.changes {
-				a, exists := base.files[path]
-				b, present := tip.files[path]
-				if exists != present || !bytes.Equal(a, b) {
+				if same, err := s.unchanged(ctx, base, tip, path); err != nil {
+					return err
+				} else if !same {
 					return ErrConflict
 				}
 			}
@@ -246,7 +282,7 @@ func (s *stream) commit(ctx context.Context, base *snapshot, tx *transaction) er
 		if err != nil {
 			return err
 		}
-		sha, err := s.push(ctx, tip.sha, changes, tx.subject())
+		sha, err := s.push(ctx, tip.sha, changes, tx)
 		if errors.Is(err, git.ErrBaseMoved) || errors.Is(err, git.ErrBranchExists) {
 			continue
 		}
@@ -261,12 +297,50 @@ func (s *stream) commit(ctx context.Context, base *snapshot, tx *transaction) er
 				next.files[f.Path] = f.Content
 			}
 		}
-		s.mu.Lock()
-		s.cached = next
-		s.mu.Unlock()
+		s.publish(ctx, tip.sha, next)
 		return nil
 	}
 	return ErrConflict
+}
+
+func (s *stream) publish(ctx context.Context, parent string, next *snapshot) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if previous := s.current.Load(); previous != nil && previous.sha != parent {
+		return
+	}
+	s.current.Store(next)
+	if err := s.observe(context.WithoutCancel(ctx), next); err != nil {
+		slog.Warn("Git discussion committed but cache observation failed", "sha", next.sha, "error", err)
+	}
+}
+
+func (s *stream) unchanged(ctx context.Context, base, tip *snapshot, path string) (bool, error) {
+	a, exists, err := s.content(ctx, base, path)
+	if err != nil {
+		return false, err
+	}
+	b, present, err := s.content(ctx, tip, path)
+	if err != nil {
+		return false, err
+	}
+	return exists == present && bytes.Equal(a, b), nil
+}
+
+// content returns the bytes at path, reading attachments that load lazily as nil.
+func (s *stream) content(ctx context.Context, v *snapshot, path string) ([]byte, bool, error) {
+	data, ok := v.files[path]
+	if !ok || data != nil {
+		return data, ok, nil
+	}
+	blobs, err := s.Cache.ReadBlobs(ctx, s.Repository, []git.BlobRequest{{SHA: v.sha, Path: path}})
+	if err != nil {
+		return nil, false, err
+	}
+	if !blobs[0].Present {
+		return nil, false, fmt.Errorf("missing attachment %s at %s", path, v.sha)
+	}
+	return blobs[0].Content, true, nil
 }
 func (t *transaction) subject() string {
 	if len(t.events) == 0 {
@@ -308,8 +382,8 @@ func (t *transaction) prepare(tip *snapshot) ([]git.FileChange, error) {
 	}
 	return files, nil
 }
-func (s *stream) push(ctx context.Context, base string, files []git.FileChange, msg string) (string, error) {
-	author := git.Signature{Name: "Git comments", Email: "comments@git.invalid"}
+func (s *stream) push(ctx context.Context, base string, files []git.FileChange, tx *transaction) (string, error) {
+	author, msg := tx.commitMetadata()
 	if base == "" {
 		return s.Cache.CreateOrphan(ctx, s.Repository, git.OrphanOptions{Branch: s.Branch, Author: author, Message: msg, Files: files})
 	}

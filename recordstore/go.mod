@@ -11,7 +11,7 @@ require (
 	github.com/flanksource/clicky v1.21.115-0.20261213115755-a97c8eaf54ad
 	github.com/flanksource/clicky/valkey v1.21.101
 	github.com/flanksource/commons v1.65.0
-	github.com/flanksource/commons-db v0.1.130
+	github.com/flanksource/commons-db v0.1.135
 	github.com/gofrs/flock v0.13.0
 	github.com/google/uuid v1.6.1-0.20241114170450-2d3c2a9cc518
 	github.com/klauspost/compress v1.18.7
@@ -19,7 +19,6 @@ require (
 	github.com/onsi/gomega v1.44.0
 	github.com/valkey-io/valkey-go v1.0.79
 	gocloud.dev v0.46.0
-	golang.org/x/sys v0.50.0
 )
 
 require (
@@ -266,6 +265,7 @@ require (
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
