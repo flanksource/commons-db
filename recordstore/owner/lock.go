@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 
 	"github.com/gofrs/flock"
+
+	"github.com/flanksource/commons-db/localowner"
 )
 
 // ErrLocked reports a store another process holds.
@@ -51,15 +53,7 @@ func prepare(configured string) error {
 
 // tryLock takes the lock of the store at configured if it is free.
 func tryLock(configured string) (*flock.Flock, bool, error) {
-	lock := flock.New(lockPath(configured))
-	held, err := lock.TryLock()
-	if err != nil {
-		return nil, false, fmt.Errorf("record store owner: lock %s: %w", configured, err)
-	}
-	if !held {
-		return nil, false, lock.Close()
-	}
-	return lock, true, nil
+	return localowner.TryLock(lockPath(configured))
 }
 
 // Active reports whether a process holds the store's ownership lock.
