@@ -10,19 +10,17 @@ import (
 )
 
 func (a Actor) signature() git.Signature {
+	const serviceName = "Git comments"
 	if a.ID == "" {
-		return git.Signature{Name: "Git comments", Email: "comments@git.invalid"}
+		return git.Signature{Name: serviceName, Email: "comments@git.invalid"}
 	}
-	name := strings.TrimSpace(a.Label)
+	name := gitAuthorName(a.Label)
 	if name == "" {
-		name = a.ID
+		name = gitAuthorName(a.ID)
 	}
-	name = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || r == '<' || r == '>' {
-			return ' '
-		}
-		return r
-	}, name))
+	if name == "" {
+		name = serviceName
+	}
 	kind := "user"
 	if a.Kind == "agent" {
 		kind = "agent"
@@ -32,6 +30,20 @@ func (a Actor) signature() git.Signature {
 		email = a.ID
 	}
 	return git.Signature{Name: name, Email: email}
+}
+
+func gitAuthorName(name string) string {
+	name = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '<' || r == '>' {
+			return ' '
+		}
+		return r
+	}, name))
+	// Git rejects identities composed entirely of the characters it strips from the ends.
+	if strings.Trim(name, ` ,:;"\'`) == "" {
+		return ""
+	}
+	return name
 }
 
 func (t *transaction) commitMetadata() (git.Signature, string) {
