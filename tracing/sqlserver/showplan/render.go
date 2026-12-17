@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/flanksource/clicky"
 	"github.com/flanksource/clicky/api"
@@ -61,7 +62,7 @@ func (s *PlanStatement) appendTo(t api.Text) api.Text {
 	width := 0
 	for i, f := range ops {
 		labels[i] = strings.Repeat("  ", f.Depth+1) + operatorLabel(f.Op)
-		if n := len(labels[i]); n > width {
+		if n := utf8.RuneCountInString(labels[i]); n > width {
 			width = n
 		}
 	}
@@ -266,20 +267,20 @@ func topWaits(all []PlanWait) []PlanWait {
 	return out
 }
 
-// truncate shortens a label that would otherwise break column alignment,
-// keeping the tail — the index name matters more than the operator prefix.
+// truncate keeps the label prefix and reserves a character for the ellipsis.
 func truncate(s string, width int) string {
-	if len(s) <= width || width < 4 {
+	if utf8.RuneCountInString(s) <= width || width < 4 {
 		return s
 	}
-	return s[:width-1] + "…"
+	return string([]rune(s)[:width-1]) + "…"
 }
 
 func padRight(s string, width int) string {
-	if len(s) >= width {
+	n := utf8.RuneCountInString(s)
+	if n >= width {
 		return s
 	}
-	return s + strings.Repeat(" ", width-len(s))
+	return s + strings.Repeat(" ", width-n)
 }
 
 func formatRows(n float64) string {

@@ -15,8 +15,17 @@ import (
 // carry, so a new container type needs no new code here.
 
 type showPlanXML struct {
-	XMLName    xml.Name        `xml:"ShowPlanXML"`
-	Statements []stmtSimpleXML `xml:"BatchSequence>Batch>Statements>StmtSimple"`
+	XMLName xml.Name        `xml:"ShowPlanXML"`
+	Batches []statementList `xml:"BatchSequence>Batch>Statements"`
+}
+
+type statementList struct {
+	Items []struct {
+		XMLName xml.Name
+		stmtSimpleXML
+		Then *statementList `xml:"Then>Statements"`
+		Else *statementList `xml:"Else>Statements"`
+	} `xml:",any"`
 }
 
 type stmtSimpleXML struct {
@@ -102,7 +111,8 @@ type warningsXML struct {
 	SpillToTempDb []struct {
 		SpillLevel int `xml:"SpillLevel,attr"`
 	} `xml:"SpillToTempDb"`
-	NoJoinPredicate         *struct{} `xml:"NoJoinPredicate"`
+	NoJoinPredicate         bool `xml:"NoJoinPredicate,attr"`
+	UnmatchedIndexes        bool `xml:"UnmatchedIndexes,attr"`
 	ColumnsWithNoStatistics []struct {
 		Columns []struct {
 			Table  string `xml:"Table,attr"`
@@ -116,9 +126,6 @@ type warningsXML struct {
 	MemoryGrantWarning []struct {
 		Kind string `xml:"GrantWarningKind,attr"`
 	} `xml:"MemoryGrantWarning"`
-	UnmatchedIndexes []struct {
-		Objects []planObject `xml:"Parameterization>Object"`
-	} `xml:"UnmatchedIndexes"`
 }
 
 type relOpXML struct {
@@ -132,7 +139,7 @@ type relOpXML struct {
 	AvgRowSize        int64   `xml:"AvgRowSize,attr"`
 	EstSubtreeCost    float64 `xml:"EstimatedTotalSubtreeCost,attr"`
 	TableCardinality  float64 `xml:"TableCardinality,attr"`
-	Parallel          int     `xml:"Parallel,attr"`
+	Parallel          bool    `xml:"Parallel,attr"`
 
 	RunTime  *runtimeInfoXML `xml:"RunTimeInformation"`
 	Warnings *warningsXML    `xml:"Warnings"`
@@ -195,14 +202,31 @@ func parseShowPlan(planXML string, out *QueryPlan) error {
 	if err := xml.Unmarshal([]byte(planXML), &doc); err != nil {
 		return fmt.Errorf("failed to parse ShowPlanXML: %w", err)
 	}
-	for _, stmt := range doc.Statements {
+	for _, batch := range doc.Batches {
+		batch.appendTo(out)
+	}
+	return nil
+}
+
+func (list *statementList) appendTo(out *QueryPlan) {
+	if list == nil {
+		return
+	}
+	for _, stmt := range list.Items {
+		if stmt.XMLName.Local == "StmtCond" {
+			stmt.Then.appendTo(out)
+			stmt.Else.appendTo(out)
+			continue
+		}
+		if stmt.XMLName.Local != "StmtSimple" {
+			continue
+		}
 		if stmt.QueryPlan == nil {
 			out.Unplanned = append(out.Unplanned, stmt.Type)
 			continue
 		}
-		out.Statements = append(out.Statements, buildStatement(stmt))
+		out.Statements = append(out.Statements, buildStatement(stmt.stmtSimpleXML))
 	}
-	return nil
 }
 
 func buildStatement(stmt stmtSimpleXML) PlanStatement {
@@ -296,7 +320,7 @@ func collectWarnings(w *warningsXML) []PlanWarning {
 	for _, s := range w.SpillToTempDb {
 		out = append(out, PlanWarning{Kind: "SpillToTempDb", Detail: fmt.Sprintf("level %d", s.SpillLevel)})
 	}
-	if w.NoJoinPredicate != nil {
+	if w.NoJoinPredicate {
 		out = append(out, PlanWarning{Kind: "NoJoinPredicate"})
 	}
 	for _, c := range w.ColumnsWithNoStatistics {
@@ -316,7 +340,7 @@ func collectWarnings(w *warningsXML) []PlanWarning {
 	for _, m := range w.MemoryGrantWarning {
 		out = append(out, PlanWarning{Kind: "MemoryGrantWarning", Detail: m.Kind})
 	}
-	for range w.UnmatchedIndexes {
+	if w.UnmatchedIndexes {
 		out = append(out, PlanWarning{Kind: "UnmatchedIndexes"})
 	}
 	return out
@@ -339,7 +363,7 @@ func buildOperator(op relOpXML) PlanOperator {
 			SubtreeCost:      op.EstSubtreeCost,
 			AvgRowSize:       op.AvgRowSize,
 			TableCardinality: op.TableCardinality,
-			Parallel:         op.Parallel != 0,
+			Parallel:         op.Parallel,
 		},
 		Actual:   aggregateCounters(op.RunTime),
 		Warnings: collectWarnings(op.Warnings),
