@@ -1,0 +1,1 @@
+{"version":3,"file":"clicky-ui-BzEXiIHY.js","names":[],"sources":["../../__vite-optional-peer-dep:shiki/engine/oniguruma:@flanksource/clicky-ui"],"sourcesContent":["export default {};\nthrow new Error(`Could not resolve \"shiki/engine/oniguruma\" imported by \"@flanksource/clicky-ui\". Is it installed?`)"],"mappings":"AAAA,IAAA,EAAe,CAAC,EAChB,MAAU,MAAM,mGAAmG"}
