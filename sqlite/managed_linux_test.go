@@ -22,7 +22,7 @@ var _ = Describe("Linux publication staging", func() {
 		client, err := OpenManaged(ctx, opts)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(client.Close)
-		Expect(client.Call(ctx, "append", []byte("spooled"))).To(Equal([]byte("spooled")))
+		Expect(client.Call(ctx, "append", appendPayload("1", "spooled"))).To(Equal([]byte("spooled")))
 		Expect(os.ReadDir(owner.opts.SpoolDir)).To(BeEmpty())
 		Expect(checkTmpfs(root, 1<<62)).To(MatchError(ContainSubstring("insufficient")))
 	})

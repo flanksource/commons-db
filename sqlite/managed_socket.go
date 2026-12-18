@@ -62,7 +62,13 @@ func readFrame(r io.Reader) (f frame, err error) {
 }
 
 func (m *Managed) version() string {
-	return fmt.Sprintf("sqlite-1:%s:%x", m.opts.Version, sha256.Sum256([]byte(m.opts.Path+"\x00"+m.opts.SpoolDir)))
+	return m.protocol
+}
+
+func retryStartup(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
 
 func verifyPeer(c *net.UnixConn) error {
@@ -89,8 +95,13 @@ func (m *Managed) dial(ctx context.Context) (*net.UnixConn, error) {
 	return conn, nil
 }
 
-func (m *Managed) exchange(ctx context.Context, c *net.UnixConn, op string, data []byte) ([]byte, error) {
-	defer c.Close()
+func (m *Managed) exchange(ctx context.Context, c *net.UnixConn, op string, data []byte) (out []byte, err error) {
+	defer func() { _ = c.Close() }()
+	defer func() {
+		if err != nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
+	}()
 	deadline, _ := ctx.Deadline()
 	if err := c.SetDeadline(deadline); err != nil {
 		return nil, err
@@ -126,25 +137,55 @@ func (m *Managed) exchange(ctx context.Context, c *net.UnixConn, op string, data
 	if err != nil {
 		return nil, err
 	}
-	if response.Size < 0 || response.Size > max(m.opts.MaxBytes, 1<<20) {
-		return nil, errors.New("sqlite: oversized response")
+	if response.Size < 0 {
+		return nil, errors.New("sqlite: invalid response size")
 	}
-	out := make([]byte, response.Size)
-	_, err = io.ReadFull(c, out)
-	return out, err
+	out, err = io.ReadAll(io.LimitReader(c, response.Size))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(out)) != response.Size {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return out, nil
 }
 
-func (m *Managed) accept() {
+func transientAccept(err error) bool {
+	return errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) ||
+		errors.Is(err, syscall.ENOBUFS) || errors.Is(err, syscall.ENOMEM) ||
+		errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EINTR) ||
+		errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EPROTO)
+}
+
+func (m *Managed) accept(acceptUnix func() (*net.UnixConn, error)) {
+	const initialDelay = 5 * time.Millisecond
+	delay := initialDelay
 	for {
-		conn, err := m.listener.AcceptUnix()
+		conn, err := acceptUnix()
 		if err != nil {
-			return
+			if !transientAccept(err) {
+				m.stateMu.Lock()
+				if m.serviceErrorLocked() == nil {
+					m.serveErr = fmt.Errorf("sqlite: owner listener stopped: %w", err)
+					go func() { _ = m.Close() }()
+				}
+				m.stateMu.Unlock()
+				return
+			}
+			select {
+			case <-m.stopping:
+				return
+			case <-time.After(delay):
+				delay = min(2*delay, time.Second)
+			}
+			continue
 		}
+		delay = initialDelay
 		select {
 		case m.slots <- struct{}{}:
 			m.active.Go(func() {
 				defer func() { <-m.slots }()
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				if err := m.serve(conn); err != nil {
 					_ = writeFrame(conn, frame{Error: err.Error()})
 				}
@@ -187,8 +228,11 @@ func (m *Managed) serve(c *net.UnixConn) error {
 	if err = c.SetDeadline(deadline); err != nil {
 		return err
 	}
-	if err = m.budget.Acquire(ctx, req.Size); err != nil {
+	if err = ctx.Err(); err != nil {
 		return err
+	}
+	if !m.budget.TryAcquire(req.Size) {
+		return errors.New("sqlite: request byte budget busy")
 	}
 	defer m.budget.Release(req.Size)
 	data, err := m.receive(c, req)
@@ -293,7 +337,7 @@ func (m *Managed) receive(c *net.UnixConn, req frame) (data []byte, err error) {
 		if e != nil {
 			return nil, e
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		src = f
 	} else if err = writeFrame(c, ready); err != nil {
 		return nil, err

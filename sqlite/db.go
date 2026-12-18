@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,12 +19,15 @@ import (
 
 	"github.com/flanksource/commons-db/db/sqlitetable"
 	"github.com/flanksource/commons-db/query"
+	"golang.org/x/sync/semaphore"
 	_ "modernc.org/sqlite"
 )
 
 const (
 	asyncWriteBufferInterval = 100 * time.Millisecond
 	asyncWriteQueueCapacity  = 256
+	// A writer takes every permit, while each read lease takes one.
+	mutationPermits = math.MaxInt64
 
 	// readCacheSizeKiB is the per-connection page cache of a read connection.
 	// A pool holds up to 10 connections and callers keep ~20 stores open, so the
@@ -76,7 +80,7 @@ type DB struct {
 	reader *sql.DB
 	path   string
 
-	mutations sync.RWMutex
+	mutations *semaphore.Weighted
 	queue     chan queuedMutation
 	stop      chan struct{}
 	done      chan struct{}
@@ -107,7 +111,7 @@ func Open(options Options) (*DB, error) {
 		if _, err := os.Stat(path); err != nil {
 			return nil, fmt.Errorf("sqlite: open %s read-only: %w", path, err)
 		}
-	} else if writer, err = openWriter(path); err != nil {
+	} else if writer, err = openWriter(context.Background(), path); err != nil {
 		return nil, err
 	}
 	reader, err := openReader(path)
@@ -116,20 +120,21 @@ func Open(options Options) (*DB, error) {
 	}
 	database := &DB{
 		writer: writer, reader: reader, path: path, onWriteError: options.OnWriteError, readOnly: options.ReadOnly,
-		queue: make(chan queuedMutation, asyncWriteQueueCapacity), stop: make(chan struct{}), done: make(chan struct{}),
+		mutations: semaphore.NewWeighted(mutationPermits),
+		queue:     make(chan queuedMutation, asyncWriteQueueCapacity), stop: make(chan struct{}), done: make(chan struct{}),
 	}
 	go database.writeLoop()
 	return database, nil
 }
 
-func openWriter(path string) (*sql.DB, error) {
+func openWriter(ctx context.Context, path string) (*sql.DB, error) {
 	writer, err := sql.Open("sqlite", FileURI(path)+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate")
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: open writer %s: %w", path, err)
 	}
 	writer.SetMaxOpenConns(1)
 	writer.SetMaxIdleConns(1)
-	if err := writer.PingContext(context.Background()); err != nil {
+	if err := writer.PingContext(ctx); err != nil {
 		return nil, errors.Join(fmt.Errorf("sqlite: open writer %s: %w", path, err), writer.Close())
 	}
 	return writer, nil
@@ -159,15 +164,21 @@ func closeWriter(writer *sql.DB) error {
 // EnableWrites opens the writer of a database opened read-only, for a process
 // that has become the one writing it. It does nothing once writes are enabled.
 func (d *DB) EnableWrites() error {
-	d.mutations.Lock()
-	defer d.mutations.Unlock()
+	return d.enableWrites(context.Background())
+}
+
+func (d *DB) enableWrites(ctx context.Context) error {
+	if err := d.mutations.Acquire(ctx, mutationPermits); err != nil {
+		return err
+	}
+	defer d.mutations.Release(mutationPermits)
 	if d.isClosing() {
 		return ErrClosed
 	}
 	if d.writer != nil {
 		return nil
 	}
-	writer, err := openWriter(d.path)
+	writer, err := openWriter(ctx, d.path)
 	if err != nil {
 		return err
 	}
@@ -178,17 +189,34 @@ func (d *DB) EnableWrites() error {
 	return nil
 }
 
+func (d *DB) disableWrites() error {
+	_ = d.mutations.Acquire(context.Background(), mutationPermits)
+	defer d.mutations.Release(mutationPermits)
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+	d.readOnly = true
+	err := closeWriter(d.writer)
+	d.writer = nil
+	return err
+}
+
 // Reader returns the query-only read pool. Callers that require several
 // statements to observe one stable mutation boundary must hold Lease as well.
 func (d *DB) Reader() *sql.DB { return d.reader }
 
 // Write waits for exclusive access and runs mutation immediately.
 func (d *DB) Write(mutation Mutation) error {
+	return d.write(context.Background(), mutation)
+}
+
+func (d *DB) write(ctx context.Context, mutation Mutation) error {
 	if mutation == nil {
 		return fmt.Errorf("sqlite: write mutation is required")
 	}
-	d.mutations.Lock()
-	defer d.mutations.Unlock()
+	if err := d.mutations.Acquire(ctx, mutationPermits); err != nil {
+		return err
+	}
+	defer d.mutations.Release(mutationPermits)
 	if d.isClosing() {
 		return ErrClosed
 	}
@@ -332,14 +360,14 @@ func (d *DB) runBatch(batch []queuedMutation) {
 	if len(batch) == 0 {
 		return
 	}
-	d.mutations.Lock()
+	_ = d.mutations.Acquire(context.Background(), mutationPermits)
 	var failures []error
 	for _, mutation := range batch {
 		if err := mutation.run(d.writer); err != nil {
 			failures = append(failures, fmt.Errorf("sqlite asynchronous %s: %w", mutation.name, err))
 		}
 	}
-	d.mutations.Unlock()
+	d.mutations.Release(mutationPermits)
 	for _, err := range failures {
 		d.onWriteError(err)
 	}
@@ -353,9 +381,9 @@ func (d *DB) isClosing() bool {
 
 // Lease prevents mutations until the returned release function is called.
 func (d *DB) Lease() func() {
-	d.mutations.RLock()
+	_ = d.mutations.Acquire(context.Background(), 1)
 	var once sync.Once
-	return func() { once.Do(d.mutations.RUnlock) }
+	return func() { once.Do(func() { d.mutations.Release(1) }) }
 }
 
 // Path returns the absolute database file path.
@@ -399,8 +427,8 @@ func (d *DB) Close() error {
 		d.stateMu.Unlock()
 		<-d.done
 		d.watching.Wait()
-		d.mutations.Lock()
-		defer d.mutations.Unlock()
+		_ = d.mutations.Acquire(context.Background(), mutationPermits)
+		defer d.mutations.Release(mutationPermits)
 		d.closeErr = errors.Join(d.reader.Close(), closeWriter(d.writer))
 	})
 	return d.closeErr
