@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/flanksource/commons-db/localowner"
 )
 
 const (
@@ -80,24 +82,9 @@ type ControlServer struct {
 // ServeControl serves handler on the socket at path, replacing a socket file
 // nothing answers on and refusing one something does.
 func ServeControl(path string, handler ControlHandler) (*ControlServer, error) {
-	if _, err := os.Stat(path); err == nil {
-		if conn, dialErr := net.DialTimeout("unix", path, 500*time.Millisecond); dialErr == nil {
-			_ = conn.Close()
-			return nil, fmt.Errorf("record store owner: control socket %s is already served", path)
-		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("record store owner: remove stale control socket %s: %w", path, err)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("record store owner: inspect control socket %s: %w", path, err)
-	}
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	listener, err := localowner.Listen(path)
 	if err != nil {
-		return nil, fmt.Errorf("record store owner: listen on control socket %s: %w", path, err)
-	}
-	listener.SetUnlinkOnClose(false)
-	if err := os.Chmod(path, 0o600); err != nil {
-		return nil, errors.Join(fmt.Errorf("record store owner: restrict control socket %s: %w", path, err), listener.Close())
+		return nil, err
 	}
 	server := &ControlServer{path: path, handler: handler, listener: listener}
 	server.accepted.Go(server.accept)

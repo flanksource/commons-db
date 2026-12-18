@@ -1,5 +1,5 @@
 // The filesystem type of a directory on macOS, as statfs names it.
-package owner
+package localowner
 
 import "golang.org/x/sys/unix"
 
