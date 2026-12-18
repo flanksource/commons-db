@@ -39,6 +39,13 @@ func (c *Cache) Evict(ctx context.Context, o EvictOptions) (_ EvictResult, err e
 		return EvictResult{}, err
 	}
 	defer func() { err = errors.Join(err, unlock()) }()
+	refs, err := run(ctx, command{dir: paths.git, args: []string{"for-each-ref", "--count=1", "--format=%(refname)", snapshotRefs}})
+	if err != nil {
+		return EvictResult{}, err
+	}
+	if refs != "" {
+		return EvictResult{}, fmt.Errorf("%w: retained snapshot %s", ErrCacheBusy, refs)
+	}
 	leases, err := lockIdleWorktrees(filepath.Join(paths.dir, "worktrees"))
 	if err != nil {
 		return EvictResult{}, err

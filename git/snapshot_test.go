@@ -1,0 +1,85 @@
+package git_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/flanksource/commons-db/git"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("monthly snapshot refs", func() {
+	It("uses UTC and leaves the live index, worktree and branch unchanged under concurrent capture", func(ctx SpecContext) {
+		donor, _, remote := organizationFixtures()
+		repo := newRepository(remote.URL(donor), git.Auth{Username: remote.User, Password: remote.Password})
+		cache := &git.Cache{Root: fixtureTempDir()}
+		folder := fixtureTempDir()
+		gitFixture(folder, "init", "-q")
+		write := func(name, contents string) {
+			Expect(os.WriteFile(filepath.Join(folder, name), []byte(contents), 0600)).To(Succeed())
+		}
+		write("rule", "staged")
+		gitFixture(folder, "add", "rule")
+		write("rule", "unstaged")
+		write(".gitignore", "ignored\n")
+		write("ignored", "skip")
+		write("new", "new")
+		status := gitFixture(folder, "status", "--porcelain")
+		opts := git.SnapshotOptions{Repository: repo, Base: donor.Main, Folder: folder, Namespace: "oipa", Time: time.Date(2027, 1, 1, 1, 0, 0, 0, time.FixedZone("UTC+2", 7200))}
+		type result struct {
+			sha string
+			err error
+		}
+		done := make(chan result, 2)
+		for range 2 {
+			go func() { sha, err := cache.Snapshot(ctx, opts); done <- result{sha, err} }()
+		}
+		a, b := <-done, <-done
+		Expect(a.err).NotTo(HaveOccurred())
+		Expect(b.err).NotTo(HaveOccurred())
+		Expect(a.sha).To(Equal(b.sha))
+		mirror := mirrorOf(cache, repo)
+		Expect(gitFixture(mirror, "for-each-ref", "--format=%(refname)", "refs/oipa")).To(Equal("refs/oipa/snapshots/202612/" + a.sha))
+		Expect(gitFixture(mirror, "ls-tree", "-r", "--name-only", a.sha)).To(Equal(".gitignore\nnew\nrule"))
+		Expect(gitFixture(mirror, "show", a.sha+":rule")).To(Equal("unstaged"))
+		Expect(gitFixture(folder, "show", ":rule")).To(Equal("staged"))
+		Expect(gitFixture(folder, "status", "--porcelain")).To(Equal(status))
+	})
+	DescribeTable("pins one private ref across months and protects eviction", func(ctx SpecContext, pooled bool) {
+		donor, _, remote := organizationFixtures()
+		repo := newRepository(remote.URL(donor), git.Auth{Username: remote.User, Password: remote.Password})
+		if pooled {
+			repo = organizationRepository(remote, donor, "example")
+		}
+		cache := &git.Cache{Root: fixtureTempDir()}
+		opts := git.SnapshotOptions{Repository: repo, Base: donor.Main, Namespace: "oipa", Time: time.Date(2026, 12, 31, 23, 30, 0, 0, time.UTC), Files: []git.FileChange{{Path: "rules/data.xml", Content: []byte("snapshot")}}}
+		sha, err := cache.Snapshot(ctx, opts)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sha).NotTo(Equal(donor.Main))
+		remote.Server.Close()
+		opts.Time = opts.Time.Add(time.Hour)
+		again, err := cache.Snapshot(ctx, opts)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(again).To(Equal(sha))
+		mirror := mirrorOf(cache, repo)
+		Expect(gitFixture(mirror, "for-each-ref", "--format=%(refname)", "refs/oipa")).To(Equal("refs/oipa/snapshots/202612/" + sha))
+		Expect(gitFixture(mirror, "show", sha+":rules/data.xml")).To(Equal("snapshot"))
+		Expect(gitFixture(mirror, "rev-parse", sha+"^")).To(Equal(donor.Main))
+		_, err = cache.Evict(ctx, git.EvictOptions{Owner: repo.URL.CacheKey()})
+		Expect(err).To(MatchError(ContainSubstring("snapshot")))
+		keep := true
+		check := git.SnapshotRetention{Repository: repo, Namespace: "oipa", Time: opts.Time, Unused: func(_ context.Context, id string) (bool, error) {
+			Expect(id).To(Equal(sha))
+			return !keep, nil
+		}}
+		Expect(cache.PruneSnapshots(ctx, check)).To(Succeed())
+		gitFixture(mirror, "gc", "--prune=now")
+		Expect(gitFixture(mirror, "show", sha+":rules/data.xml")).To(Equal("snapshot"))
+		keep = false
+		Expect(cache.PruneSnapshots(ctx, check)).To(Succeed())
+		Expect(gitFixture(mirror, "for-each-ref", "--format=%(refname)", "refs/oipa")).To(BeEmpty())
+	}, Entry("private", false), Entry("pooled", true))
+})
