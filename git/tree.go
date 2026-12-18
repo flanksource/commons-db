@@ -77,7 +77,11 @@ func (t *Tree) openRepository(c *Cache, repo *Repository, revision string) error
 	refs := refReadOptions{Refs: []refOn{{repo, revision}}}
 	var commits []string
 	var err error
-	if readsInPlace(repo, refs.Refs) {
+	local, err := c.readsInPlace(t.ctx, repo, refs.Refs)
+	if err != nil {
+		return err
+	}
+	if local {
 		var reader *localReader
 		if reader, commits, err = c.prepareLocalRefs(t.ctx, repo, refs); err != nil {
 			return err
