@@ -14,7 +14,7 @@ import (
 
 func Listen(path string) (*net.UnixListener, error) {
 	if info, err := os.Lstat(path); err == nil {
-		if info.Mode()&os.ModeSocket == 0 && !(info.Mode().IsRegular() && info.Size() == 0) {
+		if info.Mode()&os.ModeSocket == 0 && (!info.Mode().IsRegular() || info.Size() != 0) {
 			return nil, fmt.Errorf("expected socket at %s", path)
 		}
 		if conn, dialErr := net.DialTimeout("unix", path, 500*time.Millisecond); dialErr == nil {
