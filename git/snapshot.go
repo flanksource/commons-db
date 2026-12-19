@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -142,12 +144,16 @@ func (m mirrorPaths) pinSnapshot(ctx context.Context, o SnapshotOptions, sha str
 }
 
 func (m mirrorPaths) snapshotCommit(ctx context.Context, o SnapshotOptions) (sha string, err error) {
-	scratch, err := os.MkdirTemp(m.dir, "snapshot-")
+	mirror, err := filepath.Abs(m.git)
+	if err != nil {
+		return "", fmt.Errorf("resolve snapshot mirror: %w", err)
+	}
+	scratch, err := os.MkdirTemp(filepath.Dir(mirror), "snapshot-")
 	if err != nil {
 		return "", err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
-	index := indexScratch{mirror: m.git, index: filepath.Join(scratch, "index")}
+	index := indexScratch{mirror: mirror, index: filepath.Join(scratch, "index")}
 	if o.Folder != "" {
 		index.trustFileMode = true
 		index.tree, err = filepath.Abs(o.Folder)
@@ -171,7 +177,7 @@ func (m mirrorPaths) snapshotCommit(ctx context.Context, o SnapshotOptions) (sha
 	if err != nil {
 		return "", err
 	}
-	base, err := run(ctx, command{dir: m.git, args: []string{"rev-parse", o.Base + "^{tree}"}})
+	base, err := run(ctx, command{dir: mirror, args: []string{"rev-parse", o.Base + "^{tree}"}})
 	if err != nil {
 		return "", err
 	}
@@ -180,7 +186,7 @@ func (m mirrorPaths) snapshotCommit(ctx context.Context, o SnapshotOptions) (sha
 	}
 	// A fixed identity and date give the same tree and parent the same SHA.
 	env := append(baseEnv(), "GIT_AUTHOR_NAME=Snapshot", "GIT_AUTHOR_EMAIL=snapshot@example.invalid", "GIT_COMMITTER_NAME=Snapshot", "GIT_COMMITTER_EMAIL=snapshot@example.invalid", "GIT_AUTHOR_DATE=@0 +0000", "GIT_COMMITTER_DATE=@0 +0000")
-	return run(ctx, command{dir: m.git, env: env, args: []string{"commit-tree", tree, "-p", o.Base, "-m", o.Namespace + " snapshot"}})
+	return run(ctx, command{dir: mirror, env: env, args: []string{"commit-tree", tree, "-p", o.Base, "-m", o.Namespace + " snapshot"}})
 }
 
 func (s indexScratch) snapshotFolder(ctx context.Context) error {
@@ -191,6 +197,10 @@ func (s indexScratch) snapshotFolder(ctx context.Context) error {
 		_, err := os.Stat(filepath.Join(dir, ".git"))
 		if err == nil {
 			names, err := runBytes(ctx, command{dir: s.tree, args: []string{"ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "."}})
+			if err != nil {
+				return err
+			}
+			names, err = snapshotFolderEntries(s.tree, names)
 			if err != nil {
 				return err
 			}
@@ -206,4 +216,33 @@ func (s indexScratch) snapshotFolder(ctx context.Context) error {
 	}
 	_, err := s.run(ctx, nil, "add", "-A", "--", ".")
 	return err
+}
+
+func snapshotFolderEntries(folder string, names []byte) ([]byte, error) {
+	entries := make([]byte, 0, len(names))
+	for name := range bytes.SplitSeq(bytes.TrimSuffix(names, []byte{0}), []byte{0}) {
+		if len(name) == 0 {
+			continue
+		}
+		path := filepath.Join(folder, string(name))
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info.IsDir() {
+			// Git stages nested repositories as gitlinks. Ordinary directories
+			// are represented by their children in the path list.
+			if _, err := os.Stat(filepath.Join(path, ".git")); errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return nil, err
+			}
+		}
+		entries = append(entries, name...)
+		entries = append(entries, 0)
+	}
+	return entries, nil
 }

@@ -87,6 +87,53 @@ var _ = Describe("monthly snapshot refs", func() {
 		Expect(gitFixture(mirrorOf(cache, repo), "show", sha+":"+path)).To(Equal(content))
 	}, Entry("index", "index"), Entry("index.lock", "index.lock"))
 
+	It("snapshots folder and file changes with a relative cache root", func(ctx SpecContext) {
+		donor, _, remote := organizationFixtures()
+		repo := newRepository(remote.URL(donor), git.Auth{Username: remote.User, Password: remote.Password})
+		folder := fixtureTempDir()
+		GinkgoT().Chdir(fixtureTempDir())
+		cache := &git.Cache{Root: "cache"}
+		const path = "rule"
+		Expect(os.WriteFile(filepath.Join(folder, path), []byte("folder content"), 0o600)).To(Succeed())
+		sha, err := cache.Snapshot(ctx, git.SnapshotOptions{
+			Repository: repo, Base: donor.Main, Namespace: "oipa", Folder: folder,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		mirror := mirrorOf(cache, repo)
+		Expect(gitFixture(mirror, "show", sha+":"+path)).To(Equal("folder content"))
+		overlay, err := cache.Snapshot(ctx, git.SnapshotOptions{
+			Repository: repo, Base: sha, Namespace: "oipa",
+			Files: []git.FileChange{{Path: path, Content: []byte("overlay content")}},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gitFixture(mirror, "show", overlay+":"+path)).To(Equal("overlay content"))
+	})
+
+	It("snapshots a directory that replaced a tracked file without staging the replacement", func(ctx SpecContext) {
+		donor, _, remote := organizationFixtures()
+		repo := newRepository(remote.URL(donor), git.Auth{Username: remote.User, Password: remote.Password})
+		cache := &git.Cache{Root: fixtureTempDir()}
+		folder := fixtureTempDir()
+		gitFixture(folder, "init", "-q")
+		const path = "rule"
+		target := filepath.Join(folder, path)
+		Expect(os.WriteFile(target, []byte("staged"), 0o600)).To(Succeed())
+		gitFixture(folder, "add", "--", path)
+		Expect(os.Remove(target)).To(Succeed())
+		Expect(os.Mkdir(target, 0o755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(target, "child"), []byte("replacement"), 0o600)).To(Succeed())
+		status := gitFixture(folder, "status", "--porcelain")
+
+		sha, err := cache.Snapshot(ctx, git.SnapshotOptions{
+			Repository: repo, Base: donor.Main, Namespace: "oipa", Folder: folder,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		mirror := mirrorOf(cache, repo)
+		Expect(gitFixture(mirror, "show", sha+":"+path+"/child")).To(Equal("replacement"))
+		Expect(gitFixture(folder, "show", ":"+path)).To(Equal("staged"))
+		Expect(gitFixture(folder, "status", "--porcelain")).To(Equal(status))
+	})
+
 	DescribeTable("pins one private ref across months and protects eviction", func(ctx SpecContext, pooled bool) {
 		donor, _, remote := organizationFixtures()
 		repo := newRepository(remote.URL(donor), git.Auth{Username: remote.User, Password: remote.Password})
