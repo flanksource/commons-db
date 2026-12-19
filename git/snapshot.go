@@ -149,6 +149,7 @@ func (m mirrorPaths) snapshotCommit(ctx context.Context, o SnapshotOptions) (sha
 	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
 	index := indexScratch{mirror: m.git, index: filepath.Join(scratch, "index")}
 	if o.Folder != "" {
+		index.trustFileMode = true
 		index.tree, err = filepath.Abs(o.Folder)
 		if err != nil {
 			return "", err

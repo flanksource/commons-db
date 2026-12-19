@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -33,10 +34,11 @@ func (c *Cache) applyInIndex(ctx context.Context, repo *Repository, base Ref, re
 // only the changed files.
 type indexScratch struct {
 	mirror, index, tree string
+	trustFileMode       bool
 }
 
 func (s indexScratch) run(ctx context.Context, stdin []byte, args ...string) (string, error) {
-	env := append(baseEnv(configPair{"core.fileMode", "false"}), "GIT_INDEX_FILE="+s.index)
+	env := append(baseEnv(configPair{"core.fileMode", strconv.FormatBool(s.trustFileMode)}), "GIT_INDEX_FILE="+s.index)
 	prefix := []string{"--git-dir=" + s.mirror, "--work-tree=" + s.tree, "--literal-pathspecs"}
 	return run(ctx, command{dir: s.tree, env: env, stdin: stdin, args: append(prefix, args...)})
 }
