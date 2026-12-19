@@ -147,7 +147,7 @@ func (m mirrorPaths) snapshotCommit(ctx context.Context, o SnapshotOptions) (sha
 		return "", err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
-	index := indexScratch{mirror: m.git, index: filepath.Join(scratch, "index"), tree: scratch}
+	index := indexScratch{mirror: m.git, index: filepath.Join(scratch, "index")}
 	if o.Folder != "" {
 		index.tree, err = filepath.Abs(o.Folder)
 		if err != nil {
@@ -155,6 +155,10 @@ func (m mirrorPaths) snapshotCommit(ctx context.Context, o SnapshotOptions) (sha
 		}
 		err = index.snapshotFolder(ctx)
 	} else {
+		index.tree = filepath.Join(scratch, "tree")
+		if err := os.Mkdir(index.tree, 0o755); err != nil {
+			return "", fmt.Errorf("create scratch work tree: %w", err)
+		}
 		if _, err = index.run(ctx, nil, "read-tree", o.Base); err == nil {
 			err = index.stage(ctx, o.Files)
 		}

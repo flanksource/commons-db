@@ -48,6 +48,19 @@ var _ = Describe("monthly snapshot refs", func() {
 		Expect(gitFixture(folder, "show", ":rule")).To(Equal("staged"))
 		Expect(gitFixture(folder, "status", "--porcelain")).To(Equal(status))
 	})
+	DescribeTable("snapshots a file whose name matches scratch index metadata", func(ctx SpecContext, path string) {
+		donor, _, remote := organizationFixtures()
+		repo := newRepository(remote.URL(donor), git.Auth{Username: remote.User, Password: remote.Password})
+		cache := &git.Cache{Root: fixtureTempDir()}
+		content := "snapshot content"
+		sha, err := cache.Snapshot(ctx, git.SnapshotOptions{
+			Repository: repo, Base: donor.Main, Namespace: "oipa",
+			Files: []git.FileChange{{Path: path, Content: []byte(content)}},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gitFixture(mirrorOf(cache, repo), "show", sha+":"+path)).To(Equal(content))
+	}, Entry("index", "index"), Entry("index.lock", "index.lock"))
+
 	DescribeTable("pins one private ref across months and protects eviction", func(ctx SpecContext, pooled bool) {
 		donor, _, remote := organizationFixtures()
 		repo := newRepository(remote.URL(donor), git.Auth{Username: remote.User, Password: remote.Password})
