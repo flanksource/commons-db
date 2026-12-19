@@ -48,6 +48,32 @@ var _ = Describe("monthly snapshot refs", func() {
 		Expect(gitFixture(folder, "show", ":rule")).To(Equal("staged"))
 		Expect(gitFixture(folder, "status", "--porcelain")).To(Equal(status))
 	})
+	DescribeTable("preserves executable mode in folder snapshots and file overlays", func(ctx SpecContext, inRepo bool) {
+		donor, _, remote := organizationFixtures()
+		repo := newRepository(remote.URL(donor), git.Auth{Username: remote.User, Password: remote.Password})
+		cache := &git.Cache{Root: fixtureTempDir()}
+		folder := fixtureTempDir()
+		if inRepo {
+			gitFixture(folder, "init", "-q")
+		}
+		const path = "run.sh"
+		Expect(os.WriteFile(filepath.Join(folder, path), []byte("#!/bin/sh\n"), 0o755)).To(Succeed())
+		sha, err := cache.Snapshot(ctx, git.SnapshotOptions{
+			Repository: repo, Base: donor.Main, Namespace: "oipa", Folder: folder,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		mirror := mirrorOf(cache, repo)
+		Expect(gitFixture(mirror, "ls-tree", sha, "--", path)).To(HavePrefix("100755 blob "))
+
+		overlay, err := cache.Snapshot(ctx, git.SnapshotOptions{
+			Repository: repo, Base: sha, Namespace: "oipa",
+			Files: []git.FileChange{{Path: path, Content: []byte("#!/bin/sh\necho updated\n")}},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(overlay).NotTo(Equal(sha))
+		Expect(gitFixture(mirror, "ls-tree", overlay, "--", path)).To(HavePrefix("100755 blob "))
+	}, Entry("inside a Git repository", true), Entry("outside a Git repository", false))
+
 	DescribeTable("snapshots a file whose name matches scratch index metadata", func(ctx SpecContext, path string) {
 		donor, _, remote := organizationFixtures()
 		repo := newRepository(remote.URL(donor), git.Auth{Username: remote.User, Password: remote.Password})
