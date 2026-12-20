@@ -97,11 +97,51 @@
       "x-clicky-component": "k8s-namespace-selector",
       "x-clicky-order": 1
     },
+    "password": {
+      "format": "password",
+      "title": "Password or access token",
+      "type": "string",
+      "x-clicky-component": "k8s-secret-selector",
+      "x-clicky-default-source": "value",
+      "x-clicky-order": 5
+    },
     "properties": {
-      "additionalProperties": {
-        "type": "string"
-      },
       "properties": {
+        "auth": {
+          "description": "Defaults to Plain with credentials and None without them",
+          "enum": [
+            "None",
+            "Plain",
+            "OAuth2"
+          ],
+          "title": "Authentication",
+          "type": "string",
+          "x-clicky-order": 3
+        },
+        "encryption": {
+          "default": "Auto",
+          "description": "Auto uses STARTTLS. Use ImplicitTLS for port 465.",
+          "enum": [
+            "Auto",
+            "ExplicitTLS",
+            "ImplicitTLS",
+            "None"
+          ],
+          "title": "Encryption",
+          "type": "string",
+          "x-clicky-order": 4
+        },
+        "fromAddress": {
+          "format": "email",
+          "title": "From address",
+          "type": "string",
+          "x-clicky-order": 1
+        },
+        "fromName": {
+          "title": "Sender name",
+          "type": "string",
+          "x-clicky-order": 2
+        },
         "kubeconfig": {
           "description": "Optional path on the server. Leave empty to use normal Kubernetes configuration discovery.",
           "title": "Kubeconfig file",
@@ -115,22 +155,49 @@
           "type": "string",
           "x-clicky-component": "k8s-context-selector",
           "x-clicky-order": -1
+        },
+        "to": {
+          "description": "Comma-separated addresses for messages without recipients",
+          "title": "Default recipients",
+          "type": "string",
+          "x-clicky-order": 5,
+          "x-col-span": "full"
         }
       },
-      "title": "Properties",
+      "required": [
+        "fromAddress"
+      ],
+      "title": "Mail delivery",
       "type": "object",
-      "x-clicky-order": 7,
+      "x-clicky-order": 6,
+      "x-column-min-width": "16rem",
       "x-columns": 2
     },
     "type": {
       "const": "email",
       "title": "Type",
       "type": "string"
+    },
+    "url": {
+      "description": "Include the port as in smtp://mail.example.org:587",
+      "pattern": "^smtp://(\\[[0-9a-fA-F:]+\\]|[^:/@?#\\s]+):[1-9][0-9]{0,4}/?$",
+      "title": "SMTP server URL",
+      "type": "string",
+      "x-clicky-order": 2
+    },
+    "username": {
+      "title": "SMTP username",
+      "type": "string",
+      "x-clicky-component": "k8s-secret-selector",
+      "x-clicky-default-source": "value",
+      "x-clicky-order": 4
     }
   },
   "required": [
     "name",
-    "type"
+    "type",
+    "url",
+    "properties"
   ],
   "title": "Connection: email",
   "type": "object"
