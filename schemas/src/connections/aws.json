@@ -132,6 +132,13 @@
           "x-clicky-component": "k8s-context-selector",
           "x-clicky-order": -1
         },
+        "profile": {
+          "description": "Shared-config profile in ~/.aws/config used when no access key is set",
+          "title": "Profile",
+          "type": "string",
+          "x-clicky-order": 9,
+          "x-col-span": "full"
+        },
         "region": {
           "title": "Region",
           "type": "string",

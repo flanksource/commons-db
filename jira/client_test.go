@@ -339,6 +339,50 @@ var _ = Describe("Client reads", func() {
 		Expect(err).To(MatchError(ContainSubstring("no issues array")))
 	})
 
+	It("creates an issue from its fields and returns the created key", func() {
+		server, rec := serve(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"id":"10001","key":"ABC-7","self":"https://example.test/rest/api/3/issue/10001"}`)
+		})
+		client, err := jira.NewClient(ctx, basic(server.URL))
+		Expect(err).ToNot(HaveOccurred())
+
+		created, err := client.CreateIssue(ctx, map[string]any{"project": map[string]string{"key": "ABC"}, "summary": "Broken"})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(created).To(Equal(jira.CreatedIssue{ID: "10001", Key: "ABC-7", Self: "https://example.test/rest/api/3/issue/10001"}))
+
+		request, body := rec.last()
+		Expect(request.Method).To(Equal(http.MethodPost))
+		Expect(request.URL.Path).To(Equal("/rest/api/3/issue"))
+		Expect(body).To(MatchJSON(`{"fields":{"project":{"key":"ABC"},"summary":"Broken"}}`))
+	})
+
+	It("updates an issue's fields", func() {
+		server, rec := serve(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		client, err := jira.NewClient(ctx, basic(server.URL))
+		Expect(err).ToNot(HaveOccurred())
+
+		Expect(client.UpdateIssue(ctx, "ABC-7", map[string]any{"summary": "Fixed title"})).To(Succeed())
+		request, body := rec.last()
+		Expect(request.Method).To(Equal(http.MethodPut))
+		Expect(request.URL.Path).To(Equal("/rest/api/3/issue/ABC-7"))
+		Expect(body).To(MatchJSON(`{"fields":{"summary":"Fixed title"}}`))
+
+		Expect(client.UpdateIssue(ctx, "", map[string]any{"summary": "x"})).To(MatchError(ContainSubstring("issue key is required")))
+		Expect(client.UpdateIssue(ctx, "ABC-7", nil)).To(MatchError(ContainSubstring("fields are required")))
+	})
+
+	It("refuses to create an issue without fields or without a returned key", func() {
+		server, _ := serve(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"id":"10001"}`) })
+		client, err := jira.NewClient(ctx, basic(server.URL))
+		Expect(err).ToNot(HaveOccurred())
+
+		_, err = client.CreateIssue(ctx, nil)
+		Expect(err).To(MatchError(ContainSubstring("fields are required")))
+		_, err = client.CreateIssue(ctx, map[string]any{"summary": "Broken"})
+		Expect(err).To(MatchError(ContainSubstring("no issue key")))
+	})
+
 	It("reads every comment across offset pages", func() {
 		var starts []string
 		server, _ := serve(func(w http.ResponseWriter, r *http.Request) {
