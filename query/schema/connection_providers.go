@@ -125,7 +125,7 @@ type GCPProvider struct {
 
 // AWSProvider models an AWS connection: static credentials plus the region and
 // optional role the SDK needs. Leaving the keys empty falls back to the ambient
-// credential chain.
+// credential chain, or to the named shared-config profile.
 type AWSProvider struct {
 	URL         types.EnvVar `json:"url"          clicky:"type=k8s-url-selector,title=Endpoint,source=value,order=2,desc=Overrides the region's AWS endpoint"`
 	InsecureTLS bool         `json:"insecure_tls" clicky:"title=Insecure TLS,order=3"`
@@ -133,6 +133,7 @@ type AWSProvider struct {
 	SecretKey   types.EnvVar `json:"password"     clicky:"type=k8s-secret-selector,title=Secret Access Key,format=password,source=secret,order=5"`
 	Region      string       `json:"region"       clicky:"property=region,title=Region,order=7"`
 	AssumeRole  string       `json:"assumeRole"   clicky:"property=assumeRole,title=Assume Role ARN,order=8"`
+	Profile     string       `json:"profile"      clicky:"property=profile,title=Profile,order=9,desc=Shared-config profile in ~/.aws/config used when no access key is set"`
 }
 
 // AzureProvider models an Azure service-principal connection.

@@ -127,6 +127,25 @@ var _ = Describe("Shell execution", func() {
 		Expect(details.ExitCode).To(Equal(0))
 	})
 
+	// HOME reaches every command through allowedEnvVars unredacted; naming it in
+	// PassthroughEnv must not turn the same value into a secret, or every path
+	// under the home directory in a command's output would be corrupted.
+	It("keeps allowed host variables visible when they are also passed through", func() {
+		const passthroughKey = "SHELL_TEST_PASSTHROUGH_SECRET"
+		home := GinkgoT().TempDir()
+		GinkgoT().Setenv("HOME", home)
+		GinkgoT().Setenv(passthroughKey, "passthrough-secret")
+
+		details, err := RunCmd(shellContext(stdcontext.Background()), Exec{
+			Chroot:         GinkgoT().TempDir(),
+			BaseDir:        GinkgoT().TempDir(),
+			PassthroughEnv: []string{"HOME", passthroughKey},
+		}, exec.Command("sh", "-c", `printf '%s/.config|%s' "$HOME" "$SHELL_TEST_PASSTHROUGH_SECRET"`))
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(details.Stdout).To(Equal(home + "/.config|[REDACTED]"))
+	})
+
 	It("redacts resolved environment values from capture and live output", func() {
 		const sensitiveValue = "configured-sensitive-value"
 		var liveStdout, liveStderr bytes.Buffer

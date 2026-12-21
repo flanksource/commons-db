@@ -80,6 +80,9 @@ func loadConfig(ctx gocontext.Context, conn *connection.AWSConnection, wrap func
 	if conn.Region != "" {
 		options = append(options, config.WithRegion(conn.Region))
 	}
+	if conn.Profile != "" {
+		options = append(options, config.WithSharedConfigProfile(conn.Profile))
+	}
 	if !conn.AccessKey.IsEmpty() {
 		options = append(options, config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(conn.AccessKey.ValueStatic, conn.SecretKey.ValueStatic, conn.SessionToken.ValueStatic)))
 	}

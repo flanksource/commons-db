@@ -8,6 +8,7 @@ import (
 
 	"github.com/flanksource/commons-db/connection"
 	"github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/types"
 	"github.com/flanksource/commons/http/middlewares/awssigv4"
 )
@@ -93,5 +94,33 @@ var _ = Describe("AWSConnection credentials", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(creds.AccessKeyID).To(Equal("hook-access"))
 		Expect(session.Region()).To(Equal("hook-region"))
+	})
+
+	It("reads a named profile from the connection model and writes it back", func() {
+		var conn connection.AWSConnection
+		conn.FromModel(models.Connection{Name: "example", Type: models.ConnectionTypeAWS, Properties: types.JSONStringMap{"profile": "example-profile", "region": "eu-west-1"}})
+		Expect([]string{conn.Profile, conn.Region}).To(Equal([]string{"example-profile", "eu-west-1"}))
+		Expect(conn.ToModel().Properties).To(HaveKeyWithValue("profile", "example-profile"))
+		Expect(conn.GetProperties()).To(HaveKeyWithValue("profile", "example-profile"))
+	})
+
+	It("refuses a named profile without the SDK hook instead of reading the ambient chain", func() {
+		GinkgoT().Setenv("AWS_ACCESS_KEY_ID", "env-access")
+		GinkgoT().Setenv("AWS_SECRET_ACCESS_KEY", "env-secret")
+		_, err := (&connection.AWSConnection{Region: "us-east-1", Profile: "example-profile"}).Client(context.New())
+		Expect(err).To(MatchError(And(ContainSubstring(`profile "example-profile"`), ContainSubstring("awssdk.Install()"))))
+	})
+
+	It("hands the profile to the registered SDK hook", func(ctx SpecContext) {
+		var seen string
+		connection.RegisterAWSCredentialsHook(func(_ gocontext.Context, conn *connection.AWSConnection) (connection.AWSHookCredentials, error) {
+			seen = conn.Profile
+			return connection.AWSHookCredentials{Provider: awssigv4.NewStaticCredentialsProvider(awssigv4.Credentials{AccessKeyID: "hook-access", SecretAccessKey: "hook-secret"})}, nil
+		})
+		DeferCleanup(func() { connection.RegisterAWSCredentialsHook(nil) })
+
+		_, err := (&connection.AWSConnection{Region: "us-east-1", Profile: "example-profile"}).Client(context.New())
+		Expect(err).ToNot(HaveOccurred())
+		Expect(seen).To(Equal("example-profile"))
 	})
 })
