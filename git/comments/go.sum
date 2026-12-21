@@ -166,8 +166,8 @@ github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeO
 github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
 github.com/fergusstrange/embedded-postgres v1.34.0 h1:c6RKhPKFsLVU+Tdxsx8q0UxCHsvZZ/iShAnljRBXs6s=
 github.com/fergusstrange/embedded-postgres v1.34.0/go.mod h1:w0YvnCgf19o6tskInrOOACtnqfVlOvluz3hlNLY7tRk=
-github.com/flanksource/clicky v1.21.115-0.20261213115755-a97c8eaf54ad h1:l7oqD0J6CpFbjTVHppsPRZff++WSQchdEUa+3kcHJD4=
-github.com/flanksource/clicky v1.21.115-0.20261213115755-a97c8eaf54ad/go.mod h1:TCH8f1j9W+8QlZeuDfbxHeGfXinEIfjzT06BQdx2a4c=
+github.com/flanksource/clicky v1.21.130 h1:ApCjKpwMYtzoC8hUzvN0g+II3+6pS2ech28Ah8gm3Bo=
+github.com/flanksource/clicky v1.21.130/go.mod h1:TCH8f1j9W+8QlZeuDfbxHeGfXinEIfjzT06BQdx2a4c=
 github.com/flanksource/clicky/cache/swr v1.21.114 h1:G/5TtJzfVldKM6KJMozLBPj9Fw0ey3xp2HPdxRjlwgU=
 github.com/flanksource/clicky/cache/swr v1.21.114/go.mod h1:jVpxBHi9tvEaR85LBrvZCS2yj94Pw9Ny662QTYmJFrk=
 github.com/flanksource/commons v1.66.0 h1:mKJWhMuXnVK4iXK+jiln8XMXeaagW4cZxZi8Z5/1tho=

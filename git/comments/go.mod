@@ -3,7 +3,7 @@ module github.com/flanksource/commons-db/git/comments
 go 1.27.5
 
 require (
-	github.com/flanksource/clicky v1.21.115-0.20261213115755-a97c8eaf54ad
+	github.com/flanksource/clicky v1.21.130
 	github.com/flanksource/clicky/cache/swr v1.21.114
 	github.com/flanksource/commons-db v0.1.139
 	github.com/maypok86/otter/v2 v2.4.0
