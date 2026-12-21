@@ -30,7 +30,8 @@ type Provider struct {
 
 	mu         sync.Mutex
 	TypeName   string
-	Pulls      map[int]git.PullRequest
+	Name       string // the provider's name for the repository, as a head repository spells it
+	Pulls     map[int]git.PullRequest
 	Activity   map[int][]git.PullRequestActivity
 	Labels     map[int][]string
 	Review     map[int]git.PullRequestReview
@@ -95,6 +96,11 @@ func (p *Provider) With(change func(*Provider)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	change(p)
+}
+
+// Repository is the provider's own name for the repository, Name.
+func (p *Provider) Repository(context.Context, git.RepoURL) (git.RepositoryInfo, error) {
+	return git.RepositoryInfo{Name: p.Name, FullName: p.Name}, nil
 }
 
 func (p *Provider) Type() string               { return p.TypeName }

@@ -2,11 +2,14 @@ package pullrequests_test
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/flanksource/clicky/cache"
+	"github.com/flanksource/clicky/cache/collection"
 	"github.com/flanksource/commons-db/git"
 	"github.com/flanksource/commons-db/git/pullrequests"
+	"github.com/flanksource/commons-db/git/pullrequests/pullrequeststest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -124,11 +127,47 @@ var _ = Describe("pull request collection", func() {
 		renamed.Title = "renamed"
 		w.Provider.Set(renamed)
 		Expect(w.Collection.Scope(w.Scope).Track(ctx)).To(Succeed())
-		_, gets := w.Provider.Calls()
-		Expect(gets).To(Equal([]int{2}))
+		lists, gets := w.Provider.Calls()
+		Expect(lists).To(HaveExactElements(git.ListPullRequestsOptions{State: git.PullRequestOpen, Limit: pullrequests.AllOpen}))
+		Expect(gets).To(BeEmpty())
 		page, err := w.Collection.Scope(w.Scope).List(ctx, pullrequests.ListOptions{})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(page.Items[0].Title).To(Equal("renamed"))
+	})
+
+	It("finds a reopened pull request below the high-water mark that no row holds", func(ctx SpecContext) {
+		w := newWorld(pullrequests.Options{OpenRefresh: time.Nanosecond})
+		old := w.pull(1, git.PullRequestMerged, "a")
+		old.ClosedAt = time.Now().Add(-pullrequests.DefaultHistoryWindow - time.Hour)
+		w.Provider.Set(old)
+		Expect(list(ctx, w, pullrequests.ListOptions{State: git.PullRequestMerged})).To(BeEmpty())
+		w.Provider.Set(w.pull(1, git.PullRequestOpen, "a"))
+		Expect(w.Collection.Scope(w.Scope).Track(ctx)).To(Succeed())
+		Expect(list(ctx, w, pullrequests.ListOptions{})).To(Equal([]int{2, 1}))
+	})
+
+	It("retries a failed open sweep on the next track", func(ctx SpecContext) {
+		w := newWorld(pullrequests.Options{OpenRefresh: time.Nanosecond})
+		list(ctx, w, pullrequests.ListOptions{})
+		renamed := w.pull(2, git.PullRequestOpen, "b")
+		renamed.Title = "renamed"
+		w.Provider.Set(renamed)
+		w.Provider.With(func(p *pullrequeststest.Provider) { p.ListErr = errors.New("provider down") })
+		Expect(w.Collection.Scope(w.Scope).Track(ctx)).To(MatchError(ContainSubstring("provider down")))
+		w.Provider.With(func(p *pullrequeststest.Provider) { p.ListErr = nil })
+		Expect(w.Collection.Scope(w.Scope).Track(ctx)).To(Succeed())
+		page, err := w.Collection.Scope(w.Scope).List(ctx, pullrequests.ListOptions{})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(page.Items[0].Title).To(Equal("renamed"))
+	})
+
+	It("deletes a held pull request the provider reports gone when it is read", func(ctx SpecContext) {
+		w := newWorld(pullrequests.Options{})
+		list(ctx, w, pullrequests.ListOptions{})
+		w.Provider.Remove(2)
+		_, err := w.Client(ctx).Read(ctx, 2)
+		Expect(err).To(MatchError(collection.ErrNotFound))
+		Expect(list(ctx, w, pullrequests.ListOptions{})).To(BeEmpty())
 	})
 
 	It("does not list again after a restart over the same L2", func(ctx SpecContext) {
