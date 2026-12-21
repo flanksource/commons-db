@@ -153,6 +153,9 @@ type PullRequest struct {
 	// updated_at, GitLab updated_at). Azure DevOps reports no such time, so
 	// it is zero there.
 	UpdatedAt time.Time
+	// ClosedAt is when the pull request was closed or merged; zero while it
+	// is open.
+	ClosedAt time.Time `json:",omitzero"`
 	// HeadSHA is the commit the head branch points at.
 	HeadSHA string
 	// HeadRepository is the full name (as RepositoryInfo.FullName) of the
@@ -198,12 +201,19 @@ type ListPullRequestsOptions struct {
 	// Limit caps how many pull requests are returned, following pages until
 	// it is reached; <= 0 means 100.
 	Limit int
+	// ClosedSince, for closed or merged pull requests, keeps only those
+	// closed at or after it. The provider lists them newest change first and
+	// paging stops at the first one changed before it.
+	ClosedSince time.Time
 }
 
 func (o ListPullRequestsOptions) normalize() (ListPullRequestsOptions, error) {
 	o.State = cmp.Or(o.State, PullRequestOpen)
 	if o.State != PullRequestOpen && o.State != PullRequestClosed && o.State != PullRequestMerged {
 		return o, fmt.Errorf("list pull requests: unknown pull request state %q (want open, closed or merged)", o.State)
+	}
+	if o.State == PullRequestOpen && !o.ClosedSince.IsZero() {
+		return o, fmt.Errorf("list pull requests: ClosedSince selects closed or merged pull requests, not open ones")
 	}
 	if o.Limit <= 0 {
 		o.Limit = defaultPullRequestLimit
@@ -215,25 +225,31 @@ func (o ListPullRequestsOptions) normalize() (ListPullRequestsOptions, error) {
 // returns them with the number of entries the provider returned.
 type pullRequestPage func(page, perPage int) ([]PullRequest, int, error)
 
-// listPullRequestPages keeps the pull requests in options.State from
-// successive pages until options.Limit are kept or a page comes back short.
-func listPullRequestPages(options ListPullRequestsOptions, fetch pullRequestPage) ([]PullRequest, error) {
+// listPullRequestPages keeps the pull requests in options.State, closed at or
+// after options.ClosedSince when set, from successive pages until
+// options.Limit are kept or a page comes back short. With ClosedSince, changed
+// is the time the provider orders its list by, newest first: a page holding a
+// pull request changed before ClosedSince is the last one read.
+func listPullRequestPages(options ListPullRequestsOptions, fetch pullRequestPage, changed func(PullRequest) time.Time) ([]PullRequest, error) {
 	perPage := min(options.Limit, maxPullRequestPageSize)
+	since := options.ClosedSince
 	var pulls []PullRequest
 	for page := 1; ; page++ {
 		got, returned, err := fetch(page, perPage)
 		if err != nil {
 			return nil, err
 		}
+		exhausted := false
 		for _, pull := range got {
-			if pull.State == options.State {
+			if pull.State == options.State && (since.IsZero() || !pull.ClosedAt.Before(since)) {
 				pulls = append(pulls, pull)
 			}
+			exhausted = exhausted || !since.IsZero() && changed(pull).Before(since)
 		}
 		if len(pulls) >= options.Limit {
 			return pulls[:options.Limit], nil
 		}
-		if returned < perPage {
+		if returned < perPage || exhausted {
 			return pulls, nil
 		}
 	}
