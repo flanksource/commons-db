@@ -130,6 +130,29 @@ var _ = Describe("GitHub ListPullRequests", func() {
 		Expect(err).To(MatchError(ContainSubstring(`unknown pull request state "draft"`)))
 		Expect(api.Calls()).To(BeEmpty())
 	})
+
+	It("lists pull requests closed since a time by recent update, stopping at the first older one", func(ctx SpecContext) {
+		api := newFakeAPI(map[string]func(*http.Request) apiReply{
+			pullsPath: reply(`[{"number":4,"state":"closed","closed_at":"2026-10-18T00:00:00Z","updated_at":"2026-10-18T01:00:00Z"},` +
+				`{"number":3,"state":"closed","closed_at":"2026-10-01T00:00:00Z","updated_at":"2026-10-16T00:00:00Z"},` +
+				`{"number":2,"state":"closed","closed_at":"2026-09-01T00:00:00Z","updated_at":"2026-09-01T00:00:00Z"}]`),
+		})
+		provider := providerClient(models.ConnectionTypeGithub, api.Server.URL, nil).Provider
+		pulls, err := provider.ListPullRequests(ctx, repo(), git.ListPullRequestsOptions{State: git.PullRequestClosed, Limit: 3,
+			ClosedSince: mustTime("2026-10-15T00:00:00Z")})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(pulls).To(HaveExactElements(And(HaveField("Number", 4), HaveField("ClosedAt", mustTime("2026-10-18T00:00:00Z")))))
+		Expect(api.Calls()).To(HaveLen(1))
+		Expect(api.Calls()[0].Query).To(Equal("direction=desc&page=1&per_page=3&sort=updated&state=closed"))
+	})
+
+	It("refuses ClosedSince for open pull requests", func(ctx SpecContext) {
+		api := newFakeAPI(nil)
+		provider := providerClient(models.ConnectionTypeGithub, api.Server.URL, nil).Provider
+		_, err := provider.ListPullRequests(ctx, repo(), git.ListPullRequestsOptions{ClosedSince: mustTime(pullUpdated)})
+		Expect(err).To(MatchError(ContainSubstring("ClosedSince")))
+		Expect(api.Calls()).To(BeEmpty())
+	})
 })
 
 var _ = Describe("GitLab ListPullRequests", func() {
@@ -145,6 +168,21 @@ var _ = Describe("GitLab ListPullRequests", func() {
 		Expect(pulls).To(Equal([]git.PullRequest{{Number: 3, URL: "u", State: git.PullRequestMerged, Head: "apply", Base: "release/1",
 			Title: "T", UpdatedAt: mustTime(pullUpdated), HeadSHA: headSHA, HeadRepository: "fork/cli"}}))
 		Expect(api.Calls()[0].Query).To(Equal("page=1&per_page=100&source_branch=apply&state=merged&target_branch=release%2F1"))
+	})
+
+	It("lists merge requests merged since a time, updated after it, newest update first", func(ctx SpecContext) {
+		api := newFakeAPI(map[string]func(*http.Request) apiReply{
+			"GET /api/v4/projects/acme%2Fcli/merge_requests": reply(`[` +
+				`{"iid":5,"state":"merged","merged_at":"2026-10-18T00:00:00Z","updated_at":"2026-10-18T00:00:00Z","source_project_id":7,"target_project_id":7},` +
+				`{"iid":4,"state":"merged","merged_at":"2026-10-01T00:00:00Z","updated_at":"2026-10-16T00:00:00Z","source_project_id":7,"target_project_id":7}]`),
+			"GET /api/v4/projects/7": reply(`{"path":"cli","path_with_namespace":"acme/cli"}`),
+		})
+		provider := providerClient(models.ConnectionTypeGitlab, api.Server.URL, nil).Provider
+		pulls, err := provider.ListPullRequests(ctx, repoURL("https://gitlab.example.com/acme/cli.git", models.ConnectionTypeGitlab),
+			git.ListPullRequestsOptions{State: git.PullRequestMerged, ClosedSince: mustTime("2026-10-15T00:00:00Z")})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(pulls).To(HaveExactElements(And(HaveField("Number", 5), HaveField("ClosedAt", mustTime("2026-10-18T00:00:00Z")))))
+		Expect(api.Calls()[0].Query).To(Equal("order_by=updated_at&page=1&per_page=100&sort=desc&state=merged&updated_after=2026-10-15T00%3A00%3A00Z"))
 	})
 })
 
@@ -177,6 +215,24 @@ var _ = Describe("Azure DevOps ListPullRequests", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(pulls).To(HaveLen(1))
 		Expect(pulls[0].URL).To(Equal("https://dev.azure.com/acme/Platform/_git/rules/pullrequest/9"))
+	})
+
+	It("lists pull requests completed since a time by their closed date", func(ctx SpecContext) {
+		pull := func(id int, closed string) string {
+			return fmt.Sprintf(`{"pullRequestId":%d,"status":"completed","closedDate":%q,"sourceRefName":"refs/heads/apply","targetRefName":"refs/heads/main",`+
+				`"repository":{"name":"rules","project":{"name":"Platform"}}}`, id, closed)
+		}
+		api := newFakeAPI(map[string]func(*http.Request) apiReply{
+			"GET /acme/Platform/_apis/git/repositories/rules/pullrequests": reply(`{"value":[` + pull(8, "2026-10-18T00:00:00Z") + "," + pull(7, "2026-10-01T00:00:00Z") + `]}`),
+		})
+		provider := providerClient(models.ConnectionTypeAzureDevops, api.Server.URL+"/acme", nil).Provider
+		pulls, err := provider.ListPullRequests(ctx, repoURL("https://dev.azure.com/acme/Platform/_git/rules", ""),
+			git.ListPullRequestsOptions{State: git.PullRequestMerged, Limit: 10, ClosedSince: mustTime("2026-10-15T00:00:00Z")})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(pulls).To(HaveExactElements(And(HaveField("Number", 8), HaveField("ClosedAt", mustTime("2026-10-18T00:00:00Z")))))
+		Expect(api.Calls()).To(HaveLen(1))
+		Expect(api.Calls()[0].Query).To(Equal("api-version=7.1&%24skip=0&%24top=10&searchCriteria.minTime=2026-10-15T00%3A00%3A00Z" +
+			"&searchCriteria.queryTimeRangeType=closed&searchCriteria.status=completed"))
 	})
 })
 

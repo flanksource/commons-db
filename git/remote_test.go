@@ -24,6 +24,31 @@ var _ = Describe("Repository", func() {
 		))
 	})
 
+	DescribeTable("lists pull request refs folded per number",
+		func(ctx SpecContext, url func(bareRepo) (string, git.Auth)) {
+			gitFixture(fixture.Path, "update-ref", "refs/pull/7/head", fixture.Feature)
+			gitFixture(fixture.Path, "update-ref", "refs/pull/7/merge", fixture.Main)
+			gitFixture(fixture.Path, "update-ref", "refs/pull/12/merge", fixture.First)
+			gitFixture(fixture.Path, "update-ref", "refs/merge-requests/3/head", fixture.Feature)
+			gitFixture(fixture.Path, "update-ref", "refs/pull/x/head", fixture.Feature)
+			rawURL, auth := url(fixture)
+			refs, err := newRepository(rawURL, auth).LsRemote(ctx)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(refs.PullRequests).To(Equal([]git.PullRequestRef{
+				{Number: 3, HeadSHA: fixture.Feature},
+				{Number: 7, HeadSHA: fixture.Feature, MergeSHA: fixture.Main},
+				{Number: 12, MergeSHA: fixture.First},
+			}))
+			Expect(refs.PullRequests[1].Signature()).To(Equal(fixture.Feature + "/" + fixture.Main))
+			Expect(refs.Branches).To(HaveLen(2))
+		},
+		Entry("over file://", func(b bareRepo) (string, git.Auth) { return b.FileURL(), git.Auth{} }),
+		Entry("over smart HTTP", func(b bareRepo) (string, git.Auth) {
+			remote := newHTTPRemote(b.Root, false)
+			return remote.URL(b), git.Auth{Username: remote.User, Password: remote.Password}
+		}),
+	)
+
 	DescribeTable("resolves refs",
 		func(ctx SpecContext, name func(bareRepo) string, kind git.RefKind, sha func(bareRepo) string) {
 			ref, err := newRepository(fixture.FileURL(), git.Auth{}).Resolve(ctx, name(fixture))

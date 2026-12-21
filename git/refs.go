@@ -2,8 +2,10 @@ package git
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-git/go-git/v5/plumbing"
@@ -31,12 +33,36 @@ type Ref struct {
 	Annotated bool
 }
 
-// RemoteRefs are the branches and tags a remote advertises, plus its HEAD.
+// RemoteRefs are the branches, tags and pull request refs a remote
+// advertises, plus its HEAD.
 type RemoteRefs struct {
 	Head     *Ref
 	Branches []Ref
 	Tags     []Ref
+	// PullRequests are the hosted provider's pull request refs, one per
+	// number, ordered by number.
+	PullRequests []PullRequestRef `json:",omitempty"`
 }
+
+// PullRequestRef is what a remote advertises for one pull request: GitHub
+// refs/pull/<n>/head and refs/pull/<n>/merge, Azure DevOps refs/pull/<n>/merge,
+// GitLab refs/merge-requests/<n>/head. A SHA is empty when its ref is not
+// advertised (GitHub drops the merge ref once a pull request closes, merges or
+// conflicts).
+type PullRequestRef struct {
+	Number   int    `json:"number"`
+	HeadSHA  string `json:"headSha,omitempty"`
+	MergeSHA string `json:"mergeSha,omitempty"`
+}
+
+// Signature changes whenever the head or the merge ref moves, appears or
+// disappears. A push to the base branch recomputes the merge ref, so it changes
+// the signature of every open pull request into it.
+func (r PullRequestRef) Signature() string { return r.HeadSHA + "/" + r.MergeSHA }
+
+// pullRequestRefPattern matches a pull request ref: group 1 is its number,
+// group 2 whether it is the head or the merge ref.
+var pullRequestRefPattern = regexp.MustCompile(`^refs/(?:pull|merge-requests)/([1-9][0-9]*)/(head|merge)$`)
 
 var (
 	fullSHAPattern  = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -93,10 +119,12 @@ func (r RemoteRefs) findIn(refs []Ref, name string) (Ref, bool) {
 func refsFromList(list []*plumbing.Reference) RemoteRefs {
 	var refs RemoteRefs
 	peeled := map[string]string{}
+	pulls := map[int]*PullRequestRef{}
 	var head *plumbing.Reference
 	for _, ref := range list {
 		name := ref.Name().String()
 		switch {
+		case foldPullRequestRef(pulls, name, ref.Hash().String()):
 		case name == "HEAD":
 			head = ref
 		case strings.HasSuffix(name, "^{}"):
@@ -113,7 +141,33 @@ func refsFromList(list []*plumbing.Reference) RemoteRefs {
 		}
 	}
 	refs.Head = resolveHead(head, refs.Branches)
+	for _, number := range slices.Sorted(maps.Keys(pulls)) {
+		refs.PullRequests = append(refs.PullRequests, *pulls[number])
+	}
 	return refs
+}
+
+// foldPullRequestRef records name into pulls when it is a pull request ref.
+func foldPullRequestRef(pulls map[int]*PullRequestRef, name, sha string) bool {
+	match := pullRequestRefPattern.FindStringSubmatch(name)
+	if match == nil {
+		return false
+	}
+	number, err := strconv.Atoi(match[1])
+	if err != nil {
+		return false
+	}
+	pull, ok := pulls[number]
+	if !ok {
+		pull = &PullRequestRef{Number: number}
+		pulls[number] = pull
+	}
+	if match[2] == "head" {
+		pull.HeadSHA = sha
+	} else {
+		pull.MergeSHA = sha
+	}
+	return true
 }
 
 func resolveHead(head *plumbing.Reference, branches []Ref) *Ref {

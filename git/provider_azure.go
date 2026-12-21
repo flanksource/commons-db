@@ -41,6 +41,7 @@ type azurePull struct {
 	Title         string    `json:"title"`
 	Description   string    `json:"description"`
 	CreationDate  time.Time `json:"creationDate"`
+	ClosedDate    time.Time `json:"closedDate"`
 	SourceRefName string    `json:"sourceRefName"`
 	TargetRefName string    `json:"targetRefName"`
 	MergeStatus   string    `json:"mergeStatus"`
@@ -223,6 +224,10 @@ func (p *azureProvider) ListPullRequests(ctx context.Context, repo RepoURL, opti
 	if options.Head != "" {
 		query.Set("searchCriteria.sourceRefName", "refs/heads/"+options.Head)
 	}
+	if !options.ClosedSince.IsZero() {
+		query.Set("searchCriteria.minTime", options.ClosedSince.UTC().Format(time.RFC3339))
+		query.Set("searchCriteria.queryTimeRangeType", "closed")
+	}
 	reader := azurePullReader{provider: p, repo: repo, repositories: make(map[string]azurePullRepo)}
 	return listPullRequestPages(options, func(page, perPage int) ([]PullRequest, int, error) {
 		query.Set("$top", strconv.Itoa(perPage))
@@ -242,7 +247,7 @@ func (p *azureProvider) ListPullRequests(ctx context.Context, repo RepoURL, opti
 			pulls = append(pulls, converted)
 		}
 		return pulls, len(list.Value), nil
-	})
+	}, func(pull PullRequest) time.Time { return pull.ClosedAt })
 }
 
 // ClosePullRequest abandons the pull request.
@@ -298,6 +303,9 @@ func (r azurePullReader) read(ctx context.Context, pull azurePull) (PullRequest,
 		Head: strings.TrimPrefix(pull.SourceRefName, "refs/heads/"), Base: strings.TrimPrefix(pull.TargetRefName, "refs/heads/"),
 		Title: pull.Title, Author: pull.CreatedBy.DisplayName, Body: pull.Description, CreatedAt: pull.CreationDate,
 		HeadSHA: pull.LastMergeSourceCommit.CommitID, HeadRepository: head.fullName()}
+	if state != PullRequestOpen {
+		pr.ClosedAt = pull.ClosedDate
+	}
 	if pull.MergeStatus != "" || pull.CreatedBy.ImageURL != "" || pull.CreatedBy.ID != "" || pull.LastMergeTargetCommit.CommitID != "" || pull.IsDraft {
 		pr.Metadata = &PullRequestMetadata{AuthorAvatarURL: pull.CreatedBy.ImageURL, AuthorID: pull.CreatedBy.ID, AuthorLogin: pull.CreatedBy.UniqueName,
 			BaseSHA: pull.LastMergeTargetCommit.CommitID, Mergeability: azureMergeability(pull.MergeStatus), MergeReason: pull.MergeStatus, Draft: pull.IsDraft}

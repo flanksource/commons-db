@@ -35,13 +35,15 @@ type gitlabProject struct {
 }
 
 type gitlabMergeRequest struct {
-	IID         int       `json:"iid"`
-	WebURL      string    `json:"web_url"`
-	State       string    `json:"state"`
-	Title       string    `json:"title"`
-	Description string    `json:"description"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	IID         int        `json:"iid"`
+	WebURL      string     `json:"web_url"`
+	State       string     `json:"state"`
+	Title       string     `json:"title"`
+	Description string     `json:"description"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	ClosedAt    *time.Time `json:"closed_at"`
+	MergedAt    *time.Time `json:"merged_at"`
 	Author      struct {
 		Name      string `json:"name"`
 		AvatarURL string `json:"avatar_url"`
@@ -236,6 +238,11 @@ func (p *gitlabProvider) ListPullRequests(ctx context.Context, repo RepoURL, opt
 	if options.Head != "" {
 		query.Set("source_branch", options.Head)
 	}
+	if !options.ClosedSince.IsZero() {
+		query.Set("updated_after", options.ClosedSince.UTC().Format(time.RFC3339))
+		query.Set("order_by", "updated_at")
+		query.Set("sort", "desc")
+	}
 	return listPullRequestPages(options, func(page, perPage int) ([]PullRequest, int, error) {
 		query.Set("page", strconv.Itoa(page))
 		query.Set("per_page", strconv.Itoa(perPage))
@@ -252,7 +259,7 @@ func (p *gitlabProvider) ListPullRequests(ctx context.Context, repo RepoURL, opt
 			pulls = append(pulls, pull)
 		}
 		return pulls, len(mrs), nil
-	})
+	}, func(pull PullRequest) time.Time { return pull.UpdatedAt })
 }
 
 func (p *gitlabProvider) ClosePullRequest(ctx context.Context, repo RepoURL, number int) error {
@@ -277,6 +284,12 @@ func (mr gitlabMergeRequest) toPullRequest() (PullRequest, error) {
 	}
 	pr := PullRequest{Number: mr.IID, URL: mr.WebURL, State: state, Head: mr.SourceBranch, Base: mr.TargetBranch,
 		Title: mr.Title, Author: mr.Author.Name, Body: mr.Description, CreatedAt: mr.CreatedAt, UpdatedAt: mr.UpdatedAt, HeadSHA: mr.SHA}
+	switch {
+	case state == PullRequestMerged && mr.MergedAt != nil:
+		pr.ClosedAt = *mr.MergedAt
+	case state != PullRequestOpen && mr.ClosedAt != nil:
+		pr.ClosedAt = *mr.ClosedAt
+	}
 	if mr.Author.AvatarURL != "" || mr.DetailedMergeStatus != "" || mr.Draft {
 		pr.Metadata = &PullRequestMetadata{AuthorAvatarURL: mr.Author.AvatarURL, Mergeability: gitlabMergeability(mr.DetailedMergeStatus), MergeReason: mr.DetailedMergeStatus, Draft: mr.Draft}
 	}
