@@ -31,7 +31,8 @@ func (c *Collection) track(ctx context.Context, scope string) error {
 	}
 	tracked.mu.Lock()
 	defer tracked.mu.Unlock()
-	refs, err := tracked.repo.LsRemote(git.WithFreshRefs(ctx))
+	src := tracked.source()
+	refs, err := src.LsRemote(git.WithFreshRefs(ctx))
 	if err != nil {
 		return fmt.Errorf("track the pull requests of %s: %w", scope, err)
 	}
@@ -45,28 +46,60 @@ func (c *Collection) track(ctx context.Context, scope string) error {
 	}
 	signatures := signaturesOf(refs)
 	reread := map[int]bool{}
+	sweep := time.Since(tracked.swept) >= c.opts.OpenRefresh
+	if sweep {
+		stale, err := c.sweepOpen(ctx, scope, src, signatures, held)
+		if err != nil {
+			return err
+		}
+		for _, number := range stale {
+			reread[number] = true
+		}
+	}
 	for number, row := range held {
 		if signatures[number] != row.Refs {
 			reread[number] = true
 		}
-	}
-	if time.Since(tracked.swept) >= c.opts.OpenRefresh {
-		for number, row := range held {
-			if row.State == git.PullRequestOpen {
-				reread[number] = true
-			}
-		}
-		tracked.swept = time.Now()
 	}
 	for number := range signatures {
 		if _, ok := held[number]; !ok && number > state.HighWater {
 			reread[number] = true
 		}
 	}
-	if err := c.reread(ctx, scope, tracked.repo, signatures, held, slices.Sorted(maps.Keys(reread))); err != nil {
+	if err := c.reread(ctx, scope, src, signatures, held, slices.Sorted(maps.Keys(reread))); err != nil {
 		return err
 	}
+	if sweep {
+		tracked.swept = time.Now()
+	}
 	return c.raiseHighWater(ctx, scope, state, signatures)
+}
+
+// sweepOpen lists scope's open pull requests in one call and stores them, so an
+// open one the scope does not hold (a reopened one below the high-water mark,
+// or one whose persisted row expired) is found again. It returns the held open
+// rows the listing no longer has, to be re-read.
+func (c *Collection) sweepOpen(ctx context.Context, scope string, src *source, signatures map[int]string, held map[int]PullRequest) ([]int, error) {
+	open, err := src.Provider.ListPullRequests(ctx, src.URL, git.ListPullRequestsOptions{State: git.PullRequestOpen, Limit: AllOpen})
+	if err != nil {
+		return nil, fmt.Errorf("list the open pull requests of %s: %w", scope, err)
+	}
+	listed := map[int]bool{}
+	for _, pull := range open {
+		listed[pull.Number] = true
+	}
+	var stale []int
+	for number, row := range held {
+		if row.State == git.PullRequestOpen && !listed[number] {
+			stale = append(stale, number)
+		}
+	}
+	for _, pull := range open {
+		if err := c.store(ctx, held, row(scope, src, pull, signatures[pull.Number])); err != nil {
+			return nil, err
+		}
+	}
+	return stale, nil
 }
 
 // get returns pull request number of scope from L0, reading and storing it
@@ -85,7 +118,7 @@ func (c *Collection) get(ctx context.Context, scope string, number int) (PullReq
 	if held, found, err := c.Lookup(ctx, key); err != nil || found {
 		return held, err
 	}
-	return c.readOne(ctx, scope, tracked.repo, number, nil)
+	return c.readOne(ctx, scope, tracked.source(), number, nil)
 }
 
 // refresh reads pull request number of scope from the provider and stores it.
@@ -104,28 +137,36 @@ func (c *Collection) refresh(ctx context.Context, scope string, number int) (Pul
 	if found {
 		held[number] = previous
 	}
-	return c.readOne(ctx, scope, tracked.repo, number, held)
+	return c.readOne(ctx, scope, tracked.source(), number, held)
 }
 
-// readOne reads pull request number from repo's provider, stamped with the refs
-// the remote advertises for it, and stores it unless held holds it unchanged.
-func (c *Collection) readOne(ctx context.Context, scope string, repo *git.Repository, number int, held map[int]PullRequest) (PullRequest, error) {
-	pull, err := repo.Provider.GetPullRequest(ctx, repo.URL, number)
+// readOne reads pull request number from src's provider, stamped with the refs
+// the remote advertised before the read, so a push the read missed leaves the
+// signature behind the remote and the next Track re-reads it. It stores the
+// row unless held holds it unchanged, and deletes a held row the provider
+// reports gone.
+func (c *Collection) readOne(ctx context.Context, scope string, src *source, number int, held map[int]PullRequest) (PullRequest, error) {
+	refs, err := src.LsRemote(ctx)
+	if err != nil {
+		return PullRequest{}, fmt.Errorf("list the pull request refs of %s: %w", scope, err)
+	}
+	pull, err := src.Provider.GetPullRequest(ctx, src.URL, number)
 	var apiErr *git.APIError
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+		if _, ok := held[number]; ok {
+			if err := c.Delete(ctx, collection.Key{Scope: scope, ID: strconv.Itoa(number)}); err != nil {
+				return PullRequest{}, fmt.Errorf("drop pull request %d of %s: %w", number, scope, err)
+			}
+		}
 		return PullRequest{}, fmt.Errorf("%w: pull request %d of %s", collection.ErrNotFound, number, scope)
 	}
 	if err != nil {
 		return PullRequest{}, fmt.Errorf("read pull request %d of %s: %w", number, scope, err)
 	}
-	refs, err := repo.LsRemote(ctx)
-	if err != nil {
-		return PullRequest{}, fmt.Errorf("list the pull request refs of %s: %w", scope, err)
-	}
 	if held == nil {
 		held = map[int]PullRequest{}
 	}
-	read := row(scope, repo, pull, signaturesOf(refs)[number])
+	read := row(scope, src, pull, signaturesOf(refs)[number])
 	if err := c.store(ctx, held, read); err != nil {
 		return PullRequest{}, err
 	}
@@ -135,7 +176,7 @@ func (c *Collection) readOne(ctx context.Context, scope string, repo *git.Reposi
 // reconcile lists scope's open pull requests and at most History closed and
 // History merged ones closed within HistoryWindow, and re-reads every held
 // open one no longer listed open.
-func (c *Collection) reconcile(ctx context.Context, scope string, repo *git.Repository) error {
+func (c *Collection) reconcile(ctx context.Context, scope string, repo *source) error {
 	refs, err := repo.LsRemote(git.WithFreshRefs(ctx))
 	if err != nil {
 		return fmt.Errorf("list the pull request refs of %s: %w", scope, err)
@@ -181,11 +222,11 @@ func (c *Collection) reconcile(ctx context.Context, scope string, repo *git.Repo
 
 // reread reads numbers from the provider: a changed row is stored, one the
 // provider no longer knows deleted.
-func (c *Collection) reread(ctx context.Context, scope string, repo *git.Repository, signatures map[int]string, held map[int]PullRequest, numbers []int) error {
+func (c *Collection) reread(ctx context.Context, scope string, repo *source, signatures map[int]string, held map[int]PullRequest, numbers []int) error {
 	if len(numbers) == 0 {
 		return nil
 	}
-	read, err := readPullRequests(ctx, repo, numbers)
+	read, err := readPullRequests(ctx, repo.Repository, numbers)
 	if err != nil {
 		return fmt.Errorf("re-read pull requests %v of %s: %w", numbers, scope, err)
 	}

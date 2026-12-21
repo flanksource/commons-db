@@ -78,7 +78,7 @@ func New(t T, options Options) *Fixture {
 	}
 	f := &Fixture{t: t, work: filepath.Join(root, "work"), Remote: filepath.Join(root, filepath.FromSlash(repository)+".git"),
 		Scope: repository, Provider: NewProvider(), providerType: cmp.Or(options.ProviderType, models.ConnectionTypeGithub)}
-	f.Provider.TypeName = f.providerType
+	f.Provider.TypeName, f.Provider.Name = f.providerType, repository
 	if err := os.MkdirAll(f.work, 0o755); err != nil {
 		t.Fatalf("create the fixture work tree: %v", err)
 	}

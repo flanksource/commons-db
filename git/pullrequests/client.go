@@ -28,7 +28,7 @@ func (c *Collection) Client(ctx context.Context, scope string) (*Client, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &Client{Reader: c.Scope(scope), Scope: scope, Repo: tracked.repo, c: c}, nil
+	return &Client{Reader: c.Scope(scope), Scope: scope, Repo: tracked.source().Repository, c: c}, nil
 }
 
 // Read reads pull request number from the provider now, as a decision acting

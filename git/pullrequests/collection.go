@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/flanksource/clicky/cache"
@@ -89,10 +90,17 @@ func (s scoped) Get(ctx context.Context, number int) (PullRequest, error) {
 }
 func (s scoped) Track(ctx context.Context) error { return s.c.track(ctx, s.scope) }
 
-// row is pull as scope holds it, read from repo with the refs signature refs.
-func row(scope string, repo *git.Repository, pull git.PullRequest, refs string) PullRequest {
+// source is a loaded scope's repository with the name its provider gives it,
+// which is what the provider reports a pull request's head repository as.
+type source struct {
+	*git.Repository
+	Name string
+}
+
+// row is pull as scope holds it, read from src with the refs signature refs.
+func row(scope string, src *source, pull git.PullRequest, refs string) PullRequest {
 	head := strings.Trim(pull.HeadRepository, "/")
-	return PullRequest{PullRequest: pull, Scope: scope, Refs: refs, Fork: head == "" || !strings.EqualFold(head, repo.URL.DisplayName())}
+	return PullRequest{PullRequest: pull, Scope: scope, Refs: refs, Fork: head == "" || !strings.EqualFold(head, src.Name)}
 }
 
 // scopeState is what a scope's tracking keeps between processes. HighWater is
@@ -156,13 +164,17 @@ type Collection struct {
 	scopes map[string]*trackedScope
 }
 
-// trackedScope is one scope a process has loaded; mu serialises its loads and
-// tracking.
+// trackedScope is one scope a process has loaded. opening serialises the first
+// load; once it publishes src, reads never wait on it. mu serialises tracking
+// and the provider reads that store rows, and guards swept.
 type trackedScope struct {
-	mu    sync.Mutex
-	repo  *git.Repository
-	swept time.Time
+	opening sync.Mutex
+	src     atomic.Pointer[source]
+	mu      sync.Mutex
+	swept   time.Time
 }
+
+func (t *trackedScope) source() *source { return t.src.Load() }
 
 // New opens the collection over opts.Store.
 func New(ctx context.Context, opts Options) (*Collection, error) {
@@ -254,9 +266,12 @@ func (c *Collection) load(ctx context.Context, scope string) (*trackedScope, err
 		c.scopes[scope] = tracked
 	}
 	c.mu.Unlock()
-	tracked.mu.Lock()
-	defer tracked.mu.Unlock()
-	if tracked.repo != nil {
+	if tracked.source() != nil {
+		return tracked, nil
+	}
+	tracked.opening.Lock()
+	defer tracked.opening.Unlock()
+	if tracked.source() != nil {
 		return tracked, nil
 	}
 	repo, err := c.opts.Open(ctx, scope)
@@ -266,17 +281,27 @@ func (c *Collection) load(ctx context.Context, scope string) (*trackedScope, err
 	if repo.Provider == nil || !repo.Provider.SupportsPullRequests() {
 		return nil, fmt.Errorf("pull request scope %s (%s): %w", scope, repo.URL.Redacted(), git.ErrPullRequestsUnsupported)
 	}
+	name := repo.URL.DisplayName()
+	if reader, ok := repo.Provider.(git.RepositoryReader); ok {
+		info, err := reader.Repository(ctx, repo.URL)
+		if err != nil {
+			return nil, fmt.Errorf("read the provider's name for pull request scope %s: %w", scope, err)
+		}
+		name = info.FullName
+	}
+	src := &source{Repository: repo, Name: strings.Trim(name, "/")}
 	if err := c.Prewarm(ctx, scope); err != nil {
 		return nil, fmt.Errorf("warm the pull requests of %s: %w", scope, err)
 	}
 	if _, found, err := c.states.Lookup(ctx, collection.Key{ID: scope}); err != nil {
 		return nil, fmt.Errorf("read the tracking state of %s: %w", scope, err)
 	} else if !found {
-		if err := c.reconcile(ctx, scope, repo); err != nil {
+		if err := c.reconcile(ctx, scope, src); err != nil {
 			return nil, err
 		}
 	}
-	tracked.repo, tracked.swept = repo, time.Now()
+	tracked.swept = time.Now()
+	tracked.src.Store(src)
 	c.workers.Go(func() { c.trackEvery(scope) })
 	return tracked, nil
 }
