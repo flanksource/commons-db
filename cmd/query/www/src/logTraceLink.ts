@@ -4,6 +4,7 @@ import { effectiveProfileConnection } from "./profileConnectionFilter";
 
 /** How far either side of a log line its trace is looked for. */
 const WINDOW_MS = 60 * 60 * 1000;
+const WINDOW_OFFSETS = new Map([["time-from", -WINDOW_MS], ["time-to", WINDOW_MS]]);
 
 const nameOf = (document: ProfileDocument) => (typeof document.profile === "string" ? document.profile : "");
 
@@ -34,9 +35,9 @@ export function logTraceRoute(traces: ProfileDocument, traceId: string, timestam
   const params = Array.isArray(traces.params) ? (traces.params as { name?: string; role?: string }[]) : [];
   const at = new Date(timestamp).getTime();
   if (timestamp && !Number.isNaN(at)) {
-    for (const [role, offset] of [["time-from", -WINDOW_MS], ["time-to", WINDOW_MS]] as const) {
-      const name = params.find((param) => param.role === role)?.name;
-      if (name) query.set(name, new Date(at + offset).toISOString());
+    for (const { name, role } of params) {
+      const offset = WINDOW_OFFSETS.get(role ?? "");
+      if (name && offset !== undefined) query.set(name, new Date(at + offset).toISOString());
     }
   }
   query.set("trace", traceId);
