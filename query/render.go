@@ -1,11 +1,14 @@
 package query
 
 import (
+	"bytes"
+	stdcontext "context"
 	"fmt"
 	"sort"
 
 	"github.com/flanksource/clicky"
 	"github.com/flanksource/clicky/api"
+	"github.com/flanksource/clicky/formatters"
 )
 
 // rowProvider adapts a single Row plus a shared column schema to clicky's
@@ -85,8 +88,35 @@ func (r *Result) Render(columns []ColumnDef, format string) (string, error) {
 	if format == "csv" {
 		return clicky.Format(r.csvTable(columns), clicky.FormatOptions{Format: format})
 	}
+	if format == "excel" || format == "xlsx" {
+		return r.excel(columns)
+	}
 	return clicky.Format(r.Table(columns), clicky.FormatOptions{Format: format})
 }
+
+// excel renders through the writer a streamed download uses, so a scheduled
+// report and a downloaded one hold the same cells.
+func (r *Result) excel(columns []ColumnDef) (string, error) {
+	declared := clickyColumns(columns, r.Rows, r.ColumnFilterKeys, r.ColumnSortKeys)
+	rows := &excelRows{declared: declared, rows: r.Rows, index: -1}
+	var output bytes.Buffer
+	if _, err := formatters.WriteTableStream(stdcontext.Background(), &output, rows, formatters.StreamOptions{Format: "excel"}); err != nil {
+		return "", err
+	}
+	return output.String(), nil
+}
+
+type excelRows struct {
+	declared []api.ColumnDef
+	rows     []Row
+	index    int
+}
+
+func (r *excelRows) Columns() []api.ColumnDef { return ExcelColumns(r.declared) }
+func (r *excelRows) Next() bool               { r.index++; return r.index < len(r.rows) }
+func (r *excelRows) Row() map[string]any      { return ExcelRow(r.declared, r.rows[r.index]) }
+func (r *excelRows) Err() error               { return nil }
+func (r *excelRows) Close() error             { return nil }
 
 func (r *Result) csvTable(columns []ColumnDef) api.TextTable {
 	declared := clickyColumns(columns, r.Rows, r.ColumnFilterKeys, r.ColumnSortKeys)

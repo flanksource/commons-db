@@ -335,11 +335,13 @@ type profileClickyRows struct {
 	overflowed bool
 }
 
-func csvRows(columns []api.ColumnDef, rows iter.Seq2[query.Row, error]) iter.Seq2[query.Row, error] {
+func convertRows(
+	columns []api.ColumnDef, rows iter.Seq2[query.Row, error], convert func([]api.ColumnDef, query.Row) query.Row,
+) iter.Seq2[query.Row, error] {
 	return func(yield func(query.Row, error) bool) {
 		for row, err := range rows {
 			if err == nil {
-				row = query.CSVRow(columns, row)
+				row = convert(columns, row)
 			}
 			if !yield(row, err) {
 				return

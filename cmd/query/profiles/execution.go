@@ -333,9 +333,13 @@ func (h *execHandler) execute(w http.ResponseWriter, r *http.Request, name strin
 		return
 	}
 	rows := response.rows
-	if export.format == "csv" {
-		rows = csvRows(columns, rows)
+	switch export.format {
+	case "csv":
+		rows = convertRows(columns, rows, query.CSVRow)
 		columns = query.CSVColumns(columns)
+	case "excel":
+		rows = convertRows(columns, rows, query.ExcelRow)
+		columns = query.ExcelColumns(columns)
 	}
 	clickyRows := newProfileClickyRows(rows, columns, response.ceiling)
 	opts := formatters.StreamOptions{Format: export.format}
