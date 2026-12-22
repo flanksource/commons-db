@@ -18,6 +18,7 @@ const ClickyPageFormat = "clicky-json"
 // is the row a page of the same result serves.
 func RenderClickyPage(p Profile, rows []Row) (string, error) {
 	if p.RenderMode() == RenderTraces {
+		rows = withStoredStatusFilters(rows)
 		p.Columns = append([]ColumnDef(nil), p.Columns...)
 		positions := map[string]int{}
 		for index, column := range p.Columns {

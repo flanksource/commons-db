@@ -3,6 +3,9 @@ package query
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+
+	"github.com/flanksource/clicky/api"
 	"github.com/flanksource/commons-db/context"
 )
 
@@ -17,11 +20,32 @@ func normalizeTraceRow(ctx context.Context, profile Profile, row Row) error {
 	if err != nil {
 		return err
 	}
+	stored, selected := row["status"]
 	for key, value := range canonical.Row() {
 		row[key] = value
 	}
 	row["_trace"] = canonical
+	if selected && stored != nil && supportsSQLIdentifiers(profile.Provider.Type) {
+		row[storedStatusKey] = stored
+	}
 	return nil
+}
+
+// storedStatusKey holds a SQL span's status as its source stores it. A SQL
+// filter compares that value, not the canonical one the row displays; other
+// providers translate the canonical status themselves.
+const storedStatusKey = "_stored_status"
+
+func withStoredStatusFilters(rows []Row) []Row {
+	out := make([]Row, len(rows))
+	for index, row := range rows {
+		out[index] = row
+		if stored, ok := row[storedStatusKey]; ok {
+			out[index] = maps.Clone(row)
+			out[index]["status"] = api.TableCell{Value: row["status"], FilterValue: stored}
+		}
+	}
+	return out
 }
 
 type MappingPreview struct {
