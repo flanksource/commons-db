@@ -8,7 +8,7 @@ import {
   type ResultRenderContext,
 } from "@flanksource/clicky-ui";
 import { MonacoProvider } from "@flanksource/clicky-ui/monaco";
-import { mountPath } from "./mount";
+import { mountedRoute, mountPath } from "./mount";
 import { useMountedBrowserRouter } from "./mountedRouter";
 import {
   DebugConsoleButton,
@@ -25,6 +25,7 @@ import {
 import { appFormExtensions, connectionFormActions } from "./appFormExtensions";
 import { connectionsApiBase, connectionsClient } from "./connectionsApi";
 import { logsResultRenderer, useLogsSurfaces } from "./logsProfiles";
+import { logTraceRoute, tracesProfileFor } from "./logTraceLink";
 import { tracePaginationMode, tracesResultRenderer, useTraceSurfaces } from "./tracesProfiles";
 import { connectionDetailBodyRenderer, connectionDetailHeaderRenderer } from "./connectionBrowser";
 import { getMonacoWorker } from "./monacoWorkers";
@@ -83,7 +84,7 @@ const queryClient = new QueryClient();
 // the result renderer so `render: logs` profiles present via clicky-ui LogsTable.
 function Explorer() {
 	const { client, dialog } = useProfileConnectionMapping(baseClient);
-  const { pathname, renderLink } = useRouter();
+  const { pathname, renderLink, navigate } = useRouter();
   const editingProfile = profileEditSurfaceKey(pathname);
   const reconcilingProfile = reconcileSurfaceKey(pathname);
   const connectionSchema = useConnectionSchema(connectionsClient);
@@ -104,12 +105,27 @@ function Explorer() {
   const profileMenuActions = (surfaceKey: string) => [editProfileMenuAction(surfaceKey)];
   const currentSurfaceKey = pathname.split("/")[1] ?? "";
   const logsSurfaces = useLogsSurfaces();
-  const renderLogsResult = logsResultRenderer(logsSurfaces, profileMenuActions);
+  const profileDocuments = useProfiles().data;
+  const renderLogsResult = logsResultRenderer(logsSurfaces, profileMenuActions, (surfaceKey) => {
+    const traces = tracesProfileFor(surfaceKey, profileDocuments ?? []);
+    if (!traces) return undefined;
+    return (traceId, timestamp) => {
+      const route = logTraceRoute(traces, traceId, timestamp);
+      return {
+        href: mountedRoute(route, mountPath),
+        onClick: (event) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          event.stopPropagation();
+          navigate(route);
+        },
+      };
+    };
+  });
   const traceSurfaces = useTraceSurfaces();
   const renderTracesResult = tracesResultRenderer(traceSurfaces, profileMenuActions);
   const [selectedConnections] = useConnectionSelection();
   const [profileSource] = useProfileSource(currentSurfaceKey);
-  const profileDocuments = useProfiles().data;
   const connectionRows = useConnectionRows().data;
   // Until the profile documents and connections arrive there is nothing to
   // match against, so the sidebar lists everything rather than flashing empty.
@@ -188,7 +204,8 @@ function Explorer() {
           formActions={connectionFormActions}
           surfaceActionLabels={{
             connection: { create: "Add Connection", update: "Edit" },
-            profiles: { create: "Add Profile" },
+            // The wizard beside it is the way in; this is the whole schema at once.
+            profiles: { create: "New from Form" },
           }}
           resultRenderer={renderResult}
           surfacePaginationMode={tracePaginationMode(traceSurfaces)}

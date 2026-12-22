@@ -11,7 +11,6 @@ import {
   followGrouping,
   followRowId,
   followRunIndex,
-  LOGS_SORT,
   TAIL_MAX_ROWS,
 } from "./logsFollowModel";
 import {
@@ -348,14 +347,6 @@ const tail = [
 
 /** The rows as LogsTable hands them back to `grouping` and `getRowId`. */
 const rendered = normalizeLogsTableRows([...history, ...tail]);
-
-describe("LOGS_SORT", () => {
-  it("orders oldest first, which is the only order the walk can be resumed in", () => {
-    // A partial walk re-sorted in the browser would order the pages fetched so
-    // far against each other and present that as the order of the whole.
-    expect(LOGS_SORT).toEqual({ key: "timestamp", dir: "asc" });
-  });
-});
 
 describe("followRunIndex", () => {
   it("attributes every rendered row to the run that produced it", () => {

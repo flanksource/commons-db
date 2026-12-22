@@ -140,6 +140,7 @@ func Sample(ctx context.Context, p Profile, options SampleOptions) (*SampleResul
 	if err != nil {
 		return nil, fmt.Errorf("profile %q: inspect columns: %w", p.Name, err)
 	}
+	columns = orderColumns(columns, page.Columns)
 	resultProfile := p
 	resultProfile.Columns = columns
 	resultColumns, err := DescribeResultColumns(ResultColumnOptions{Profile: resultProfile})
@@ -201,6 +202,9 @@ func samplePageRequest(p Profile, options SampleOptions) (PageRequest, error) {
 		return PageRequest{}, fmt.Errorf("profile %q: requested page size %d exceeds maximum page size %d", p.Name, pageRequest.Limit, maximum)
 	}
 	pageRequest.Inspection = options.Inspection
+	// A sample discovers columns from a few rows. Sizing the whole result for it
+	// would scan a table the draft query does not bound.
+	pageRequest.SkipTotal = true
 	return pageRequest, nil
 }
 
@@ -410,6 +414,27 @@ func skipSQLQuoted(input string, i int) (int, bool) {
 		}
 	}
 	return i, false
+}
+
+// orderColumns sorts columns into the order names lists them; a column it does
+// not name, such as one an alias computed, keeps its place after those.
+func orderColumns(columns []ColumnDef, names []string) []ColumnDef {
+	if len(names) == 0 {
+		return columns
+	}
+	position := make(map[string]int, len(names))
+	for index, name := range names {
+		position[name] = index
+	}
+	rank := func(column ColumnDef) int {
+		if index, named := position[column.Name]; named {
+			return index
+		}
+		return len(names)
+	}
+	ordered := slices.Clone(columns)
+	slices.SortStableFunc(ordered, func(a, b ColumnDef) int { return rank(a) - rank(b) })
+	return ordered
 }
 
 // InferSampleColumns infers stable, compact ColumnDefs from top-level row keys.

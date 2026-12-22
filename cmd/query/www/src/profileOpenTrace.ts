@@ -194,6 +194,13 @@ function traceOpening(url: string, listing: TraceListing, traceId: string): Retu
   }
 }
 
+/** The request for one trace's spans, or undefined when the listing cannot be scoped to it. */
+export function traceSpansUrl(listing: TraceListing, traceId: string): string | undefined {
+  if (!listing.requestUrl) return undefined;
+  const opening = traceOpening(listing.requestUrl, listing, traceId);
+  return "spans" in opening ? opening.spans : undefined;
+}
+
 function openTraceResult(
   spansQuery: UseQueryResult<TraceSpans>,
   matchesQuery: UseQueryResult<Awaited<ReturnType<typeof loadMatchingSpans>>>,
