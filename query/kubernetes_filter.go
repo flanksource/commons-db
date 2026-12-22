@@ -94,6 +94,38 @@ func (p Profile) TimeRangeParams() map[ParamRole]ParamDef {
 	return params
 }
 
+// timeRangeBounds reports whether the profile's own time-range params already
+// bound a column, so that a filter on it would be a second, competing control.
+func (p Profile) timeRangeBounds(column ColumnDef) bool {
+	params := p.TimeRangeParams()
+	if len(params) > 0 && column.Kind == ColumnKindTimestamp {
+		return true
+	}
+	for _, param := range params {
+		if param.Field != "" && param.Field == column.Name {
+			return true
+		}
+	}
+	// A param that templates its own bound names no column, but a log line and a
+	// span each have one time their window can mean.
+	return len(params) > 0 && column.Filter == nil && p.eventTimeColumn(column)
+}
+
+func (p Profile) eventTimeColumn(column ColumnDef) bool {
+	if column.Type != ColumnTypeDateTime {
+		return false
+	}
+	switch p.RenderMode() {
+	case RenderLogs:
+		return column.Name == "timestamp"
+	case RenderTraces:
+		source := p.Spans["startedAt"].Source
+		return column.Name == "timestamp" || source != "" && (column.Name == source || column.Source == source)
+	default:
+		return false
+	}
+}
+
 // HasTimeRangeParams reports whether the profile declares its own time bound.
 func (p Profile) HasTimeRangeParams() bool {
 	return len(p.TimeRangeParams()) > 0

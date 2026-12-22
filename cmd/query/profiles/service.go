@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/flanksource/clicky"
@@ -17,6 +18,7 @@ import (
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/profilestore"
 	"github.com/flanksource/commons-db/query/schema"
+	"github.com/flanksource/commons-db/tracing"
 	"github.com/spf13/cobra"
 )
 
@@ -118,7 +120,15 @@ const profilePathDelimiters = "./"
 // profileSurfacePath is the x-clicky-path a profile surface carries: its name
 // split on the delimiters above and rejoined with clicky's wire separator, so
 // the frontend nests the sidebar without knowing this convention exists.
-func profileSurfacePath(name string) string {
+//
+// The generated traces/<kind> profiles hold what diagnostic sessions captured
+// (HTTP, SQL, stacks), not the reader's own trace profiles, so they are filed
+// under "captures" where the two cannot be mistaken for each other.
+func profileSurfacePath(p query.Profile) string {
+	name := p.Name
+	if kind, generated := strings.CutPrefix(name, tracing.ProfilePrefix); generated && p.Virtual {
+		name = "captures/" + kind
+	}
 	return entity.JoinPath(entity.SplitPath(name, profilePathDelimiters))
 }
 
@@ -607,7 +617,7 @@ func profileEntitySchema(p query.Profile) ([]byte, error) {
 		"properties":      props,
 		"x-clicky-parent": profileSurfaceParent,
 		"x-clicky-icon":   profileIcon(p),
-		"x-clicky-path":   profileSurfacePath(p.Name),
+		"x-clicky-path":   profileSurfacePath(p),
 		"x-clicky-title":  p.Name,
 	}
 	// x-clicky-render lets the frontend pick a presentation (e.g. the LogsTable

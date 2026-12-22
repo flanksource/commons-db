@@ -82,7 +82,23 @@ func (r *Result) Render(columns []ColumnDef, format string) (string, error) {
 		}
 		return clicky.Format(table, clicky.FormatOptions{Format: format})
 	}
+	if format == "csv" {
+		return clicky.Format(r.csvTable(columns), clicky.FormatOptions{Format: format})
+	}
 	return clicky.Format(r.Table(columns), clicky.FormatOptions{Format: format})
+}
+
+func (r *Result) csvTable(columns []ColumnDef) api.TextTable {
+	declared := clickyColumns(columns, r.Rows, r.ColumnFilterKeys, r.ColumnSortKeys)
+	headed := CSVColumns(declared)
+	if len(r.Rows) == 0 {
+		return api.NewEmptyTable(headed)
+	}
+	providers := make([]rowProvider, len(r.Rows))
+	for index, row := range r.Rows {
+		providers[index] = rowProvider{cols: headed, row: CSVRow(declared, row)}
+	}
+	return api.NewTableFrom(providers)
 }
 
 func usesPresentation(format string) bool {

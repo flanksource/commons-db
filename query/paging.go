@@ -185,6 +185,10 @@ type Page struct {
 	Metrics *MetricMetadata `json:"metrics,omitempty"`
 	Rows    []Row
 
+	// Columns names the result's columns in the order the source declares them,
+	// when it has one: a Row is a map and cannot say. Empty when it does not.
+	Columns []string
+
 	// Batches are the batches of a SQL program the provider ran as written; a
 	// program is one Page whose Rows are its last result set with columns.
 	Batches []BatchResult

@@ -6,6 +6,7 @@ import {
 } from "@flanksource/clicky-ui";
 import type { ReactNode } from "react";
 import { LogsSurface } from "./logsFollow";
+import { logsColumns, logsSorting, type LogTraceHref } from "./logsColumns";
 import type { ProfileDocument } from "./reconcileModel";
 import { useProfiles } from "./profilesQuery";
 
@@ -197,6 +198,8 @@ export function clickyTable(payload: unknown): ClickyNode | undefined {
   return undefined;
 }
 
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
 function clickyNodeValue(node: ClickyNode, options: { rawValues?: boolean }): unknown {
   if (options.rawValues && node.kind === "code" && node.language === "json" && node.source !== undefined) {
     return JSON.parse(node.source) as unknown;
@@ -208,6 +211,9 @@ function clickyNodeValue(node: ClickyNode, options: { rawValues?: boolean }): un
   }
   if (node.kind === "list") return (node.items ?? []).map(item => clickyNodeValue(item, options));
   if (options.rawValues && node.filterValue !== undefined) return node.filterValue;
+  // The rendered text of an instant drops its zone and its milliseconds; the
+  // value beside it keeps both.
+  if (typeof node.filterValue === "string" && INSTANT.test(node.filterValue)) return node.filterValue;
   // A column with a display width is rendered truncated — a twelve-character
   // `timestamp` arrives as "2026-08-18 …" — and the node keeps what it was
   // rendered from in its children. Reading `plain` here would take the
@@ -236,14 +242,16 @@ function clickyNodeValue(node: ClickyNode, options: { rawValues?: boolean }): un
 export function logsResultRenderer(
   logsSurfaces: Map<string, ProfileRenderSurface>,
   menuActionsFor: (surfaceKey: string) => DataTableMenuAction[],
+  traceHrefFor?: (surfaceKey: string) => LogTraceHref | undefined,
 ): (ctx: ResultRenderContext) => ReactNode {
-  return ({ response, loading, defaultView, filterConfig, pagination, download, pages, infinite }) => {
+  return ({ response, loading, defaultView, filterConfig, pagination, download, pages, infinite, sort }) => {
     const requestUrl = response?.requestUrl;
     const surfaceKey = requestUrl ? entitySegment(requestUrl) : undefined;
     const surface = surfaceKey ? logsSurfaces.get(surfaceKey) : undefined;
     if (!requestUrl || !surface) return defaultView;
     const logs = clickyLogsWalk(pages, response);
     if (!logs) return defaultView;
+    const traceHref = traceHrefFor?.(surfaceKey!);
     return (
       <LogsSurface
         // Keyed by profile so moving between two logs surfaces remounts rather
@@ -257,6 +265,9 @@ export function logsResultRenderer(
         params={followParams(requestUrl)}
         loading={loading}
         columnFilterKeys={logsColumnFilterKeys(response.parsed)}
+        columns={logsColumns(clickyTable(response.parsed)!, traceHref)}
+        requestUrl={requestUrl}
+        {...(sort ? { sorting: logsSorting(clickyTable(response.parsed)!, sort) } : {})}
         menuActions={menuActionsFor(surfaceKey!)}
         {...(filterConfig ? { filterConfig } : {})}
         {...(infinite ? { infinite } : {})}

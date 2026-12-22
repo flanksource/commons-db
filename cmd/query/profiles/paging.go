@@ -335,6 +335,19 @@ type profileClickyRows struct {
 	overflowed bool
 }
 
+func csvRows(columns []api.ColumnDef, rows iter.Seq2[query.Row, error]) iter.Seq2[query.Row, error] {
+	return func(yield func(query.Row, error) bool) {
+		for row, err := range rows {
+			if err == nil {
+				row = query.CSVRow(columns, row)
+			}
+			if !yield(row, err) {
+				return
+			}
+		}
+	}
+}
+
 func newProfileClickyRows(rows iter.Seq2[query.Row, error], columns []api.ColumnDef, ceiling int) *profileClickyRows {
 	next, stop := iter.Pull2(rows)
 	return &profileClickyRows{next: next, stop: stop, columns: columns, ceiling: ceiling}

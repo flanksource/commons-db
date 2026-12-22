@@ -73,9 +73,9 @@ representation:
 | `GET /api/v1/connection` | list connections (secrets redacted) |
 | `GET /api/v1/connection` + `Accept: application/schema+json` | if/then connection schema |
 | `POST/PUT/DELETE /api/v1/connection[/{id}]` | create / update / delete |
-| `GET /api/v1/profile` | list profile definitions |
-| `GET /api/v1/profile` + `Accept: application/schema+json` | profile-setup schema |
-| `POST/PUT/DELETE /api/v1/profile[/{name}]` | create / update / delete |
+| `GET /api/v1/profiles` | list profile definitions |
+| `GET /api/v1/profiles` + `Accept: application/schema+json` | profile-setup schema |
+| `POST /api/v1/profiles`, `PUT /api/v1/profiles` (with `id` in the body), `DELETE /api/v1/profiles/{name}` | create / update / delete |
 | `GET /api/v1/profile/{name}?<params>` | **execute** the profile → rows |
 | `GET /api/v1/profile/{name}?format=csv&scope=page` | export the current page |
 | `GET /api/v1/profile/{name}?format=ndjson&scope=all` | stream every SQL/OpenSearch row |
@@ -288,7 +288,7 @@ Connecting is deferred until a command needs the store, so `--help`, `version`,
 sub-command is left running for the next invocation; `serve` stops the one it
 starts.
 
-The toolbar exposes explicit **Add Connection** and **Add Profile** actions.
+The toolbar exposes explicit **Add Connection** and **New Profile** actions; **New from Form** opens the whole profile schema instead of the guided builder.
 Connections and profiles are persisted in the embedded database. Private YAML
 profiles are imported on startup and remain the standalone CLI fallback. After
 a profile is added, the UI refreshes its OpenAPI

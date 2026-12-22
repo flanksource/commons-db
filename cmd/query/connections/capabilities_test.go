@@ -37,6 +37,15 @@ var _ = Describe("connection capability projections", func() {
 		Expect(inspection.Dialect).To(Equal("mssql"))
 	})
 
+	It("offers no database to switch to on a SQLite connection, which is one file", func() {
+		inspection := sqlBrowserInspection(models.ConnectionTypeSQLite, sqlinspect.Catalog{
+			Driver: "sqlite", Database: "main", Databases: []string{"main"},
+		})
+
+		Expect(inspection.Database).To(BeEmpty())
+		Expect(inspection.Databases).To(BeEmpty())
+	})
+
 	It("omits SQL capability metadata from non-SQL inspections", func() {
 		encoded, err := json.Marshal(browserInspection{Kind: "opensearch"})
 		Expect(err).ToNot(HaveOccurred())

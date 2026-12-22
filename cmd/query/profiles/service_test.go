@@ -71,9 +71,15 @@ func TestProfileSurfacePath(t *testing.T) {
 		"":                           "",
 	}
 	for name, want := range cases {
-		if got := profileSurfacePath(name); got != want {
+		if got := profileSurfacePath(query.Profile{Name: name}); got != want {
 			t.Errorf("profileSurfacePath(%q) = %q, want %q", name, got, want)
 		}
+	}
+	if got := profileSurfacePath(query.Profile{Name: "traces/http", Virtual: true}); got != "captures/http" {
+		t.Errorf("generated capture path = %q, want captures/http", got)
+	}
+	if got := profileSurfacePath(query.Profile{Name: "traces/http"}); got != "traces/http" {
+		t.Errorf("a stored profile keeps its own path, got %q", got)
 	}
 }
 
