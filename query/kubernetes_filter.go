@@ -101,14 +101,20 @@ func (p Profile) timeRangeBounds(column ColumnDef) bool {
 	if len(params) > 0 && column.Kind == ColumnKindTimestamp {
 		return true
 	}
+	// A window open at one end leaves the other to the column's own filter.
+	if len(params) < 2 {
+		return false
+	}
+	templated := true
 	for _, param := range params {
-		if param.Field != "" && param.Field == column.Name {
+		if param.Field == column.Name {
 			return true
 		}
+		templated = templated && param.Field == ""
 	}
 	// A param that templates its own bound names no column, but a log line and a
 	// span each have one time their window can mean.
-	return len(params) > 0 && column.Filter == nil && p.eventTimeColumn(column)
+	return templated && column.Filter == nil && p.eventTimeColumn(column)
 }
 
 func (p Profile) eventTimeColumn(column ColumnDef) bool {
