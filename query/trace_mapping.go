@@ -20,12 +20,12 @@ func normalizeTraceRow(ctx context.Context, profile Profile, row Row) error {
 	if err != nil {
 		return err
 	}
-	stored, selected := row["status"]
+	stored := storedStatus(profile, row)
 	for key, value := range canonical.Row() {
 		row[key] = value
 	}
 	row["_trace"] = canonical
-	if selected && stored != nil && supportsSQLIdentifiers(profile.Provider.Type) {
+	if stored != nil {
 		row[storedStatusKey] = stored
 	}
 	return nil
@@ -35,6 +35,29 @@ func normalizeTraceRow(ctx context.Context, profile Profile, row Row) error {
 // filter compares that value, not the canonical one the row displays; other
 // providers translate the canonical status themselves.
 const storedStatusKey = "_stored_status"
+
+// storedStatus is the value a filter on the status column compares, or nil when
+// the canonical status serves: the field a span mapping reads it from, as
+// translateColumnTarget resolves the filter, else the status the row selected.
+func storedStatus(profile Profile, row Row) any {
+	if !supportsSQLIdentifiers(profile.Provider.Type) {
+		return nil
+	}
+	source := "status"
+	if mapping, ok := profile.Spans["status"]; ok {
+		if mapping.CEL != "" || mapping.JSONPath != "" {
+			return nil
+		}
+		source = mapping.Source
+	}
+	for _, column := range profile.Columns {
+		if column.Name == "status" && column.Source != "" && column.Source != source {
+			return nil
+		}
+	}
+	value, _ := lookupRowPath(row, source)
+	return value
+}
 
 func withStoredStatusFilters(rows []Row) []Row {
 	out := make([]Row, len(rows))

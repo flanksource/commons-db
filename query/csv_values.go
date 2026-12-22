@@ -1,6 +1,7 @@
 package query
 
 import (
+	"encoding/json"
 	"strconv"
 	"time"
 
@@ -62,7 +63,11 @@ func CSVRow(columns []api.ColumnDef, row Row) Row {
 	return out
 }
 
-func csvNumber(value float64) string { return strconv.FormatFloat(value, 'f', -1, 64) }
+// csvNumber is value written out in full. A json.Number stays a number to the
+// writer, which quotes a string starting with "-" as a possible formula.
+func csvNumber(value float64) json.Number {
+	return json.Number(strconv.FormatFloat(value, 'f', -1, 64))
+}
 
 func csvInstant(value time.Time) any {
 	if value.IsZero() {

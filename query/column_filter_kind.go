@@ -317,11 +317,13 @@ func resolveColumnFilterBinding(profile Profile, column ColumnDef) (ColumnFilter
 }
 
 // searchesLogText reports whether a column is the message of a SQL-backed logs
-// profile that declares no filter kind. A message is searched for a phrase, and
+// profile that declares neither a filter kind nor a value list. A message is searched for a phrase, and
 // picking whole messages from a list finds only the line already known. Other
 // providers decide from their own mapping, where a substring may not compile.
 func searchesLogText(profile Profile, column ColumnDef) bool {
-	declared := column.Filter != nil && (column.Filter.Kind != "" || column.Filter.Array)
+	filter := column.Filter
+	declared := filter != nil && (filter.Kind != "" || filter.Array || len(filter.Options) > 0 ||
+		filter.Lookup != nil && *filter.Lookup || filter.Limit != nil)
 	return profile.Render == RenderLogs && column.Name == logMessageColumn && !declared &&
 		(column.Type == "" || column.Type == ColumnTypeString) && supportsSQLIdentifiers(profile.Provider.Type)
 }

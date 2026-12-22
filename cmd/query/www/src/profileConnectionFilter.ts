@@ -99,6 +99,32 @@ export function effectiveProfileConnection(
   return ownConnection(document) || connection || undefined;
 }
 
+export type ProfileParam = { name?: string; role?: string; type?: string };
+
+/**
+ * The parameters a profile actually takes: those its imports supply, each
+ * overlaid by name with its own, as mergeParams does in
+ * cmd/query/profiles/resolver.go.
+ */
+export function effectiveProfileParams(
+  document: ProfileDocument,
+  profiles: readonly ProfileDocument[],
+  path: readonly string[] = [],
+): ProfileParam[] {
+  const name = documentName(document);
+  if (path.includes(name)) return [];
+  const merged = new Map<string, ProfileParam>();
+  const overlay = (params: readonly ProfileParam[]) => {
+    for (const param of params) if (param.name) merged.set(param.name, { ...merged.get(param.name), ...param });
+  };
+  for (const importedName of imports(document)) {
+    const imported = profiles.find((candidate) => documentName(candidate) === importedName);
+    if (imported) overlay(effectiveProfileParams(imported, profiles, [...path, name]));
+  }
+  overlay(Array.isArray(document.params) ? (document.params as ProfileParam[]) : []);
+  return [...merged.values()];
+}
+
 /**
  * The stored connection a profile surface runs against, as a `connection://`
  * reference. An inline DSN is not a source crumb: it is not a stored connection

@@ -106,11 +106,14 @@ function Explorer() {
   const currentSurfaceKey = pathname.split("/")[1] ?? "";
   const logsSurfaces = useLogsSurfaces();
   const profileDocuments = useProfiles().data;
+  const [profileSource] = useProfileSource(currentSurfaceKey);
+  const connectionRows = useConnectionRows().data;
   const renderLogsResult = logsResultRenderer(logsSurfaces, profileMenuActions, (surfaceKey) => {
-    const traces = tracesProfileFor(surfaceKey, profileDocuments ?? []);
+    const profiles = profileDocuments ?? [];
+    const traces = tracesProfileFor(surfaceKey, profiles, { source: profileSource, connections: connectionRows ?? [] });
     if (!traces) return undefined;
     return (traceId, timestamp) => {
-      const route = logTraceRoute(traces, traceId, timestamp);
+      const route = logTraceRoute(traces, traceId, timestamp, profiles);
       return {
         href: mountedRoute(route, mountPath),
         onClick: (event) => {
@@ -125,8 +128,6 @@ function Explorer() {
   const traceSurfaces = useTraceSurfaces();
   const renderTracesResult = tracesResultRenderer(traceSurfaces, profileMenuActions);
   const [selectedConnections] = useConnectionSelection();
-  const [profileSource] = useProfileSource(currentSurfaceKey);
-  const connectionRows = useConnectionRows().data;
   // Until the profile documents and connections arrive there is nothing to
   // match against, so the sidebar lists everything rather than flashing empty.
   const surfaceFilter = useMemo(
