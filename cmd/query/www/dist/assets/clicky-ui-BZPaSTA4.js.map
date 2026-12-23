@@ -1,0 +1,1 @@
+{"version":3,"file":"clicky-ui-BZPaSTA4.js","names":[],"sources":["../../__vite-optional-peer-dep:shiki/wasm:@flanksource/clicky-ui"],"sourcesContent":["export default {};\nthrow new Error(`Could not resolve \"shiki/wasm\" imported by \"@flanksource/clicky-ui\". Is it installed?`)"],"mappings":"AAAA,IAAA,EAAe,CAAC,EAChB,MAAU,MAAM,uFAAuF"}
