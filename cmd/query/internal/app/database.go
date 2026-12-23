@@ -23,6 +23,9 @@ type DatabaseOptions struct {
 	// the cluster instead of paying another cold start; `serve` owns its cluster
 	// for the length of the process and does not.
 	KeepEmbeddedRunning bool
+	// ProfilesDir receives the profiles an embedded cluster still holds from
+	// when it was their store. Empty leaves them where they are.
+	ProfilesDir string
 }
 
 func (o DatabaseOptions) Enabled() bool { return strings.TrimSpace(o.URL) != "" }
@@ -36,6 +39,7 @@ func ResolveDatabaseOptions(args []string) DatabaseOptions {
 		URL:                 ResolveDBURL(args),
 		DataDir:             ResolveDataDir(args),
 		KeepEmbeddedRunning: true,
+		ProfilesDir:         configProfilesDir(resolveConfigDir(args)),
 	}
 }
 

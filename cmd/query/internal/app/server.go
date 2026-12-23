@@ -71,7 +71,10 @@ func (a *App) Serve(parent context.Context, root *cobra.Command, configDir strin
 	// Serve owns the cluster it starts, so unlike a sub-command it stops it on the
 	// way out. Rebinding the context first keeps the signal-aware ctx underneath
 	// the database handles EnsureDatabase layers on.
-	database := DatabaseOptions{URL: options.DatabaseURL, DataDir: resolveDataDir(configDir, options.DataDir)}
+	database := DatabaseOptions{
+		URL: options.DatabaseURL, DataDir: resolveDataDir(configDir, options.DataDir),
+		ProfilesDir: configProfilesDir(configDir),
+	}
 	if !database.Enabled() {
 		return fmt.Errorf("serve requires a database; --db is empty")
 	}
@@ -108,15 +111,13 @@ func (a *App) Serve(parent context.Context, root *cobra.Command, configDir strin
 	if err != nil {
 		return err
 	}
-	databaseProfiles, ok := store.(*profiles.DBStore)
-	if !ok {
-		return fmt.Errorf("serve requires a database-backed profile store, got %T", store)
-	}
-	if err := profiles.Import(ctx, a.fileStore, databaseProfiles); err != nil {
-		return err
+	if databaseProfiles, ok := store.(*profiles.DBStore); ok {
+		if err := profiles.Import(ctx, a.fileStore, databaseProfiles); err != nil {
+			return err
+		}
 	}
 	if err := a.Profiles.RegisterDynamic(ctx); err != nil {
-		return fmt.Errorf("register database profiles: %w", err)
+		return fmt.Errorf("register profiles: %w", err)
 	}
 
 	// Schedules come up before the session registry because the task store must
@@ -242,7 +243,7 @@ func (a *App) Serve(parent context.Context, root *cobra.Command, configDir strin
 	kube := func() (kubernetes.Interface, error) { return queryContext.LocalKubernetes() }
 	base := secretcatalog.NewHandler(secretcatalog.Options{
 		Prefix: "/api/v1", Context: queryContext, Kube: kube,
-		Next: newSchemaHandler("/api/v1", databaseProfiles, mux),
+		Next: newSchemaHandler("/api/v1", store, mux),
 	})
 	connectionHandler := a.Connections.Handler("/api/v1", base)
 	profileHandler, err := a.Profiles.Handler("/api/v1", connectionHandler)

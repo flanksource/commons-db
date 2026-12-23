@@ -57,6 +57,31 @@ var _ = Describe("database profile updates", func() {
 		Expect(updatedDependent.Imports).To(Equal([]string{renamed.Name}))
 	})
 
+	It("moves its profiles to files once, leaving a conflicting one in place", func() {
+		files, err := NewFileStore(GinkgoT().TempDir())
+		Expect(err).NotTo(HaveOccurred())
+		moved, same, conflicting := sampleProfile("Moved"), sampleProfile("Same"), sampleProfile("Conflicting")
+		for _, profile := range []query.Profile{moved, same, conflicting} {
+			seedProfileRecord(db, profile)
+		}
+		edited := conflicting
+		edited.Query = "select edited"
+		Expect(files.Save(ctx, same)).To(Succeed())
+		Expect(files.Save(ctx, edited)).To(Succeed())
+
+		skipped, err := MoveToFiles(ctx, store, files)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(skipped).To(ConsistOf(MatchError(ContainSubstring(`"Conflicting"`))))
+		Expect(files.List(ctx)).To(Equal([]query.Profile{edited, moved, same}))
+		Expect(store.List(ctx)).To(Equal([]query.Profile{conflicting}))
+
+		Expect(files.Delete(ctx, "Moved")).To(Succeed())
+		_, err = MoveToFiles(ctx, store, files)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(files.List(ctx)).To(Equal([]query.Profile{edited, same}), "a deleted profile must not come back")
+	})
+
 	It("rolls back a rejected conflicting rename", func() {
 		source := sampleProfile("Database Source")
 		target := sampleProfile("Database Target")

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/flanksource/commons-db/cmd/query/profiles"
@@ -47,4 +48,22 @@ func TestRuntimeConnectsMigratesAndServesTheDatabaseStore(t *testing.T) {
 
 	// The context the providers execute against carries the same database.
 	require.NotNil(t, runtime.Context().DB())
+}
+
+// The embedded cluster holds connections and schedules; profiles are files a
+// reader can edit and version, whichever process opened the database.
+func TestRuntimeKeepsProfilesInFilesOnTheEmbeddedDatabase(t *testing.T) {
+	root := t.TempDir()
+	files, err := profiles.NewFileStore(filepath.Join(root, "profiles"))
+	require.NoError(t, err)
+	runtime, err := NewRuntime(dbcontext.NewContext(context.Background()), files, DatabaseOptions{
+		URL: EmbeddedDatabase, DataDir: filepath.Join(root, "postgres"), ProfilesDir: files.Dir,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = runtime.Close() })
+
+	store, err := runtime.ProfileStore()
+	require.NoError(t, err)
+	require.Same(t, files, store)
+	require.NotNil(t, runtime.Context().DB(), "stored connections still resolve from the database")
 }
