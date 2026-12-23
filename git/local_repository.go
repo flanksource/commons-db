@@ -192,22 +192,24 @@ func (c *Cache) readsInPlace(ctx context.Context, repo *Repository, refs []refOn
 	if repo == nil {
 		return false, nil
 	}
-	if _, local := repo.URL.LocalPath(); !local {
+	directory, local := repo.URL.LocalPath()
+	if !local {
 		return false, nil
 	}
-	var patterns []string
+	var patterns, commits []string
 	for _, ref := range refs {
 		if ref.repo == nil || ref.repo.URL.Clone != repo.URL.Clone {
 			return false, nil
 		}
 		if fullSHAPattern.MatchString(ref.name) {
 			patterns = append(patterns, "refs/*/snapshots/*/"+ref.name)
+			commits = append(commits, ref.name)
 		}
 	}
 	if len(patterns) == 0 {
 		return true, nil
 	}
-	// Unpublished snapshots exist only in the cache, even for file remotes.
+	// Unpublished snapshots and drafts exist only in the cache, even for file remotes.
 	mirror := newMirrorPaths(filepath.Join(c.cacheRoot(), repo.URL.CacheKey())).git
 	if _, err := os.Stat(filepath.Join(mirror, "HEAD")); errors.Is(err, fs.ErrNotExist) {
 		return true, nil
@@ -215,7 +217,15 @@ func (c *Cache) readsInPlace(ctx context.Context, repo *Repository, refs []refOn
 		return false, err
 	}
 	out, err := run(ctx, command{dir: mirror, args: append([]string{"for-each-ref", "--count=1", "--format=%(refname)"}, patterns...)})
-	return out == "", err
+	if err != nil || out != "" {
+		return false, err
+	}
+	for _, sha := range commits {
+		if !hasCommit(ctx, directory, sha) && hasCommit(ctx, mirror, sha) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // readRefs runs a read at options.Refs: in place for a local repository,

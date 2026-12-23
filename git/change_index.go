@@ -20,7 +20,7 @@ import (
 func (c *Cache) applyInIndex(ctx context.Context, repo *Repository, base Ref, request ChangeRequest) (ChangeResult, error) {
 	var result ChangeResult
 	err := c.withRefs(ctx, repo, refReadOptions{Refs: []refOn{{repo, base.SHA}}}, func(mirror string, _ []string) error {
-		sha, err := commitInIndex(ctx, mirror, base.SHA, request)
+		sha, err := commitInIndex(ctx, indexTarget{Directory: mirror, Scratch: filepath.Dir(mirror)}, base.SHA, request)
 		if err != nil {
 			return err
 		}
@@ -43,9 +43,14 @@ func (s indexScratch) run(ctx context.Context, stdin []byte, args ...string) (st
 	return run(ctx, command{dir: s.tree, env: env, stdin: stdin, args: append(prefix, args...)})
 }
 
+// indexTarget is the repository a commit is written to, and an existing
+// directory outside any work tree to create its scratch index in.
+type indexTarget struct{ Directory, Scratch string }
+
 // commitInIndex writes the commit of request.Files on base and returns its
 // SHA, refusing a change that leaves base's tree as it was.
-func commitInIndex(ctx context.Context, mirror, base string, request ChangeRequest) (sha string, err error) {
+func commitInIndex(ctx context.Context, target indexTarget, base string, request ChangeRequest) (sha string, err error) {
+	mirror := target.Directory
 	if strings.TrimSpace(request.Message) == "" {
 		return "", errors.New("commit message is required")
 	}
@@ -53,7 +58,7 @@ func commitInIndex(ctx context.Context, mirror, base string, request ChangeReque
 	if err != nil {
 		return "", err
 	}
-	scratch, err := os.MkdirTemp(filepath.Dir(mirror), "index-")
+	scratch, err := os.MkdirTemp(target.Scratch, "index-")
 	if err != nil {
 		return "", fmt.Errorf("create scratch index: %w", err)
 	}

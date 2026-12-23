@@ -56,6 +56,20 @@ var _ = DescribeTable("Classify",
 	Entry("free text", "rounding fix", []search.Ref(nil)),
 )
 
+var _ = It("ranks known issues by what they say, after a key and before a title, and says what is lacking", func() {
+	source := search.IssueSource{
+		Known: func(context.Context) ([]search.Hit, error) {
+			return []search.Hit{{ID: "TAX-1", Title: "Levy"}, {ID: "ACME-2", Title: "Syntax"}, {ID: "ACME-3", Title: "VAT"}, {ID: "ACME-4", Title: "Tax rate"}}, nil
+		},
+		Text: func(context.Context, search.Query) ([]search.Hit, error) {
+			return []search.Hit{{ID: "ACME-4", Title: "Tax rate"}, {ID: "ACME-3", Title: "VAT"}}, &search.Degraded{Err: errors.New("no plugin")}
+		},
+	}
+	result := search.Search(context.Background(), []search.Source{source}, search.Options{Text: "tax"})
+	Expect(ids(result)).To(Equal([]string{"issue TAX-1 live=false known=true", "issue ACME-4 live=false known=true", "issue ACME-3 live=false known=true", "issue ACME-2 live=false known=true"}))
+	Expect(result.Sources).To(Equal([]search.SourceResult{{Name: "jira", Kind: search.KindIssue, Hits: 4, Warning: "no plugin"}}))
+})
+
 var _ = Describe("Search", func() {
 	var (
 		ctx    = context.Background()

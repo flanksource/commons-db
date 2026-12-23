@@ -2,6 +2,9 @@ package browse
 
 import (
 	"context"
+	"fmt"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/flanksource/commons-db/git"
 )
@@ -24,17 +27,40 @@ func (s *Service) Repositories(ctx context.Context, request Request) ([]Reposito
 }
 
 func (s *Service) Refs(ctx context.Context, request Request) (Refs, error) {
-	_, repo, err := s.open(ctx, request)
+	client, repo, err := s.open(ctx, request)
 	if err != nil {
 		return Refs{}, err
 	}
-	remote, err := s.RemoteRefs(ctx, repo)
-	if err != nil {
+	var remote git.RemoteRefs
+	tips := map[string]git.BranchTip{}
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.Go(func() (err error) {
+		remote, err = s.RemoteRefs(groupCtx, repo)
+		return err
+	})
+	if reader, ok := client.Provider.(git.BranchTipReader); ok {
+		group.Go(func() error {
+			read, err := reader.BranchTips(groupCtx, repo.URL)
+			if err != nil {
+				return fmt.Errorf("read the branch tips of %s: %w", repo.URL.Redacted(), err)
+			}
+			for _, tip := range read {
+				tips[tip.Name] = tip
+			}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
 		return Refs{}, err
 	}
 	output := Refs{Branches: make([]Ref, 0, len(remote.Branches)), Tags: make([]Ref, 0, len(remote.Tags))}
 	for _, ref := range remote.Branches {
-		output.Branches = append(output.Branches, Ref{Name: ref.Name, SHA: ref.SHA})
+		tip := tips[ref.Name]
+		branch := Ref{Name: ref.Name, SHA: ref.SHA, Date: tip.Date}
+		if tip.SHA == ref.SHA {
+			branch.Author, branch.Subject = tip.Author, tip.Subject
+		}
+		output.Branches = append(output.Branches, branch)
 	}
 	for _, ref := range remote.Tags {
 		output.Tags = append(output.Tags, Ref{Name: ref.Name, SHA: ref.SHA})

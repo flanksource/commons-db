@@ -77,13 +77,26 @@ WHERE s.is_user_process = 1 AND s.session_id <> @@SPID
 	AND (@session = 0 OR s.session_id = @session);`
 
 func readSQLServer(ctx context.Context, db *sql.DB, filter Filter) (result Snapshot, err error) {
-	rows, err := db.QueryContext(ctx, sqlServerActivity, sql.Named("idle", filter.Idle), sql.Named("session", filter.SessionID),
-		sql.Named("progress", filter.SQLServerProgress), sql.Named("progress_ms", sqlServerProgressAge.Milliseconds()),
-		sql.Named("details_ms", sqlServerDetailsAge.Milliseconds()))
+	rows, err := db.QueryContext(ctx, sqlServerActivity,
+		sqlServerActivityArgs(filter, sqlServerProgressAge.Milliseconds(), sqlServerDetailsAge.Milliseconds())...)
 	if err != nil {
 		return result, fmt.Errorf("read sys.dm_exec_requests: %w", err)
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
+	return scanSQLServerSnapshot(rows)
+}
+
+// sqlServerActivityArgs binds sqlServerActivity's parameters. progressMs and
+// detailsMs are the request ages past which the progress and details tiers
+// are read.
+func sqlServerActivityArgs(filter Filter, progressMs, detailsMs int64) []any {
+	return []any{sql.Named("idle", filter.Idle), sql.Named("session", filter.SessionID),
+		sql.Named("progress", filter.SQLServerProgress), sql.Named("progress_ms", progressMs), sql.Named("details_ms", detailsMs)}
+}
+
+// scanSQLServerSnapshot reads sqlServerActivity's two result sets, the server
+// time and the requests, leaving rows at the end of the requests.
+func scanSQLServerSnapshot(rows *sql.Rows) (result Snapshot, err error) {
 	if !rows.Next() {
 		return result, errors.Join(fmt.Errorf("sql activity snapshot has no server timestamp"), rows.Err())
 	}

@@ -31,7 +31,7 @@ var _ = DescribeTable("ParseKinds",
 	},
 	Entry("none is every kind", nil, []search.Kind(nil), false),
 	Entry("inclusions, repeated or comma-separated", []string{"commit,issue"}, []search.Kind{search.KindIssue, search.KindCommit}, false),
-	Entry("an exclusion keeps the others", []string{"!issue"}, []search.Kind{search.KindPullRequest, search.KindCommit}, false),
+	Entry("an exclusion keeps the others", []string{"!issue"}, []search.Kind{search.KindPullRequest, search.KindCommit, search.KindRequirement, search.KindTest}, false),
 	Entry("an unknown kind", []string{"policy"}, nil, true),
 	Entry("a kind included and excluded", []string{"issue", "!issue"}, nil, true),
 )

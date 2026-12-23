@@ -34,8 +34,9 @@ type CacheEntry struct {
 	Dependents []string        `json:"dependents,omitempty"`
 	Mirror     *MirrorState    `json:"mirror,omitempty"`
 	Commits    []CachedCommit  `json:"commits,omitempty"`
+	Drafts     []CachedCommit  `json:"drafts,omitempty"`
 	Worktrees  []WorktreeState `json:"worktrees,omitempty"`
-	Error      string          `json:"error,omitempty"`
+	Error     string          `json:"error,omitempty"`
 }
 
 // MirrorState describes a mirror an entry owns. Locked is true while a fetch,
@@ -130,7 +131,10 @@ func (c *Cache) inventoryEntry(ctx context.Context, key string) CacheEntry {
 	if entry.Mirror, err = mirrorState(ctx, paths); err != nil {
 		return fail(err)
 	}
-	if entry.Commits, err = cachedCommits(ctx, paths.git, key); err != nil {
+	if entry.Commits, err = cachedCommits(ctx, paths.git, cacheRefPrefix+key+"/"); err != nil {
+		return fail(err)
+	}
+	if entry.Drafts, err = cachedCommits(ctx, paths.git, draftRefPrefix+key+"/"); err != nil {
 		return fail(err)
 	}
 	if entry.Worktrees, err = worktreeStates(filepath.Join(paths.dir, "worktrees")); err != nil {
@@ -174,9 +178,8 @@ func mirrorState(ctx context.Context, paths mirrorPaths) (*MirrorState, error) {
 	return state, nil
 }
 
-// cachedCommits lists the newest commits recorded for key in mirror.
-func cachedCommits(ctx context.Context, mirror, key string) ([]CachedCommit, error) {
-	prefix := cacheRefPrefix + key + "/"
+// cachedCommits lists the newest commits mirror's refs under prefix record.
+func cachedCommits(ctx context.Context, mirror, prefix string) ([]CachedCommit, error) {
 	out, err := run(ctx, command{dir: mirror, args: []string{"for-each-ref", "--sort=-committerdate", "--count=" + strconv.Itoa(inventoryCommits),
 		"--format=%(refname)%00%(objectname)%00%(committerdate:unix)", prefix}})
 	if err != nil {
