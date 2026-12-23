@@ -35,6 +35,8 @@ require (
 	github.com/flanksource/gomplate/v4 v4.0.15
 	github.com/flanksource/is-healthy v1.0.93
 	github.com/flanksource/sqlglot-go v1.7.15
+	github.com/fsnotify/fsevents v0.2.0
+	github.com/fsnotify/fsnotify v1.10.1
 	github.com/fxamacker/cbor/v2 v2.9.1
 	github.com/go-git/go-git/v5 v5.19.2
 	github.com/go-sql-driver/mysql v1.10.0
