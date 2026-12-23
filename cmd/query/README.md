@@ -129,7 +129,7 @@ Start a capture with `POST /api/v1/connection/{id}/trace/sessions` and a JSON bo
 
 Read session metadata at `GET /api/v1/sessions/{id}`. Use the returned event stream with the `traces/sql_xevent` profile for cursor paging, filtered live follow and downloads. Row duration and CPU are milliseconds. Capture summary durations are nanoseconds. For a bounded export use `scope=all&exportLimit=200` with the same filters, order and inclusive `toSeq` as the table.
 
-**Run in editor** loads the statement without running it. **Execution plan** uses `POST /api/v1/connection/{id}/browser/explain` with `{"sql":"SELECT 1","database":"warehouse"}`. The database is optional. The response includes estimated ShowPlan XML in `plan` and the operator tree in `parsed`. The connection needs SHOWPLAN permission.
+**Run in editor** loads the statement without running it. **Execution plan** uses `POST /api/v1/connection/{id}/browser/explain` with `{"sql":"SELECT 1","database":"warehouse"}`. The database is optional. `sql` must be one query or `INSERT`, `UPDATE`, `DELETE` or `MERGE` statement; scripts, procedure calls and session commands are refused. The response includes estimated ShowPlan XML in `plan` and the operator tree in `parsed`. The connection needs SHOWPLAN permission.
 
 ## Embedding a trace store (`traceserve`)
 
