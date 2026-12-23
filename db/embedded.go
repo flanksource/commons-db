@@ -116,11 +116,11 @@ func FreePort() (int, error) {
 }
 
 // detectPGVersion reads data/PG_VERSION to pick the embedded-postgres version
-// that matches the on-disk cluster. It uses V16 only for a fresh data directory.
+// that matches the on-disk cluster. It uses V17 only for a fresh data directory.
 func detectPGVersion(dataPath string) (embeddedpostgres.PostgresVersion, error) {
 	raw, err := os.ReadFile(filepath.Join(dataPath, "PG_VERSION"))
 	if os.IsNotExist(err) {
-		return embeddedpostgres.V16, nil
+		return embeddedpostgres.V17, nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("read PostgreSQL data version from %s: %w", dataPath, err)
