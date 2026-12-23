@@ -74,6 +74,17 @@ func (w *Workspace) Snapshot(ctx context.Context, name string) (*Snapshot, error
 	return &Snapshot{Name: name, Ref: ref, Commit: commit, Tree: tree, Base: base, Previous: previous}, nil
 }
 
+// DropSnapshot deletes refs/snapshots/<name>, leaving its objects to git's
+// garbage collection. A snapshot that does not exist is already dropped.
+func (w *Workspace) DropSnapshot(ctx context.Context, name string) error {
+	ref, err := snapshotRef(ctx, w.Dir, name)
+	if err != nil {
+		return err
+	}
+	_, err = gitOutput(ctx, w.Dir, "update-ref", "-d", ref)
+	return err
+}
+
 // workingTree writes the working state as a tree object through a private
 // index seeded from the real one, whose stat cache spares rehashing every
 // tracked file.
