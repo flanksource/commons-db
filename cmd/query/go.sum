@@ -313,8 +313,8 @@ github.com/firebase/genkit/go v1.13.1 h1:6fgQ0ogxG+SIgtYQD/yf8T0+39lacioB5voFdFY
 github.com/firebase/genkit/go v1.13.1/go.mod h1:nWewix7d2O+oikJ035XPmY4mrO2phXwmk6NekKmaDLU=
 github.com/flanksource/captain v0.0.117 h1:ByW5vitPcInF94NuGNGutHwb+fkSMmRHNwvnAXe+0XY=
 github.com/flanksource/captain v0.0.117/go.mod h1:jUhv1tm8ZJWg6SUQVoEq6hrRakwh4HbJLIznLELGYpg=
-github.com/flanksource/clicky v1.21.130 h1:ApCjKpwMYtzoC8hUzvN0g+II3+6pS2ech28Ah8gm3Bo=
-github.com/flanksource/clicky v1.21.130/go.mod h1:TCH8f1j9W+8QlZeuDfbxHeGfXinEIfjzT06BQdx2a4c=
+github.com/flanksource/clicky v1.21.134 h1:h6c7z+Q0K/0TzV+n6yH1M/Tivxjno7gccdW8otW+rnY=
+github.com/flanksource/clicky v1.21.134/go.mod h1:N+lFfvyDu/slOe1QXMTCocLIUUjgg5ZlWe6KMfTqxb0=
 github.com/flanksource/clicky/aichat v1.21.101 h1:WYEAn10YSmBuK815j4IEjqV8zAYW7/+/X6xw8jJFW18=
 github.com/flanksource/clicky/aichat v1.21.101/go.mod h1:kUsvSN8d7CxkXb8nH6ddTdcFxla0tdDcdhKopt3JXyY=
 github.com/flanksource/clicky/valkey v1.21.101 h1:VSZ2PnR4yO5yWPq+S2t6IkoYYIEVoimTi7R/uJCCzYU=
@@ -325,8 +325,8 @@ github.com/flanksource/deps v1.0.60 h1:oJvfMumsBCNNjZKQbJnRynw56duzrYN1M2vUjFvfK
 github.com/flanksource/deps v1.0.60/go.mod h1:2+MwLoOnk+HIRhFcT7o2oCAvaM3iyH2f1vZBYwxUvv4=
 github.com/flanksource/deps/start v1.0.53 h1:Z+bKyjAzJXoJEI2pVVFIOGblb2c0HbOVoHJ9aXBY/ic=
 github.com/flanksource/deps/start v1.0.53/go.mod h1:AKtj95vGQAnmy/eKOLE3LwSpBVa5oNwYVWDOuCL+/1s=
-github.com/flanksource/gomplate/v4 v4.0.13 h1:HJqzUbZzSAOApIbfamhkbiMcMMr9q6vGfsqq7i/iIYw=
-github.com/flanksource/gomplate/v4 v4.0.13/go.mod h1:6/9EOjx4uIQ3dJNMyH9HL8pwGj0XnrThIv4k7PKGAv0=
+github.com/flanksource/gomplate/v4 v4.0.15 h1:Nu1dLz/U7ebq3WJ9qjsqZNma3KZWjWCQFahWgeWp8Ng=
+github.com/flanksource/gomplate/v4 v4.0.15/go.mod h1:6/9EOjx4uIQ3dJNMyH9HL8pwGj0XnrThIv4k7PKGAv0=
 github.com/flanksource/is-healthy v1.0.93 h1:hpXkPfMXG+zawNs0HTjc/3ZIjrW7obAPDR/VoTJk59Q=
 github.com/flanksource/is-healthy v1.0.93/go.mod h1:Ee0lzss7zeLlfYOcr4r3eOUJqTD3fjVnxT5cv79UVF8=
 github.com/flanksource/sandbox-runtime v1.0.2 h1:dEaVyUpeaCAn3GOiWcNDrPguaey1Gx9eTsPAc27W3Eg=

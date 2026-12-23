@@ -3,7 +3,7 @@ module github.com/flanksource/commons-db/git/comments
 go 1.27.5
 
 require (
-	github.com/flanksource/clicky v1.21.130
+	github.com/flanksource/clicky v1.21.134
 	github.com/flanksource/clicky/cache/swr v1.21.114
 	github.com/flanksource/commons-db v0.1.141
 	github.com/maypok86/otter/v2 v2.4.0
@@ -50,7 +50,7 @@ require (
 	github.com/emicklei/go-restful/v3 v3.13.0 // indirect
 	github.com/emirpasic/gods v1.18.1 // indirect
 	github.com/flanksource/commons v1.66.0 // indirect
-	github.com/flanksource/gomplate/v4 v4.0.13 // indirect
+	github.com/flanksource/gomplate/v4 v4.0.15 // indirect
 	github.com/flanksource/is-healthy v1.0.93 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.1 // indirect
 	github.com/geoffgarside/ber v1.2.0 // indirect
