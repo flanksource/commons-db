@@ -20,8 +20,12 @@ const pinRefPrefix = "refs/commons-cache/commits/"
 // pinnedCommits is, per mirror (by absolute path), the commits this process
 // has seen present and pinned there, so a repeat read skips cat-file and
 // update-ref. Maintain forgets the pins it expires; a pin another process
-// expired is noticed through its missing pin file.
+// expired is noticed through its missing pin file. It also holds the commit
+// this process last recorded each branch at (recordCacheRef).
 var pinnedCommits sync.Map
+
+// recordedBranch keys a branch in a mirror's memory, apart from its commits.
+type recordedBranch string
 
 // mirrorPaths locates one repository's cache directory:
 //
@@ -69,8 +73,11 @@ func (c *Cache) withPool(paths mirrorPaths, name string) (mirrorPaths, error) {
 	return paths, nil
 }
 
-func (m mirrorPaths) pinned() (*sync.Map, error) {
-	key, err := filepath.Abs(m.git)
+func (m mirrorPaths) pinned() (*sync.Map, error) { return mirrorMemory(m.git) }
+
+// mirrorMemory is the pinnedCommits entry of the mirror at dir.
+func mirrorMemory(dir string) (*sync.Map, error) {
+	key, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}

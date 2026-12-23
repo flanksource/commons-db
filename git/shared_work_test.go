@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,6 +34,8 @@ var _ = Describe("a fetch its caller stops waiting for", func() {
 			remote.Server.Config.Handler.ServeHTTP(w, r)
 		}))
 		DeferCleanup(slow.Close)
+		unblock := sync.OnceFunc(func() { close(release) })
+		DeferCleanup(unblock)
 		cache := &git.Cache{Root: GinkgoT().TempDir()}
 		repo := newRepository(slow.URL+"/"+filepath.Base(fixture.Path), git.Auth{Username: remote.User, Password: remote.Password})
 		history := func(ctx context.Context) ([]git.Commit, error) {
@@ -47,7 +50,7 @@ var _ = Describe("a fetch its caller stops waiting for", func() {
 		Eventually(started).WithContext(ctx).Should(Receive())
 		leave()
 		Eventually(abandoned).WithContext(ctx).Should(Receive(MatchError(context.Canceled)))
-		close(release)
+		unblock()
 
 		commits, err := history(ctx)
 

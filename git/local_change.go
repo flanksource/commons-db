@@ -127,8 +127,8 @@ func mergeTreeLocal(ctx context.Context, options LocalCherryPickOptions, args ..
 		return "", err
 	}
 	result, err := gitcommand.Run(ctx, gitcommand.Options{Directory: options.Dir, Environment: localEnv(options.env),
-		Args: append([]string{"merge-tree", "--write-tree", "--name-only", "--no-messages"}, args...)})
-	output := lines(strings.TrimRight(string(result.Output), "\n"))
+		Args: append([]string{"merge-tree", "--write-tree", "--name-only", "--no-messages", "-z"}, args...)})
+	output := strings.Split(strings.TrimSuffix(string(result.Output), "\x00"), "\x00")
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 1 && len(output) > 1 {
 		return "", &CherryPickConflictError{Files: output[1:]}
@@ -136,7 +136,7 @@ func mergeTreeLocal(ctx context.Context, options LocalCherryPickOptions, args ..
 	if err != nil {
 		return "", fmt.Errorf("git merge-tree %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(result.Stderr))
 	}
-	if len(output) == 0 {
+	if output[0] == "" {
 		return "", errors.New("git merge-tree wrote no tree")
 	}
 	return output[0], nil

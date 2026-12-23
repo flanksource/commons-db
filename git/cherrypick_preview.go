@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 // CherryPickPreviewOptions names the commits Cache.PreviewCherryPick tries on
@@ -54,7 +55,7 @@ func previewPicks(ctx context.Context, dir, tip string, options CherryPickPrevie
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
 	pick := LocalCherryPickOptions{Dir: dir, Base: options.Base, env: []string{
-		"GIT_OBJECT_DIRECTORY=" + filepath.Clean(scratch), "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects,
+		"GIT_OBJECT_DIRECTORY=" + filepath.Clean(scratch), "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + strconv.Quote(objects),
 		"GIT_COMMITTER_NAME=preview", "GIT_COMMITTER_EMAIL=preview@localhost"}}
 	for _, sha := range options.CherryPick {
 		next, err := pickLocal(ctx, pick, tip, sha)
