@@ -43,7 +43,7 @@ var _ = Describe("OpenTelemetry array filters", func() {
 				Field: "resource.attributes.labels", Array: true,
 				Include: []string{"customer", "managed"}, Exclude: []string{"internal"},
 			}},
-		}, options, openSearchPage{}, nil)
+		}, options, openSearchPage{}, openSearchMappings{})
 		Expect(err).ToNot(HaveOccurred())
 
 		compiled := request.body["query"].(map[string]any)["bool"].(map[string]any)

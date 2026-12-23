@@ -125,7 +125,7 @@ func (openTelemetryProvider) InspectColumnFilters(
 	if err != nil {
 		return query.ColumnInspectionResult{}, err
 	}
-	search, err := openTelemetrySearch(runtime.options)
+	mapping, err := runtime.mappingRequest(req)
 	if err != nil {
 		return query.ColumnInspectionResult{}, err
 	}
@@ -134,14 +134,7 @@ func (openTelemetryProvider) InspectColumnFilters(
 		ctx,
 		req,
 		inspected,
-		openSearchInspectionSource{
-			Searcher: runtime.searcher,
-			Index:    runtime.options.Index,
-			Search:   &search,
-			Build: func(mapping *esdsl.TimeFieldMapping) (openSearchRequest, error) {
-				return buildOpenTelemetryRequest(req, runtime.options, openSearchPage{}, mapping)
-			},
-		},
+		mapping,
 	)
 	if err != nil {
 		return query.ColumnInspectionResult{}, err
@@ -207,21 +200,15 @@ func (p openTelemetryProvider) Pages(ctx context.Context, req query.ProviderRequ
 			yield(query.Page{}, err)
 			return
 		}
-		search, err := openTelemetrySearch(runtime.options)
+		mapping, err := runtime.mappingRequest(req)
 		if err != nil {
 			yield(query.Page{}, err)
 			return
 		}
-		var timeFieldMapping *esdsl.TimeFieldMapping
-		if req.Search == nil {
-			timeFieldMapping, err = ResolveOpenSearchTimeFieldMapping(ctx, OpenSearchTimeFieldMappingRequest{
-				Searcher: runtime.searcher, Index: runtime.options.Index, Search: search,
-				Params: openSearchParamBindings(req), Inspection: req.Inspection,
-			})
-			if err != nil {
-				yield(query.Page{}, err)
-				return
-			}
+		mappings, err := resolveOpenSearchMappings(ctx, mapping)
+		if err != nil {
+			yield(query.Page{}, err)
+			return
 		}
 		walk := openSearchWalk{
 			searcher:    runtime.searcher,
@@ -231,7 +218,7 @@ func (p openTelemetryProvider) Pages(ctx context.Context, req query.ProviderRequ
 			diagnostics: req.Diagnostics,
 			sampler:     runtime.sampler,
 			build: func(position openSearchPage) (openSearchRequest, error) {
-				return buildOpenTelemetryRequest(req, runtime.options, position, timeFieldMapping)
+				return buildOpenTelemetryRequest(req, runtime.options, position, mappings)
 			},
 			mapRows: func(raw opensearch.Response) ([]query.Row, error) {
 				rows, err := openTelemetryRows(raw, runtime.options)
@@ -255,6 +242,19 @@ func openTelemetryRows(result opensearch.Response, options OpenTelemetryOptions)
 		rows[index] = row
 	}
 	return rows, nil
+}
+
+func (r openTelemetryRuntime) mappingRequest(req query.ProviderRequest) (openSearchMappingRequest, error) {
+	search, err := openTelemetrySearch(r.options)
+	if err != nil {
+		return openSearchMappingRequest{}, err
+	}
+	return openSearchMappingRequest{
+		Searcher: r.searcher, Index: r.options.Index, Search: &search, Request: req,
+		Build: func(mappings openSearchMappings) (openSearchRequest, error) {
+			return buildOpenTelemetryRequest(req, r.options, openSearchPage{}, mappings)
+		},
+	}, nil
 }
 
 func openTelemetrySearchClient(ctx context.Context, req query.ProviderRequest) (openTelemetryRuntime, error) {
@@ -342,6 +342,8 @@ type SpanLayoutRequest struct {
 	// Options are the opentelemetry provider's options; their index wins over
 	// the connection's.
 	Options map[string]any
+	// Spans are a profile's span mappings, which override the discovered fields.
+	Spans query.SpanMappings
 	// Refresh re-reads the index mapping instead of the cached inspection.
 	Refresh bool
 }
@@ -351,15 +353,34 @@ type SpanLayoutRequest struct {
 // mapping is read through the OpenSearch inspection memo, so it is cached per
 // connection and index, bounded and refreshed by that memo's policy.
 func ResolveSpanLayout(ctx context.Context, request SpanLayoutRequest) (layout.Definition, error) {
-	runtime, err := openTelemetrySearchClient(ctx, query.ProviderRequest{Connection: request.Connection, Options: request.Options})
+	runtime, err := openTelemetrySearchClient(ctx, query.ProviderRequest{
+		Connection: request.Connection, Options: request.Options, Spans: request.Spans,
+		// Only a canonical search resolves the layout as the client opens.
+		Search: &esdsl.Search{}, Inspection: query.InspectionOptions{Refresh: request.Refresh},
+	})
 	if err != nil {
 		return layout.Definition{}, err
 	}
-	overrides, err := decodeSpanLayout(runtime.spanLayout)
+	return *runtime.options.Layout, nil
+}
+
+// SpanLayoutSource is an index whose span layout is read through a searcher
+// already open on its cluster. Overrides is a connection's span_layout property.
+type SpanLayoutSource struct {
+	Searcher  *opensearch.Searcher
+	Index     string
+	Overrides string
+	Refresh   bool
+}
+
+// DiscoverSpanLayout is ResolveSpanLayout for a caller that already holds the
+// connection open, and so need not resolve its credentials again.
+func DiscoverSpanLayout(ctx context.Context, source SpanLayoutSource) (layout.Definition, error) {
+	overrides, err := decodeSpanLayout(source.Overrides)
 	if err != nil {
 		return layout.Definition{}, err
 	}
-	return discoverSpanLayout(ctx, spanLayoutSource{searcher: runtime.searcher, index: runtime.options.Index, refresh: request.Refresh}, overrides)
+	return discoverSpanLayout(ctx, spanLayoutSource{searcher: source.Searcher, index: source.Index, refresh: source.Refresh}, overrides)
 }
 
 // Validate refuses a format the provider cannot shape rows from; empty is flat.

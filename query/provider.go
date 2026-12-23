@@ -130,6 +130,18 @@ type FilterValueSearch struct {
 	Binding ColumnFilterBinding
 	Search  string
 	Limit   int
+	FilterValueScope
+}
+
+// FilterValueScope is what a trace search adds to a lookup of a span profile's
+// values. Only the opentelemetry provider applies it.
+type FilterValueScope struct {
+	// Latest orders the values by their newest span instead of by count, reads
+	// them past the cache, and fails a lookup the backend answered only in part.
+	Latest bool
+	// Where narrows the lookup by a condition on document fields, beside the
+	// profile's search and filters.
+	Where *esdsl.Condition
 }
 
 // ProviderRequest is the resolved input handed to a Provider by the engine.

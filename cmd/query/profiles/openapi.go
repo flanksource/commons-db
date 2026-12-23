@@ -197,6 +197,7 @@ func addProfileToSpec(spec *rpc.OpenAPISpec, profile query.Profile) error {
 		Path:   profileSurfacePath(profile),
 		Icon:   profileIcon(profile),
 	})
+	addProfileTraces(spec, profile, path)
 
 	bindings, err := profile.ColumnFilterBindings()
 	if err != nil {

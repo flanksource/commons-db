@@ -18,6 +18,8 @@ const (
 	scopedAggregation = "__clicky_scope"
 	// documentsAggregation counts, per nested value, the parent documents.
 	documentsAggregation = "__clicky_documents"
+	// latestAggregation is, per value, the newest ValuesRequest.Latest.
+	latestAggregation = "__clicky_latest"
 	// DefaultValueLimit caps how many distinct values one lookup returns when the
 	// caller does not say.
 	DefaultValueLimit = 1000
@@ -32,6 +34,10 @@ type ValuesRequest struct {
 	Search string
 	Limit  int
 	Body   map[string]any
+
+	// Latest orders the values by the newest value of this date field among
+	// the documents carrying each, instead of by document count.
+	Latest string
 
 	// Nested names the `nested` field Field lives inside, and Where pins the
 	// entry of it the values are read from — the key of a key/value tag list.
@@ -56,9 +62,13 @@ type Value struct {
 type ValuesResult struct {
 	Values []Value `json:"values"`
 	Total  int     `json:"total"`
+	// Incomplete is why values may be missing: OpenSearch answers with what it
+	// has when shards fail or the search times out. Empty when none are.
+	Incomplete string `json:"incomplete,omitempty"`
 }
 
-// DistinctValues answers what values a field holds, ordered by document count.
+// DistinctValues answers what values a field holds, ordered by document count
+// or by req.Latest.
 // The request body is reused as the aggregation's scope, so the values reflect
 // whatever the query already narrows to.
 func (t *Searcher) DistinctValues(ctx context.Context, req ValuesRequest) (ValuesResult, error) {
@@ -68,6 +78,10 @@ func (t *Searcher) DistinctValues(ctx context.Context, req ValuesRequest) (Value
 	if len(req.Where) > 0 && req.Nested == "" {
 		return ValuesResult{}, ctx.Oops().Errorf(
 			"value lookup for %q pins an entry without naming the nested field it belongs to", req.Field)
+	}
+	if req.Latest != "" && req.Nested != "" {
+		return ValuesResult{}, ctx.Oops().Errorf(
+			"value lookup for %q cannot order the entries of nested %q by %q, which their parent document holds", req.Field, req.Nested, req.Latest)
 	}
 	limit := req.Limit
 	if limit <= 0 {
@@ -94,6 +108,10 @@ func (t *Searcher) DistinctValues(ctx context.Context, req ValuesRequest) (Value
 		// carry them; reverse_nested climbs back to the documents.
 		values["aggregations"] = map[string]any{documentsAggregation: map[string]any{"reverse_nested": map[string]any{}}}
 	}
+	if req.Latest != "" {
+		terms["order"] = map[string]any{latestAggregation: "desc"}
+		values["aggregations"] = map[string]any{latestAggregation: map[string]any{"max": map[string]any{"field": req.Latest}}}
+	}
 	body["aggregations"] = map[string]any{
 		valuesAggregation: scopeAggregation(req, values),
 		totalAggregation:  scopeAggregation(req, totalValuesAggregation(req.Field, search)),
@@ -106,7 +124,12 @@ func (t *Searcher) DistinctValues(ctx context.Context, req ValuesRequest) (Value
 	if err != nil {
 		return ValuesResult{}, err
 	}
-	return parseValueAggregations(response.Aggregations, search != "")
+	result, err := parseValueAggregations(response.Aggregations, search != "")
+	if response.TimedOut || response.Shards.Failed > 0 {
+		result.Incomplete = fmt.Sprintf("%s answered from only %d of %d shards (timed out: %t)",
+			req.Index, response.Shards.Successful, response.Shards.Total, response.TimedOut)
+	}
+	return result, err
 }
 
 // scopeAggregation descends an aggregation into the entry of a nested field the

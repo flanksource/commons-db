@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	opensearchinspect "github.com/flanksource/commons-db/inspect/opensearch"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/esdsl"
 )
@@ -30,15 +31,13 @@ func decodeOpenSearchBody(raw string) (map[string]any, error) {
 // nothing. Distinct fields stay ANDed, and two filters bound to the same backend
 // field (a column filter and a list param, say) merge into one clause.
 //
-// timeMappings carries the resolved mapping of each field a time filter bounds,
-// so its operands are spelled the way the index stores instants. A field absent
-// from it passes its operands through for OpenSearch to parse with the field's
-// own format.
+// mappings says how the index holds the fields selected on; nil takes every
+// field and operand as written.
 func applyOpenSearchFilters(
 	body map[string]any,
 	filters []query.ColumnFilterValue,
 	paramUses []esdsl.ParamUse,
-	timeMappings map[string]*esdsl.TimeFieldMapping,
+	mappings *openSearchFilterMappings,
 ) error {
 	effective, err := dedupeStructuralParams(filters, paramUses)
 	if err != nil {
@@ -47,7 +46,7 @@ func applyOpenSearchFilters(
 	if len(effective) == 0 {
 		return nil
 	}
-	includes, excludes, err := openSearchFilterClauses(effective, timeMappings)
+	includes, excludes, err := openSearchFilterClauses(effective, mappings)
 	if err != nil {
 		return err
 	}
@@ -100,7 +99,7 @@ func FilterOpenSearch(
 			return "", err
 		}
 	}
-	if err := applyOpenSearchFilters(decoded, active, nil, timeMappings); err != nil {
+	if err := applyOpenSearchFilters(decoded, active, nil, &openSearchFilterMappings{times: timeMappings}); err != nil {
 		return "", err
 	}
 	encoded, err := json.Marshal(decoded)
@@ -156,6 +155,9 @@ type openSearchFieldFilter struct {
 	// timeMapping is how the index stores the field's instants, when a time
 	// filter bounds it and the caller resolved it.
 	timeMapping *esdsl.TimeFieldMapping
+	// analyzed says the index holds the field only as words, so a value is
+	// matched as a phrase: a term would never find one of several words.
+	analyzed bool
 	// kind is the grammar the field was first filtered under, so a second
 	// filter that reads it differently is refused rather than half-applied.
 	kind query.ColumnFilterKind
@@ -174,7 +176,7 @@ type openSearchScope struct {
 	order  []string
 	fields map[string]*openSearchFieldFilter
 
-	timeMappings map[string]*esdsl.TimeFieldMapping
+	mappings *openSearchFilterMappings
 }
 
 // scopeKey identifies the compilation context a selection belongs to. The where
@@ -198,7 +200,7 @@ func scopeKey(filter query.ColumnFilterValue) string {
 // must_not clause, whatever kind it was selected under.
 func openSearchFilterClauses(
 	filters []query.ColumnFilterValue,
-	timeMappings map[string]*esdsl.TimeFieldMapping,
+	mappings *openSearchFilterMappings,
 ) (includes, excludes []any, err error) {
 	order := make([]string, 0, len(filters))
 	scopes := make(map[string]*openSearchScope, len(filters))
@@ -207,10 +209,10 @@ func openSearchFilterClauses(
 		scope, seen := scopes[key]
 		if !seen {
 			scope = &openSearchScope{
-				nested:       filter.Nested,
-				where:        filter.Where,
-				fields:       make(map[string]*openSearchFieldFilter),
-				timeMappings: timeMappings,
+				nested:   filter.Nested,
+				where:    filter.Where,
+				fields:   make(map[string]*openSearchFieldFilter),
+				mappings: mappings,
 			}
 			scopes[key] = scope
 			order = append(order, key)
@@ -234,9 +236,10 @@ func (s *openSearchScope) add(filter query.ColumnFilterValue) error {
 	if s.nested != "" && !strings.HasPrefix(filter.Field, s.nested+".") {
 		return fmt.Errorf("field %q is not inside nested %q", filter.Field, s.nested)
 	}
+	filter.Field = s.mappings.exact(filter)
 	accumulated, seen := s.fields[filter.Field]
 	if !seen {
-		accumulated = &openSearchFieldFilter{field: filter.Field, kind: filter.Kind, timeMapping: s.timeMappings[filter.Field]}
+		accumulated = &openSearchFieldFilter{field: filter.Field, kind: filter.Kind, timeMapping: s.mappings.time(filter.Field), analyzed: s.mappings.analyzed(filter.Field)}
 		s.fields[filter.Field] = accumulated
 		s.order = append(s.order, filter.Field)
 	}
@@ -351,10 +354,10 @@ func (f *openSearchFieldFilter) narrow(next *query.FilterRange) error {
 
 func (f *openSearchFieldFilter) clauses() (includes, excludes []any, err error) {
 	if len(f.terms) > 0 {
-		includes = append(includes, esdsl.TermsClause(f.field, f.terms))
+		includes = append(includes, f.anyOf(f.terms))
 	}
 	if len(f.exclude) > 0 {
-		excludes = append(excludes, esdsl.TermsClause(f.field, f.exclude))
+		excludes = append(excludes, f.anyOf(f.exclude))
 	}
 	for _, needle := range f.match {
 		includes = append(includes, map[string]any{"match": map[string]any{f.field: needle}})
@@ -397,6 +400,48 @@ func (f *openSearchFieldFilter) clauses() (includes, excludes []any, err error) 
 		includes = append(includes, esdsl.TermClause(f.field, *f.boolean))
 	}
 	return includes, excludes, nil
+}
+
+// anyOf matches a document holding any of values.
+func (f *openSearchFieldFilter) anyOf(values []any) map[string]any {
+	if !f.analyzed {
+		return esdsl.TermsClause(f.field, values)
+	}
+	phrases := make([]any, 0, len(values))
+	for _, value := range values {
+		phrases = append(phrases, map[string]any{"match_phrase": map[string]any{f.field: value}})
+	}
+	return map[string]any{"bool": map[string]any{"should": phrases, "minimum_should_match": 1}}
+}
+
+// openSearchFilterMappings is how the index maps the fields being filtered.
+type openSearchFilterMappings struct {
+	// times maps each field a time filter bounds, so its operands are spelled
+	// the way the index stores instants. A field absent from it passes its
+	// operands through for OpenSearch to parse with the field's own format.
+	times  map[string]*esdsl.TimeFieldMapping
+	fields opensearchinspect.FieldSet
+}
+
+// exact is the field a filter compares: the one holding whole values when it
+// selects them, else its own.
+func (m *openSearchFilterMappings) exact(filter query.ColumnFilterValue) string {
+	if m == nil || filter.Kind.CompilesAs() != query.ColumnFilterKindTerms {
+		return filter.Field
+	}
+	field, _ := m.fields.Exact(filter.Field)
+	return field
+}
+
+func (m *openSearchFilterMappings) time(field string) *esdsl.TimeFieldMapping {
+	if m == nil {
+		return nil
+	}
+	return m.times[field]
+}
+
+func (m *openSearchFilterMappings) analyzed(field string) bool {
+	return m != nil && m.fields.Analyzed(field)
 }
 
 // rangeEdge renders one side of the field's range. A time bound on a field

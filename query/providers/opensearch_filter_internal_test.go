@@ -221,7 +221,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 				Range: bounded(
 					&query.FilterBound{Value: "2026-11-22", Inclusive: true},
 					&query.FilterBound{Value: "2026-11-23", Inclusive: true}),
-			}}, nil, map[string]*esdsl.TimeFieldMapping{"startTimeMillis": {Type: "date", Format: "epoch_millis"}})).To(Succeed())
+			}}, nil, &openSearchFilterMappings{times: map[string]*esdsl.TimeFieldMapping{"startTimeMillis": {Type: "date", Format: "epoch_millis"}}})).To(Succeed())
 
 			Expect(body["query"].(map[string]any)["bool"].(map[string]any)["filter"]).To(Equal([]any{
 				map[string]any{"match_all": map[string]any{}},
@@ -236,7 +236,7 @@ var _ = Describe("applyOpenSearchFilters", func() {
 			err := applyOpenSearchFilters(baseBody(), []query.ColumnFilterValue{{
 				Field: "startTimeMillis", Kind: query.ColumnFilterKindTime,
 				Range: bounded(&query.FilterBound{Value: "2026-11-22", Inclusive: true}, nil),
-			}}, nil, map[string]*esdsl.TimeFieldMapping{"startTimeMillis": {Type: "date", Format: "yyyy-MM-dd"}})
+			}}, nil, &openSearchFilterMappings{times: map[string]*esdsl.TimeFieldMapping{"startTimeMillis": {Type: "date", Format: "yyyy-MM-dd"}}})
 
 			Expect(err).To(MatchError(ContainSubstring(`field "startTimeMillis"`)))
 		})

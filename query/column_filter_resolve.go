@@ -22,6 +22,7 @@ type FilterValueLookupRequest struct {
 	Search     string
 	Limit      int
 	Inspection InspectionOptions
+	FilterValueScope
 }
 
 type cachedFilterValues struct {
@@ -176,6 +177,9 @@ func LookupFilterValues(ctx context.Context, request FilterValueLookupRequest) (
 	if len(lookup.Binding.Options) > 0 {
 		return enumeratedFilterOptions(lookup.Binding.Options, lookup.Search)
 	}
+	if (request.Latest || request.Where != nil) && profile.Provider.Type != "opentelemetry" {
+		return nil, nil, fmt.Errorf("provider %q cannot list the values of a scoped span search", profile.Provider.Type)
+	}
 	provider, err := GetProvider(profile.Provider.Type)
 	if err != nil {
 		return nil, nil, err
@@ -210,7 +214,7 @@ func profileFilterValueSearch(profile Profile, request FilterValueLookupRequest)
 	if binding.Limit > 0 && (limit <= 0 || binding.Limit < limit) {
 		limit = binding.Limit
 	}
-	return FilterValueSearch{Binding: binding, Search: request.Search, Limit: limit}, nil
+	return FilterValueSearch{Binding: binding, Search: request.Search, Limit: limit, FilterValueScope: request.FilterValueScope}, nil
 }
 
 func enumeratedFilterOptions(values []string, search string) ([]FilterOption, *Total, error) {
@@ -238,7 +242,22 @@ func siblingFilters(filters []ColumnFilterValue, key string) []ColumnFilterValue
 	return siblings
 }
 
+func lookupFilterValues(ctx context.Context, provider FilterLookupProvider, req ProviderRequest, lookup FilterValueSearch) ([]FilterOption, *Total, error) {
+	ctx, req, operation, err := prepareConnectionOperation(ctx, req)
+	if err != nil {
+		return nil, nil, err
+	}
+	options, total, err := provider.LookupFilterValues(ctx, req, lookup)
+	operation.Finish(len(options), err)
+	return options, total, err
+}
+
 func lookupCachedFilterValues(ctx context.Context, provider FilterLookupProvider, req ProviderRequest, lookup FilterValueSearch) ([]FilterOption, *Total, error) {
+	// The newest values are asked for because they change, and take as long as
+	// the caller allows rather than the cache's fill timeout.
+	if lookup.Latest {
+		return lookupFilterValues(ctx, provider, req, lookup)
+	}
 	key := lookup.Binding.Key
 	capabilities, err := filterValueCapabilityFingerprint(ctx, req, lookup.Binding)
 	if err != nil {
@@ -257,12 +276,7 @@ func lookupCachedFilterValues(ctx context.Context, provider FilterLookupProvider
 	result, err := filterValueCache.Get(ctx, inspect.GetOptions[cachedFilterValues]{
 		Key: cacheKey, Refresh: req.Inspection.Refresh,
 		Load: func(fillContext stdcontext.Context) (cachedFilterValues, error) {
-			lookupContext, lookupRequest, operation, err := prepareConnectionOperation(ctx.Wrap(fillContext), req)
-			if err != nil {
-				return cachedFilterValues{}, err
-			}
-			options, total, err := provider.LookupFilterValues(lookupContext, lookupRequest, lookup)
-			operation.Finish(len(options), err)
+			options, total, err := lookupFilterValues(ctx.Wrap(fillContext), provider, req, lookup)
 			return cachedFilterValues{Options: options, Total: total}, err
 		},
 	})
@@ -320,6 +334,7 @@ func filterValueCacheKey(identity filterValueCacheIdentity, req ProviderRequest,
 		Binding          ColumnFilterBinding
 		Search           string
 		Limit            int
+		Scope            FilterValueScope
 	}{
 		Identity: identity.Connection, ProviderIdentity: identity.Provider, Capabilities: identity.Capabilities,
 		Provider: req.Provider, Query: req.Query, QueryArgs: req.QueryArgs,
@@ -328,6 +343,7 @@ func filterValueCacheKey(identity filterValueCacheIdentity, req ProviderRequest,
 		Options:          req.Options, Params: req.Params, ParamRoles: req.ParamRoles,
 		TemplatedParams: req.TemplatedParams, Filters: req.Filters, Labels: req.Labels,
 		Binding: lookup.Binding, Search: lookup.Search, Limit: lookup.Limit,
+		Scope: lookup.FilterValueScope,
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode filter value cache key: %w", err)

@@ -8,8 +8,8 @@ import (
 
 	"github.com/flanksource/commons-db/connection/store"
 	dbcontext "github.com/flanksource/commons-db/context"
-	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/otel/span"
+	"github.com/flanksource/commons-db/query"
 )
 
 var ErrTraceNotFound = errors.New("trace not found")
@@ -68,21 +68,21 @@ type Summary struct {
 type SearchResult struct {
 	Traces []Summary `json:"traces"`
 	Total  int       `json:"total"`
-	// Services are those of every trace in the window.
+	// Services are those of the spans in the window and of the traces read.
 	Services []string `json:"services"`
 	// RootOperations count the traces in the window that pass every filter
 	// but the operation and span-count ones, by root operation.
 	RootOperations []OperationStats `json:"rootOperations"`
 	// Attributes suggest values of those traces' root spans, most frequent first.
 	Attributes []AttributeCount `json:"attributes"`
-	// Truncated is set when the attribute filter stopped at its span limit, so
-	// older candidate traces were never checked and the result may miss them.
+	// Truncated is set when the search stopped at its span limit, so older
+	// candidate traces were never checked and the result may miss them.
 	Truncated *Truncation `json:"truncated,omitempty"`
 }
 
-// Truncation is how far the any-span attribute filter got before its span limit.
+// Truncation is how far a search got before its span limit.
 type Truncation struct {
-	// SpanLimit is the most spans the filter loads for one search.
+	// SpanLimit is the most spans loaded for one search.
 	SpanLimit int `json:"spanLimit"`
 	// CheckedTraces of CandidateTraces, newest first, had their spans checked.
 	CheckedTraces   int `json:"checkedTraces"`
@@ -110,13 +110,14 @@ type Detail struct {
 	MissingParents []string `json:"missingParents"`
 }
 
-// Service searches the spans of an OpenSearch or opentelemetry connection,
-// or those Read returns.
+// Service searches the spans of a profile, of an OpenSearch or opentelemetry
+// connection, or those Read returns.
 type Service struct {
 	Connections *store.Store
-	// Resolve is the connection a source names and the context it is read in,
-	// for a host whose connections Connections does not hold.
-	Resolve func(context.Context, string) (dbcontext.Context, *models.Connection, error)
+	// Profile is the opentelemetry profile a request searches and the context it
+	// is read in. Its search and hidden params hold every read to the spans they
+	// admit: a trace with none is neither found nor opened.
+	Profile func(context.Context, Request) (dbcontext.Context, query.Profile, error)
 	// Read replaces the connection read with a host's own spans, which a search
 	// then filters in memory. Exactly one of o.Traces or o.IDs is set per call.
 	// With o.Traces it returns every span of every trace that has a span

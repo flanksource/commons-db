@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -80,6 +81,11 @@ type jaegerIndex struct {
 	docs    []map[string]any
 	mu      sync.Mutex
 	queries []any
+	// reads are the queries among them that returned span documents.
+	reads []any
+	// delay holds every answer back; failedShards is reported in each.
+	delay        time.Duration
+	failedShards int
 }
 
 func (x *jaegerIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -93,10 +99,19 @@ func (x *jaegerIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var body map[string]any
 	Expect(json.NewDecoder(r.Body).Decode(&body)).To(Succeed())
+	time.Sleep(x.delay)
+	shards := map[string]any{"total": 5, "successful": 5 - x.failedShards, "failed": x.failedShards}
+	if aggs, ok := body["aggregations"].(map[string]any); ok {
+		x.mu.Lock()
+		x.queries = append(x.queries, body["query"])
+		x.mu.Unlock()
+		Expect(json.NewEncoder(w).Encode(map[string]any{"took": 1, "_shards": shards, "hits": map[string]any{"hits": []any{}}, "aggregations": x.aggregate(aggs, body["query"])})).To(Succeed())
+		return
+	}
 	hits := []any{}
 	if body["search_after"] == nil {
 		x.mu.Lock()
-		x.queries = append(x.queries, body["query"])
+		x.queries, x.reads = append(x.queries, body["query"]), append(x.reads, body["query"])
 		x.mu.Unlock()
 		for _, doc := range x.docs {
 			if matches(body["query"].(map[string]any), doc) {
@@ -105,6 +120,82 @@ func (x *jaegerIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	Expect(json.NewEncoder(w).Encode(map[string]any{"took": 1, "hits": map[string]any{"total": map[string]any{"value": len(hits), "relation": "eq"}, "hits": hits}})).To(Succeed())
+}
+
+// aggregate answers a value lookup over the documents query matches: a field's
+// values with their counts, by count or newest document first, and how many.
+func (x *jaegerIndex) aggregate(aggs map[string]any, query any) map[string]any {
+	values := aggs["__clicky_values"].(map[string]any)
+	terms := values["terms"].(map[string]any)
+	field, size := terms["field"].(string), int(terms["size"].(float64))
+	clock := ""
+	if terms["order"] != nil {
+		clock = values["aggregations"].(map[string]any)["__clicky_latest"].(map[string]any)["max"].(map[string]any)["field"].(string)
+	}
+	counts, latest := map[string]int{}, map[string]float64{}
+	for _, doc := range x.docs {
+		if query != nil && !matches(query.(map[string]any), doc) {
+			continue
+		}
+		value := lookup(doc, field).(string)
+		counts[value]++
+		if clock != "" {
+			latest[value] = max(latest[value], lookup(doc, clock).(float64))
+		}
+	}
+	buckets := []any{}
+	for _, value := range slices.SortedFunc(maps.Keys(counts), func(a, b string) int {
+		if clock != "" {
+			return cmp.Or(cmp.Compare(latest[b], latest[a]), cmp.Compare(a, b))
+		}
+		return cmp.Or(cmp.Compare(counts[b], counts[a]), cmp.Compare(a, b))
+	}) {
+		if len(buckets) < size {
+			buckets = append(buckets, map[string]any{"key": value, "doc_count": counts[value]})
+		}
+	}
+	return map[string]any{"__clicky_values": map[string]any{"buckets": buckets}, "__clicky_total": map[string]any{"value": len(counts)}}
+}
+
+// conjuncts is every clause a query requires of one document, but its window.
+func conjuncts(query any) []string {
+	clause := query.(map[string]any)
+	if body, ok := clause["bool"].(map[string]any); ok && body["should"] == nil && body["must_not"] == nil {
+		result := []string{}
+		for _, child := range body["filter"].([]any) {
+			result = append(result, conjuncts(child)...)
+		}
+		return result
+	}
+	if clause["range"] != nil || clause["match_all"] != nil {
+		return nil
+	}
+	return []string{toJSON(clause)}
+}
+
+// traceSearches is what each lookup of traces by their first span required.
+func traceSearches(index *jaegerIndex) [][]string {
+	result := [][]string{}
+	for _, query := range index.queries {
+		if clauses := conjuncts(query); len(clauses) > 0 && !strings.Contains(clauses[0], `{"traceID":[`) {
+			result = append(result, clauses)
+		}
+	}
+	return result
+}
+
+// readTraces is the trace IDs the one read of spans asked for.
+func readTraces(index *jaegerIndex) []string {
+	Expect(index.reads).To(HaveLen(1))
+	clauses := conjuncts(index.reads[0])
+	Expect(clauses).To(HaveLen(1))
+	var clause struct {
+		Terms struct {
+			TraceID []string `json:"traceID"`
+		} `json:"terms"`
+	}
+	Expect(json.Unmarshal([]byte(clauses[0]), &clause)).To(Succeed())
+	return clause.Terms.TraceID
 }
 
 func matches(clause map[string]any, doc map[string]any) bool {
@@ -225,15 +316,6 @@ func jaegerService(index *jaegerIndex, properties types.JSONStringMap) Service {
 	return Service{Connections: catalog}
 }
 
-// narrowedQuery is the condition a narrowing read pushed beside the trace IDs
-// it asks of, which it checks are ids.
-func narrowedQuery(query any, ids ...string) string {
-	filters := query.(map[string]any)["bool"].(map[string]any)["filter"].([]any)
-	Expect(filters).To(HaveLen(2), toJSON(query))
-	Expect(toJSON(filters[1])).To(MatchJSON(toJSON(map[string]any{"terms": map[string]any{"traceID": ids}})))
-	return toJSON(filters[0])
-}
-
 var _ = Describe("OpenSearch trace pushdown", func() {
 	const plan = "oipa.plan.guid"
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
@@ -245,14 +327,13 @@ var _ = Describe("OpenSearch trace pushdown", func() {
 		return `{"bool":{"minimum_should_match":1,"should":[` + span + `,` + resource + `]}}`
 	}
 
-	DescribeTable("pushes an included attribute into the read narrowing the window's traces through the index's tag shape", func(expr string, mapping map[string]string, expected string) {
+	DescribeTable("finds the traces with an included attribute through the index's tag shape", func(expr string, mapping map[string]string, expected string) {
 		index := &jaegerIndex{mapping: mapping, docs: []map[string]any{jaegerSpan("trace-a", "a-root", "", "oipa", at, plan, "X")}}
 		request := window
 		request.Attributes = Modes{expr: Include}
 		_, err := jaegerService(index, nil).Search(context.Background(), request)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(len(index.queries)).To(BeNumerically(">=", 2))
-		Expect(narrowedQuery(index.queries[1], "trace-a")).To(MatchJSON(expected))
+		Expect(traceSearches(index)).To(HaveExactElements(HaveExactElements(MatchJSON(expected))))
 	},
 		Entry("key=value as a nested term", plan+"=X", mappingOf(nestedTags),
 			either(nestedTag("tags", `,{"term":{"tags.value":"X"}}`), nestedTag("process.tags", `,{"term":{"process.tags.value":"X"}}`))),
@@ -277,12 +358,11 @@ var _ = Describe("OpenSearch trace pushdown", func() {
 		request.Attributes = Modes{plan + "=A": Include, plan + "=B": Include, "oipa.rule.name": Exclude, "oipa.outcome=*ed": Include}
 		_, err := jaegerService(index, nil).Search(context.Background(), request)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(index.queries).To(HaveLen(3))
-		Expect(narrowedQuery(index.queries[1], "trace-a")).To(MatchJSON(`{"bool":{"minimum_should_match":1,"should":[` +
+		Expect(traceSearches(index)).To(HaveExactElements(HaveExactElements(MatchJSON(`{"bool":{"minimum_should_match":1,"should":[` +
 			strings.Join([]string{
 				nestedTag("tags", `,{"term":{"tags.value":"A"}}`), nestedTag("process.tags", `,{"term":{"process.tags.value":"A"}}`),
 				nestedTag("tags", `,{"term":{"tags.value":"B"}}`), nestedTag("process.tags", `,{"term":{"process.tags.value":"B"}}`),
-			}, ",") + `]}}`))
+			}, ",") + `]}}`))))
 	})
 
 	It("leaves the by-trace-ID read unchanged", func() {
@@ -295,14 +375,13 @@ var _ = Describe("OpenSearch trace pushdown", func() {
 		Expect(toJSON(index.queries)).To(MatchJSON(`[{"terms":{"traceID":["trace-a"]}}]`))
 	})
 
-	It("finds traces whose spans meet different keys and services by narrowing one read at a time", func() {
+	It("finds traces with one span that meets every included key and service, and reads them whole", func() {
 		index := &jaegerIndex{mapping: mappingOf(nestedTags), docs: []map[string]any{
-			jaegerSpan("trace-a", "a-root", "", "oipa", at, plan, "X"),
-			jaegerSpan("trace-a", "a-rule", "a-root", "rules", at.Add(time.Millisecond), "oipa.rule.name", "Premium"),
+			jaegerSpan("trace-a", "a-root", "", "oipa", at),
+			jaegerSpan("trace-a", "a-rule", "a-root", "rules", at.Add(time.Millisecond), plan, "X", "oipa.rule.name", "Premium"),
 			jaegerSpan("trace-a", "a-jdbc", "a-root", "db", at.Add(2*time.Millisecond)),
 			jaegerSpan("trace-b", "b-root", "", "oipa", at, plan, "X"),
-			jaegerSpan("trace-c", "c-root", "", "oipa", at, plan, "Y"),
-			jaegerSpan("trace-c", "c-rule", "c-root", "rules", at.Add(time.Millisecond), "oipa.rule.name", "Premium"),
+			jaegerSpan("trace-b", "b-rule", "b-root", "rules", at.Add(time.Millisecond), "oipa.rule.name", "Premium"),
 		}}
 		request := window
 		request.Attributes = Modes{plan + "=X": Include, "oipa.rule.name=Prem*": Include}
@@ -311,18 +390,59 @@ var _ = Describe("OpenSearch trace pushdown", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Traces).To(HaveExactElements(And(HaveField("TraceID", "trace-a"), HaveField("SpanCount", 3))))
 		Expect(result.Services).To(Equal([]string{"db", "oipa", "rules"}))
-		// The window read, one narrowing read per key and the services, the
-		// full read of the one trace left, then the services the rest add.
-		Expect(index.queries).To(HaveLen(6))
-		Expect(toJSON(index.queries[0])).To(And(ContainSubstring(`"range"`), Not(ContainSubstring(`"terms"`))))
-		narrowedQuery(index.queries[1], "trace-a", "trace-b", "trace-c")
-		narrowedQuery(index.queries[2], "trace-a", "trace-b")
-		Expect(narrowedQuery(index.queries[3], "trace-a")).To(MatchJSON(`{"terms":{"process.serviceName":["rules"]}}`))
-		Expect(toJSON(index.queries[4])).To(MatchJSON(`{"terms":{"traceID":["trace-a"]}}`))
-		Expect(toJSON(index.queries[5])).To(MatchJSON(`{"bool":{"filter":[{"terms":{"traceID":["trace-b","trace-c"]}}],"must_not":[{"terms":{"process.serviceName":["db","oipa","rules"]}}]}}`))
+		Expect(traceSearches(index)).To(HaveExactElements(HaveLen(3)))
+		// The services, the matching traces, their sizes, then the only read.
+		Expect(index.queries).To(HaveLen(4))
+		Expect(readTraces(index)).To(HaveExactElements("trace-a"))
 	})
 
-	It("keeps a trace in the window whose filter span starts before it, and facets every trace in the window", func() {
+	It("reads no span of the traces a filter rules out, however many the window holds", func() {
+		index := &jaegerIndex{mapping: mappingOf(nestedTags), docs: []map[string]any{jaegerSpan("trace-wanted", "root", "", "oipa", at, plan, "X")}}
+		for i := range maxSearchSpans + 1 {
+			index.docs = append(index.docs, jaegerSpan("trace-other", fmt.Sprintf("other-%d", i), "", "elsewhere", at))
+		}
+		request := window
+		request.Attributes = Modes{plan + "=X": Include}
+		result, err := jaegerService(index, nil).Search(context.Background(), request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Traces).To(HaveExactElements(HaveField("TraceID", "trace-wanted")))
+		Expect(result.Truncated).To(BeNil())
+		Expect(readTraces(index)).To(HaveExactElements("trace-wanted"))
+	})
+
+	It("reads the newest traces that fit and says the rest were not checked", func() {
+		index := &jaegerIndex{mapping: mappingOf(nestedTags), docs: []map[string]any{
+			jaegerSpan("trace-old", "old", "", "web", at.Add(-time.Second)),
+			jaegerSpan("trace-new", "new", "", "web", at.Add(time.Second)),
+		}}
+		for i := range maxSearchSpans {
+			index.docs = append(index.docs, jaegerSpan("trace-big", fmt.Sprintf("big-%d", i), "", "web", at))
+		}
+		result, err := jaegerService(index, nil).Search(context.Background(), window)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Traces).To(HaveExactElements(HaveField("TraceID", "trace-new")))
+		Expect(result.Truncated).To(Equal(&Truncation{SpanLimit: maxSearchSpans, CheckedTraces: 1, CandidateTraces: 3}))
+	})
+
+	It("reports a read that ran out of time rather than an empty result", func() {
+		index := &jaegerIndex{mapping: mappingOf(nestedTags), docs: []map[string]any{jaegerSpan("trace-a", "a-root", "", "web", at)}}
+		service := jaegerService(index, nil)
+		_, err := service.Search(context.Background(), window)
+		Expect(err).NotTo(HaveOccurred())
+		index.delay = 200 * time.Millisecond
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		_, err = service.Search(ctx, window)
+		Expect(err).To(MatchError(context.DeadlineExceeded))
+	})
+
+	It("fails when some shards did not answer, as traces would be missing", func() {
+		index := &jaegerIndex{mapping: mappingOf(nestedTags), docs: []map[string]any{jaegerSpan("trace-a", "a-root", "", "web", at)}, failedShards: 2}
+		_, err := jaegerService(index, nil).Search(context.Background(), window)
+		Expect(err).To(MatchError(ContainSubstring("answered from only 3 of 5 shards")))
+	})
+
+	It("reads the spans of a trace outside the window, and facets the services in it", func() {
 		index := &jaegerIndex{mapping: mappingOf(nestedTags), docs: []map[string]any{
 			jaegerSpan("trace-x", "x-root", "", "checkout", at.Add(-2*time.Minute)),
 			jaegerSpan("trace-x", "x-db", "x-root", "db", at),
@@ -331,11 +451,11 @@ var _ = Describe("OpenSearch trace pushdown", func() {
 			jaegerSpan("trace-z", "z-bill", "z-root", "billing", at.Add(2*time.Minute)),
 		}}
 		request := window
-		request.Services = Modes{"checkout": Include}
+		request.Services = Modes{"db": Include}
 		result, err := jaegerService(index, nil).Search(context.Background(), request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Traces).To(HaveExactElements(And(HaveField("TraceID", "trace-x"), HaveField("SpanCount", 2))))
-		Expect(result.Services).To(Equal([]string{"billing", "checkout", "db", "inventory", "payments"}))
+		Expect(result.Services).To(Equal([]string{"checkout", "db", "inventory", "payments"}))
 	})
 
 	It("keeps a filter on the service.name normalization derives from the span's service in memory", func() {
@@ -348,8 +468,8 @@ var _ = Describe("OpenSearch trace pushdown", func() {
 		result, err := jaegerService(index, nil).Search(context.Background(), request)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Traces).To(HaveExactElements(HaveField("TraceID", "trace-a")))
-		// The window read and the full read of both traces: nothing narrowed.
-		Expect(index.queries).To(HaveLen(2))
+		// Nothing narrowed, so both traces are read.
+		Expect(readTraces(index)).To(ConsistOf("trace-a", "trace-b"))
 	})
 
 	It("reports the service the connection's span layout names, which a service filter matches", func() {
