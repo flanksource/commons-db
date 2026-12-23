@@ -144,13 +144,18 @@ func (s indexScratch) requireEntries(ctx context.Context, paths []string) error 
 	if len(paths) == 0 {
 		return nil
 	}
-	listed, err := s.run(ctx, nil, append([]string{"ls-files", "-z", "--cached", "--"}, paths...)...)
+	// The whole index is listed because naming the paths can exceed the
+	// length of a command line, and ls-files reads none from stdin.
+	listed, err := s.run(ctx, nil, "ls-files", "-z", "--cached")
 	if err != nil {
 		return err
 	}
-	entries := strings.Split(listed, "\x00")
+	entries := map[string]bool{}
+	for entry := range strings.SplitSeq(listed, "\x00") {
+		entries[entry] = true
+	}
 	for _, path := range paths {
-		if !slices.Contains(entries, path) {
+		if !entries[path] {
 			return fmt.Errorf("delete %s: no such file", path)
 		}
 	}
