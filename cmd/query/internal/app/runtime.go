@@ -8,6 +8,7 @@ import (
 	"github.com/flanksource/commons-db/cmd/query/profiles"
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/query/profilestore"
+	"github.com/flanksource/commons/logger"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"gorm.io/gorm"
 )
@@ -52,9 +53,10 @@ func (r *Runtime) SetDatabaseOptions(options DatabaseOptions) {
 	r.dbOptions = options
 }
 
-// EnsureDatabase opens the configured database once and rebinds the context and
-// profile store onto it. Connecting is deferred to the first caller that needs
-// it so `query --help` never starts PostgreSQL.
+// EnsureDatabase opens the configured database once and rebinds the context onto
+// it, and the profile store too when the database is a DSN. Connecting is
+// deferred to the first caller that needs it so `query --help` never starts
+// PostgreSQL.
 func (r *Runtime) EnsureDatabase(ctx context.Context) error {
 	r.mu.RLock()
 	options := r.dbOptions
@@ -71,7 +73,7 @@ func (r *Runtime) open(ctx context.Context, options DatabaseOptions) error {
 	if err != nil {
 		return err
 	}
-	store, err := profiles.NewDBStore(opened.gorm)
+	store, err := r.openProfileStore(ctx, options, opened.gorm)
 	if err != nil {
 		opened.pool.Close()
 		_ = opened.stop()
@@ -83,6 +85,34 @@ func (r *Runtime) open(ctx context.Context, options DatabaseOptions) error {
 	r.context = r.context.WithDB(opened.gorm, opened.pool).WithConnectionString(opened.dsn)
 	r.store = store
 	return nil
+}
+
+// openProfileStore keeps profiles in files on the embedded cluster, first moving
+// out any it still holds, and in the database a DSN names, which may be shared.
+func (r *Runtime) openProfileStore(ctx context.Context, options DatabaseOptions, db *gorm.DB) (profilestore.Store, error) {
+	database, err := profiles.NewDBStore(db)
+	if err != nil {
+		return nil, err
+	}
+	if !options.embedded() {
+		return database, nil
+	}
+	if options.ProfilesDir != "" {
+		files, err := profiles.NewFileStore(options.ProfilesDir)
+		if err != nil {
+			return nil, err
+		}
+		skipped, err := profiles.MoveToFiles(ctx, database, files)
+		if err != nil {
+			return nil, fmt.Errorf("move database profiles to %s: %w", files.Dir, err)
+		}
+		for _, reason := range skipped {
+			logger.Warnf("not moved: %v", reason)
+		}
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.store, nil
 }
 
 // Close releases what EnsureDatabase opened. Reused and KeepRunning clusters are
@@ -170,8 +200,9 @@ func (r *Runtime) SetProfileStore(store profilestore.Store) error {
 	return nil
 }
 
-// ProfileStore is the database-backed store whenever --db names one, and the
-// YAML file store otherwise.
+// ProfileStore is the YAML file store, unless --db is a DSN: then it is that
+// database. The configured database is opened either way, because running a
+// profile resolves its connection there.
 func (r *Runtime) ProfileStore() (profilestore.Store, error) {
 	r.mu.RLock()
 	enabled, connected := r.dbOptions.Enabled(), r.db != nil

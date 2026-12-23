@@ -48,12 +48,14 @@ func ResolveProfilesDir(args []string) string {
 	if value := os.Getenv("QUERY_PROFILES_DIR"); value != "" {
 		return value
 	}
-	return filepath.Join(resolveConfigDir(args), "profiles")
+	return configProfilesDir(resolveConfigDir(args))
 }
+
+func configProfilesDir(configDir string) string { return filepath.Join(configDir, "profiles") }
 
 // ResolveDBURL reads --db before cobra parses, because the profile store the
 // command tree is generated from has to exist first. An explicitly empty value
-// is not the same as an absent one: it selects the YAML file store.
+// is not the same as an absent one: it runs without a database.
 func ResolveDBURL(args []string) string {
 	if value, ok := stringFlag(args, "--db"); ok {
 		return value

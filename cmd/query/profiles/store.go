@@ -74,23 +74,61 @@ func Import(ctx context.Context, source profilestore.Store, target *DBStore) err
 }
 
 func (s *FileStore) List(context.Context) ([]query.Profile, error) {
+	files, err := s.files()
+	if err != nil {
+		return nil, err
+	}
+	profiles := make([]query.Profile, len(files))
+	for i := range files {
+		profiles[i] = files[i].profile
+	}
+	return profiles, nil
+}
+
+type profileFile struct {
+	path    string
+	profile query.Profile
+}
+
+func (s *FileStore) files() ([]profileFile, error) {
 	entries, err := os.ReadDir(s.Dir)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("read profiles dir %q: %w", s.Dir, err)
 	}
-	profiles := make([]query.Profile, 0, len(entries))
+	files := make([]profileFile, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !isYAML(entry.Name()) {
 			continue
 		}
-		profile, err := s.read(filepath.Join(s.Dir, entry.Name()))
+		path := filepath.Join(s.Dir, entry.Name())
+		profile, err := s.read(path)
 		if err != nil {
 			return nil, err
 		}
-		profiles = append(profiles, profile)
+		files = append(files, profileFile{path: path, profile: profile})
 	}
-	sort.Slice(profiles, func(i, j int) bool { return profiles[i].Name < profiles[j].Name })
-	return profiles, nil
+	sort.Slice(files, func(i, j int) bool { return files[i].profile.Name < files[j].profile.Name })
+	return files, nil
+}
+
+// path is the file holding the named profile, whatever its author called the
+// file, or the slug-named one a new profile is written to.
+func (s *FileStore) path(name string) (string, error) {
+	files, err := s.files()
+	if err != nil {
+		return "", err
+	}
+	slug := slugify(name)
+	path := filepath.Join(s.Dir, slug+".yaml")
+	for _, file := range files {
+		if file.profile.Name == name {
+			return file.path, nil
+		}
+		if slugify(file.profile.Name) == slug {
+			path = file.path
+		}
+	}
+	return path, nil
 }
 
 func (s *FileStore) Get(ctx context.Context, name string) (query.Profile, error) {
@@ -102,7 +140,11 @@ func (s *FileStore) Get(ctx context.Context, name string) (query.Profile, error)
 }
 
 func (s *FileStore) Save(_ context.Context, profile query.Profile) error {
-	name, slug, err := validateProfile(profile)
+	name, _, err := validateProfile(profile)
+	if err != nil {
+		return err
+	}
+	path, err := s.path(name)
 	if err != nil {
 		return err
 	}
@@ -113,7 +155,6 @@ func (s *FileStore) Save(_ context.Context, profile query.Profile) error {
 	if err := ensurePrivateDir(s.Dir); err != nil {
 		return fmt.Errorf("create profiles dir %q: %w", s.Dir, err)
 	}
-	path := filepath.Join(s.Dir, slug+".yaml")
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return fmt.Errorf("write profile %q: %w", name, err)
 	}
@@ -124,7 +165,10 @@ func (s *FileStore) Save(_ context.Context, profile query.Profile) error {
 }
 
 func (s *FileStore) Delete(_ context.Context, name string) error {
-	path := filepath.Join(s.Dir, slugify(name)+".yaml")
+	path, err := s.path(name)
+	if err != nil {
+		return err
+	}
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("delete profile %q: %w", name, err)
 	}

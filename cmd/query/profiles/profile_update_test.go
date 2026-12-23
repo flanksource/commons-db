@@ -99,6 +99,60 @@ var _ = Describe("profile updates", func() {
 		)
 	})
 
+	// A file dropped into the directory by hand is named by its author, so the
+	// store finds a profile by the name inside the file.
+	Describe("a file not named by its slug", func() {
+		var path string
+
+		BeforeEach(func() {
+			path = filepath.Join(store.Dir, "jms.incoming.yaml")
+			Expect(store.Save(ctx, sampleProfile("jms.incoming"))).To(Succeed())
+			Expect(os.Rename(filepath.Join(store.Dir, "jms-incoming.yaml"), path)).To(Succeed())
+		})
+
+		It("is saved and updated in place", func() {
+			saved := sampleProfile("jms.incoming")
+			saved.Query = "select saved"
+			Expect(store.Save(ctx, saved)).To(Succeed())
+			Expect(store.List(ctx)).To(Equal([]query.Profile{saved}))
+
+			updated := saved
+			updated.Query = "select updated"
+			Expect(store.Update(ctx, saved.Name, updated, profilestore.UpdateOptions{})).To(Succeed())
+			Expect(store.List(ctx)).To(Equal([]query.Profile{updated}))
+			Expect(path).To(BeAnExistingFile())
+		})
+
+		It("is removed by a rename and by a delete", func() {
+			renamed := sampleProfile("jms.received")
+			Expect(store.Update(ctx, "jms.incoming", renamed, profilestore.UpdateOptions{})).To(Succeed())
+			Expect(store.List(ctx)).To(Equal([]query.Profile{renamed}))
+			Expect(path).NotTo(BeAnExistingFile())
+
+			Expect(os.Rename(filepath.Join(store.Dir, "jms-received.yaml"), path)).To(Succeed())
+			Expect(store.Delete(ctx, "jms.received")).To(Succeed())
+			Expect(store.List(ctx)).To(BeEmpty())
+		})
+	})
+
+	It("keeps an importer's queryFile when the profile it imports is renamed", func() {
+		source := sampleProfile("Source")
+		Expect(store.Save(ctx, source)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(store.Dir, "long.sql"), []byte("select long"), 0o600)).To(Succeed())
+		dependent := sampleProfile("Dependent")
+		dependent.Imports, dependent.Query, dependent.QueryFile = []string{"Source"}, "", "long.sql"
+		dependent, err := dependent.ResolveQueryFile(store.Dir)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(store.Save(ctx, dependent)).To(Succeed())
+
+		renamed := source
+		renamed.Name = "Renamed"
+		Expect(store.Update(ctx, "Source", renamed, profilestore.UpdateOptions{})).To(Succeed())
+
+		dependent.Imports = []string{"Renamed"}
+		Expect(store.Get(ctx, "Dependent")).To(Equal(dependent))
+	})
+
 	It("passes explicit replacement through the update service without persisting it", func() {
 		source := sampleProfile("Source")
 		target := sampleProfile("Target")
