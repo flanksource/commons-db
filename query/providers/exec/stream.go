@@ -50,6 +50,9 @@ func (execProvider) PagesForRequest(ctx context.Context, req query.ProviderReque
 	if err := enabled(); err != nil {
 		return query.ErrorPage(err), true
 	}
+	if opts, err = requestOptions(ctx, req); err != nil {
+		return query.ErrorPage(err), true
+	}
 	return commandPages(ctx, opts, page), true
 }
 
