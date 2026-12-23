@@ -84,9 +84,9 @@ func Discover(options Discovery) (Definition, error) {
 		"trace_id": {"trace_id", "traceId", "traceID", "trace.id"}, "span_id": {"span_id", "spanId", "spanID", "span.id"},
 		"parent_id":   {"parent_id", "parentId", "parentID", "parentSpanId"},
 		"timestamp":   {"timestamp", "startedAt", "startTimeMillis", "@timestamp", "startTimeUnixNano", "startTime"},
-		"duration_ms": {"duration_ms", "durationMs", "durationNano", "duration_nano", "durationNanos", "duration"},
-		"service":     {"service", "service_name", "serviceName", "process.serviceName", "resource.attributes.service.name"},
-		"operation":   {"operation", "operation_name", "operationName", "name"}, "status": {"status.code", "status", "tag.otel@status_code", "otel.status_code", "tag.error", "error"},
+		"duration_ms": {"duration_ms", "durationMs", "durationNano", "duration_nano", "durationNanos", "durationInNanos", "span.duration.us", "duration"},
+		"service":     {"service", "service_name", "serviceName", "process.serviceName", "service.name", "resource.attributes.service.name"},
+		"operation":   {"operation", "operation_name", "operationName", "span.name", "name"}, "status": {"status.code", "status", "tag.otel@status_code", "otel.status_code", "tag.error", "error"},
 		"kind": {"kind", "span.kind", "tag.span@kind"},
 	}
 	for _, canonical := range core {
@@ -94,7 +94,7 @@ func Discover(options Discovery) (Definition, error) {
 			continue
 		}
 		for _, source := range candidates[canonical] {
-			if typ, ok := mapped[source]; ok {
+			if typ, ok := mapped[source]; ok && typ != "object" {
 				field := Field{Source: source, Type: typ}
 				if typ == "text" {
 					if mapped[source+".keyword"] == "keyword" {
@@ -105,6 +105,8 @@ func Discover(options Discovery) (Definition, error) {
 					switch source {
 					case "duration_ms", "durationMs":
 						field.Unit = "ms"
+					case "span.duration.us":
+						field.Unit = "us"
 					case "duration":
 						if mapped["spanID"] != "" {
 							field.Unit = "us"

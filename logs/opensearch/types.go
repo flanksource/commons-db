@@ -69,9 +69,18 @@ type HitsInfo struct {
 type Response struct {
 	Took         float64        `json:"took"`
 	TimedOut     bool           `json:"timed_out"`
+	Shards       ShardsInfo     `json:"_shards"`
 	Hits         HitsInfo       `json:"hits"`
 	ScrollID     string         `json:"_scroll_id,omitempty"`
 	Aggregations map[string]any `json:"aggregations,omitempty"`
+}
+
+// ShardsInfo is how many shards answered. OpenSearch answers with what the rest
+// hold when some fail, so a failure means the result is incomplete.
+type ShardsInfo struct {
+	Total      int `json:"total"`
+	Successful int `json:"successful"`
+	Failed     int `json:"failed"`
 }
 
 type SearchHit struct {

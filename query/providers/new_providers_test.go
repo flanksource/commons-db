@@ -52,7 +52,7 @@ var _ = Describe("opentelemetry provider", func() {
 				return
 			}
 			if strings.HasSuffix(r.URL.Path, "/_field_caps") {
-				Expect(r.URL.Query().Get("fields")).To(Equal("startTimeMillis"))
+				Expect(r.URL.Query().Get("fields")).To(BeElementOf("startTimeMillis", "process.serviceName,process.serviceName.keyword"))
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = fmt.Fprint(w, `{"fields":{"startTimeMillis":{"long":{"searchable":true,"aggregatable":true}}}}`)
 				return
@@ -123,7 +123,7 @@ var _ = Describe("opentelemetry provider", func() {
 				return
 			}
 			if strings.HasSuffix(r.URL.Path, "/_field_caps") {
-				Expect(r.URL.Query().Get("fields")).To(Equal("startTimeMillis"))
+				Expect(r.URL.Query().Get("fields")).To(BeElementOf("startTimeMillis", "duration,duration.keyword"))
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = fmt.Fprint(w, `{"fields":{"startTimeMillis":{"long":{"searchable":true,"aggregatable":true}}}}`)
 				return
@@ -224,6 +224,10 @@ var _ = Describe("opentelemetry provider", func() {
 				w.WriteHeader(http.StatusOK)
 				return
 			}
+			if strings.HasSuffix(r.URL.Path, "/_field_caps") {
+				_, _ = fmt.Fprint(w, `{"fields":{}}`)
+				return
+			}
 			Expect(json.NewDecoder(r.Body).Decode(&requestBody)).To(Succeed())
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprint(w, `{"hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}`)
@@ -262,6 +266,10 @@ var _ = Describe("opensearch column filtering", func() {
 				w.WriteHeader(http.StatusOK)
 				return
 			}
+			if strings.HasSuffix(r.URL.Path, "/_field_caps") {
+				_, _ = fmt.Fprint(w, `{"fields":{}}`)
+				return
+			}
 			Expect(json.NewDecoder(r.Body).Decode(&requestBody)).To(Succeed())
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprint(w, `{"hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}`)
@@ -296,6 +304,10 @@ var _ = Describe("opensearch column filtering", func() {
 			}
 			if r.Method == http.MethodHead {
 				w.WriteHeader(http.StatusOK)
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/_field_caps") {
+				_, _ = fmt.Fprint(w, `{"fields":{}}`)
 				return
 			}
 			Expect(json.NewDecoder(r.Body).Decode(&requestBody)).To(Succeed())

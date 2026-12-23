@@ -341,7 +341,7 @@ var _ = Describe("opensearch structured search", func() {
 			map[string]any{"@timestamp": map[string]any{"order": "desc"}},
 			map[string]any{"_id": map[string]any{"order": "asc"}},
 		}))
-		Expect(capture.fieldCaps).To(BeZero(), "a search without time-role params must not inspect mappings")
+		Expect(capture.fieldMappings).To(BeZero(), "a search without time-role params must not read date formats")
 	})
 
 	It("binds parameters structurally and folds the time range onto the time field", func() {
@@ -369,8 +369,8 @@ var _ = Describe("opensearch structured search", func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		Expect(capture.size).To(Equal("75"))
-		Expect(capture.fieldCaps).To(Equal(1))
-		Expect(capture.fieldName).To(Equal("@timestamp"))
+		Expect(capture.fieldCaps).To(Equal(2), "one for the time field's format, one for the field compared exactly")
+		Expect(capture.fieldName).To(Equal("service,service.keyword"))
 		Expect(capture.body["query"]).To(Equal(map[string]any{"bool": map[string]any{
 			"filter": []any{
 				map[string]any{"term": map[string]any{"service": "prod-api"}},

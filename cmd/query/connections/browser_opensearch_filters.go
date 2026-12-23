@@ -148,9 +148,9 @@ func openSearchColumnFilter(
 	// the un-analyzed sibling the mapping keeps beside it — the column keeps its
 	// own name while the aggregation and the term clause run on the sibling.
 	// Without one there is nothing to enumerate, so it is matched instead.
-	if sibling, ok := fields[name+".keyword"]; ok && sibling.Aggregatable {
+	if exact, listable := opensearchinspect.FieldSet(fields).Exact(name); listable {
 		return &query.ColumnFilterDef{
-			Kind: query.ColumnFilterKindTerms, Field: sibling.Name, Nested: nested,
+			Kind: query.ColumnFilterKindTerms, Field: exact, Nested: nested,
 		}
 	}
 	return &query.ColumnFilterDef{Kind: query.ColumnFilterKindText, Nested: nested}

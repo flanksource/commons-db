@@ -80,7 +80,7 @@ var _ = Describe("OpenTelemetry filter targets through span row pre-processing",
 			Expect(err).ToNot(HaveOccurred())
 			options := OpenTelemetryOptions{}
 			options.withDefaults()
-			request, err := buildOpenTelemetryRequest(query.ProviderRequest{Filters: filters}, options, openSearchPage{}, nil)
+			request, err := buildOpenTelemetryRequest(query.ProviderRequest{Filters: filters}, options, openSearchPage{}, openSearchMappings{})
 			Expect(err).ToNot(HaveOccurred())
 
 			compiled := request.body["query"].(map[string]any)["bool"].(map[string]any)
@@ -102,7 +102,7 @@ var _ = Describe("OpenTelemetry filter targets through span row pre-processing",
 
 			options := OpenTelemetryOptions{Format: "jaeger"}
 			options.withDefaults()
-			request, err := buildOpenTelemetryRequest(query.ProviderRequest{Options: jaeger, Order: order}, options, openSearchPage{}, nil)
+			request, err := buildOpenTelemetryRequest(query.ProviderRequest{Options: jaeger, Order: order}, options, openSearchPage{}, openSearchMappings{})
 			Expect(err).ToNot(HaveOccurred())
 			encoded, err := json.Marshal(request.body["sort"])
 			Expect(err).ToNot(HaveOccurred())

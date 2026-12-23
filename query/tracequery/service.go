@@ -9,7 +9,20 @@ import (
 	"github.com/flanksource/commons-db/models"
 )
 
-const maxSpans = 100000
+const (
+	maxSpans = 100000
+	// maxSearchSpans is the most spans an OpenSearch search reads to list
+	// traces, few enough to answer within handlerTimeout.
+	maxSearchSpans = 5000
+	// maxCandidateTraces is the most matching traces one search names.
+	maxCandidateTraces = 10000
+	// maxServices is the most services a search offers as filters.
+	maxServices = 1000
+	// traceSlack is how far outside a search's window the spans of its traces
+	// are read. Spans are indexed by day, so an open read would search every
+	// day kept for traces that ran within this one.
+	traceSlack = 24 * time.Hour
+)
 
 func (s Service) Sources() ([]Source, error) {
 	if s.Connections == nil {
@@ -45,11 +58,11 @@ func (s Service) Search(ctx context.Context, r Request) (SearchResult, error) {
 		return SearchResult{}, fmt.Errorf("summaries need a host Read to load spans by ID")
 	}
 	if s.Read == nil {
-		queryContext, c, err := s.connection(ctx, r.Source)
+		source, err := s.source(ctx, r)
 		if err != nil {
 			return SearchResult{}, err
 		}
-		return SearchOpenSearch(queryContext, r, c)
+		return source.search(r)
 	}
 	if s.Summaries != nil {
 		return s.searchHostSummaries(ctx, r)
@@ -77,31 +90,34 @@ func (s Service) Trace(ctx context.Context, r Request, id string) (Detail, error
 	return Trace(spans, id)
 }
 
-func (s Service) connection(ctx context.Context, source string) (dbcontext.Context, *models.Connection, error) {
-	if source == "" {
-		return dbcontext.Context{}, nil, fmt.Errorf("source is required")
+// source is the span profile r is searched in: the host's, or one over the
+// connection r names.
+func (s Service) source(ctx context.Context, r Request) (profileSource, error) {
+	if r.Source == "" {
+		return profileSource{}, fmt.Errorf("source is required")
 	}
-	var (
-		queryContext dbcontext.Context
-		c            *models.Connection
-		err          error
-	)
-	switch {
-	case s.Resolve != nil:
-		queryContext, c, err = s.Resolve(ctx, source)
-	case s.Connections != nil:
-		queryContext = s.Connections.Attach(dbcontext.NewContext(ctx))
-		c, err = s.Connections.ResolveConnection(dbcontext.NewContext(ctx), source)
-	default:
-		return dbcontext.Context{}, nil, fmt.Errorf("trace source catalog is not configured")
+	if s.Profile != nil {
+		queryContext, profile, err := s.Profile(ctx, r)
+		if err != nil {
+			return profileSource{}, err
+		}
+		return newProfileSource(queryContext, profile)
 	}
+	if s.Connections == nil {
+		return profileSource{}, fmt.Errorf("trace source catalog is not configured")
+	}
+	c, err := s.Connections.ResolveConnection(dbcontext.NewContext(ctx), r.Source)
 	if err != nil {
-		return dbcontext.Context{}, nil, err
+		return profileSource{}, err
 	}
 	if c == nil {
-		return dbcontext.Context{}, nil, fmt.Errorf("source connection %q not found", source)
+		return profileSource{}, fmt.Errorf("source connection %q not found", r.Source)
 	}
-	return queryContext, c, nil
+	profile, err := ConnectionProfile(c, r)
+	if err != nil {
+		return profileSource{}, err
+	}
+	return newProfileSource(s.Connections.Attach(dbcontext.NewContext(ctx)), profile)
 }
 
 // ReadSpans reads the spans o selects, without assembling a search. Without a
@@ -116,11 +132,20 @@ func (s Service) ReadSpans(ctx context.Context, r Request, o ReadOptions) ([]Spa
 	if o.Traces {
 		return nil, fmt.Errorf("reading whole traces by window requires a host Read")
 	}
-	queryContext, c, err := s.connection(ctx, r.Source)
+	source, err := s.source(ctx, r)
 	if err != nil {
 		return nil, err
 	}
-	return ReadOpenSearch(queryContext, r, c, o.IDs)
+	for _, id := range o.IDs {
+		held, err := source.holds(id)
+		if err != nil {
+			return nil, err
+		}
+		if !held {
+			return nil, fmt.Errorf("%w: %s", ErrTraceNotFound, id)
+		}
+	}
+	return source.spans(o.IDs, r.From, r.Until)
 }
 
 func (r Request) window(now time.Time) (Request, error) {

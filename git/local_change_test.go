@@ -46,6 +46,25 @@ var _ = Describe("CherryPickLocal", func() {
 		Expect(*conflictErr).To(Equal(git.CherryPickConflictError{Commit: conflict, Files: []string{"README.md"}}))
 	})
 
+	It("reports conflicted files by their exact names", func(ctx SpecContext) {
+		names := []string{" padded.txt", "café.txt", "new\nline.txt", `say "hi".txt`}
+		commit := func(branch, from string) string {
+			gitFixture(fixture.work(), "checkout", "-q", "-B", branch, from)
+			for _, name := range names {
+				writeFixtureFile(fixture.work(), name, branch+"\n")
+			}
+			return fixture.commitOn(fixtureCommit{Branch: branch, Path: branch + ".txt", Content: "x\n", Message: branch})
+		}
+		options := pick(commit("theirs", fixture.First))
+		options.Base = commit("ours", fixture.First)
+
+		_, err := git.CherryPickLocal(ctx, options)
+
+		conflict, ok := errors.AsType[*git.CherryPickConflictError](err)
+		Expect(ok).To(BeTrue(), "%v", err)
+		Expect(*conflict).To(Equal(git.CherryPickConflictError{Commit: options.CherryPick[0], Files: names}))
+	})
+
 	It("refuses a commit whose changes are already on the base", func(ctx SpecContext) {
 		_, err := git.CherryPickLocal(ctx, pick(fixture.Main))
 		var empty *git.CherryPickEmptyError

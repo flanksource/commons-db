@@ -3,6 +3,7 @@ package opensearchinspect
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -28,6 +29,9 @@ type LatestIndex struct {
 	Created time.Time `json:"created"`
 }
 
+// ErrNoIndex reports a target no index is behind.
+var ErrNoIndex = errors.New("no OpenSearch index matches")
+
 // clock is the inspection caches' time source.
 var clock = time.Now
 
@@ -50,9 +54,14 @@ func (i *Inspector) inspectedIndex(ctx context.Context, target Target, refresh b
 	if concreteIndex(target) {
 		return target.Name, nil
 	}
+	latest, err := i.newestIndex(ctx, target, refresh)
+	return latest.Index, err
+}
+
+// newestIndex is the newest concrete index behind target and when it was made.
+func (i *Inspector) newestIndex(ctx context.Context, target Target, refresh bool) (LatestIndex, error) {
 	if i.cacheKey == "" {
-		latest, err := i.loadLatestIndex(ctx, target.QueryName())
-		return latest.Index, err
+		return i.loadLatestIndex(ctx, target.QueryName())
 	}
 	result, err := latestIndexCache().Get(ctx, inspection.GetOptions[LatestIndex]{
 		Key:     targetCacheKey(i.cacheKey, target, "latest-index", nil),
@@ -63,9 +72,9 @@ func (i *Inspector) inspectedIndex(ctx context.Context, target Target, refresh b
 		Describe: func(latest LatestIndex) string { return "inspected: " + latest.Index },
 	})
 	if err != nil && !result.Cache.Cached {
-		return "", err
+		return LatestIndex{}, err
 	}
-	return result.Value.Index, nil
+	return result.Value, nil
 }
 
 func (i *Inspector) loadLatestIndex(ctx context.Context, pattern string) (LatestIndex, error) {
@@ -101,7 +110,7 @@ func (i *Inspector) loadLatestIndex(ctx context.Context, pattern string) (Latest
 		}
 	}
 	if latest.Index == "" {
-		return LatestIndex{}, fmt.Errorf("no OpenSearch index matches %q", pattern)
+		return LatestIndex{}, fmt.Errorf("%w %q", ErrNoIndex, pattern)
 	}
 	return latest, nil
 }

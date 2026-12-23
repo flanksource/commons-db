@@ -11,7 +11,6 @@ import (
 	opensearchinspect "github.com/flanksource/commons-db/inspect/opensearch"
 	"github.com/flanksource/commons-db/logs/opensearch"
 	"github.com/flanksource/commons-db/query"
-	"github.com/flanksource/commons-db/query/esdsl"
 	"github.com/flanksource/commons-db/query/providers/internal/providerkit"
 )
 
@@ -31,28 +30,14 @@ func (opensearchProvider) InspectColumnFilters(
 	if err != nil {
 		return query.ColumnInspectionResult{}, err
 	}
-	return inspectOpenSearchColumnFilters(ctx, req, columns, openSearchInspectionSource{
-		Searcher: runtime.searcher,
-		Index:    runtime.options.Index,
-		Search:   runtime.options.Search,
-		Build: func(mapping *esdsl.TimeFieldMapping) (openSearchRequest, error) {
-			return buildOpenSearchRequest(req, runtime.options, openSearchPage{}, mapping)
-		},
-	})
-}
-
-type openSearchInspectionSource struct {
-	Searcher *opensearch.Searcher
-	Index    string
-	Search   *esdsl.Search
-	Build    func(*esdsl.TimeFieldMapping) (openSearchRequest, error)
+	return inspectOpenSearchColumnFilters(ctx, req, columns, runtime.mappingRequest(req))
 }
 
 func inspectOpenSearchColumnFilters(
 	ctx dbcontext.Context,
 	req query.ProviderRequest,
 	columns []query.ColumnDef,
-	source openSearchInspectionSource,
+	source openSearchMappingRequest,
 ) (query.ColumnInspectionResult, error) {
 	searcher := source.Searcher
 	requestedNames := openSearchInspectionFields(columns)
@@ -91,7 +76,7 @@ func inspectOpenSearchColumnFilters(
 
 func inspectOpenSearchColumnStats(
 	ctx dbcontext.Context,
-	source openSearchInspectionSource,
+	source openSearchMappingRequest,
 	req query.ProviderRequest,
 	fields []string,
 ) (map[string]int64, inspection.CacheMetadata, error) {
@@ -104,20 +89,13 @@ func inspectOpenSearchColumnStats(
 		Key: key, Refresh: req.Inspection.Refresh,
 		Load: func(fillContext context.Context) (map[string]int64, error) {
 			loadContext := ctx.Wrap(fillContext)
-			var timeFieldMapping *esdsl.TimeFieldMapping
-			if source.Search != nil {
-				var err error
-				timeFieldMapping, err = ResolveOpenSearchTimeFieldMapping(loadContext, OpenSearchTimeFieldMappingRequest{
-					Searcher: searcher, Index: source.Index, Search: *source.Search,
-					Params: openSearchParamBindings(req), Inspection: req.Inspection,
-				})
-				if err != nil {
-					return nil, err
-				}
+			mappings, err := resolveOpenSearchMappings(loadContext, source)
+			if err != nil {
+				return nil, err
 			}
 			counts := make(map[string]int64, len(fields))
 			for _, batch := range providerkit.FieldBatches(fields, openSearchColumnStatsBatchSize) {
-				request, err := source.Build(timeFieldMapping)
+				request, err := source.Build(mappings)
 				if err != nil {
 					return nil, err
 				}
@@ -208,10 +186,7 @@ func openSearchFilterSuggestions(
 	fields []opensearchinspect.Field,
 	counts map[string]int64,
 ) map[string]*query.ColumnFilterDef {
-	mappings := make(map[string]opensearchinspect.Field, len(fields))
-	for _, field := range fields {
-		mappings[field.Name] = field
-	}
+	mappings := opensearchinspect.NewFieldSet(fields)
 	suggestions := make(map[string]*query.ColumnFilterDef)
 	for _, column := range columns {
 		name := column.InspectedField()
@@ -225,12 +200,12 @@ func openSearchFilterSuggestions(
 			nested = field.Container
 		}
 		switch {
-		case openSearchAnalyzedType(field.Types[0]):
-			sibling, siblingExists := mappings[name+".keyword"]
-			count, counted := counts[sibling.Name]
-			if siblingExists && sibling.Aggregatable && !sibling.Conflicting && !sibling.Nested() && counted && count <= query.DefaultFilterLookupLimit {
+		case opensearchinspect.AnalyzedType(field.Types[0]):
+			exact, listable := mappings.Exact(name)
+			count, counted := counts[exact]
+			if listable && !mappings[exact].Nested() && counted && count <= query.DefaultFilterLookupLimit {
 				suggestions[column.Name] = &query.ColumnFilterDef{
-					Kind: query.ColumnFilterKindTerms, Field: sibling.Name, Nested: nested,
+					Kind: query.ColumnFilterKindTerms, Field: exact, Nested: nested,
 				}
 			} else {
 				suggestions[column.Name] = &query.ColumnFilterDef{Kind: query.ColumnFilterKindText, Nested: nested}
@@ -238,7 +213,7 @@ func openSearchFilterSuggestions(
 					suggestions[column.Name].Field = name
 				}
 			}
-		case openSearchExactType(field.Types[0]):
+		case opensearchinspect.KeywordType(field.Types[0]):
 			if count, counted := counts[name]; !counted || count > query.DefaultFilterLookupLimit {
 				suggestions[column.Name] = &query.ColumnFilterDef{Kind: query.ColumnFilterKindExact, Nested: nested}
 				if name != column.Name {
@@ -275,10 +250,7 @@ func openSearchInspectionFields(columns []query.ColumnDef) []string {
 }
 
 func openSearchStatFields(columns []query.ColumnDef, fields []opensearchinspect.Field) []string {
-	mappings := make(map[string]opensearchinspect.Field, len(fields))
-	for _, field := range fields {
-		mappings[field.Name] = field
-	}
+	mappings := opensearchinspect.NewFieldSet(fields)
 	unique := map[string]struct{}{}
 	for _, column := range columns {
 		name := column.InspectedField()
@@ -286,9 +258,8 @@ func openSearchStatFields(columns []query.ColumnDef, fields []opensearchinspect.
 		if !exists || field.Conflicting || field.Nested() || len(field.Types) != 1 {
 			continue
 		}
-		if openSearchAnalyzedType(field.Types[0]) {
-			field = mappings[name+".keyword"]
-			name = field.Name
+		if exact, listable := mappings.Exact(name); listable {
+			field, name = mappings[exact], exact
 		}
 		if name != "" && field.Aggregatable && !field.Conflicting && !field.Nested() {
 			unique[name] = struct{}{}
@@ -300,14 +271,6 @@ func openSearchStatFields(columns []query.ColumnDef, fields []opensearchinspect.
 	}
 	sort.Strings(result)
 	return result
-}
-
-func openSearchAnalyzedType(fieldType string) bool {
-	return fieldType == "text" || fieldType == "match_only_text" || fieldType == "search_as_you_type"
-}
-
-func openSearchExactType(fieldType string) bool {
-	return fieldType == "keyword" || fieldType == "constant_keyword" || fieldType == "wildcard" || fieldType == "ip"
 }
 
 func inspectionAggregationName(index int) string { return fmt.Sprintf("__cdb_column_%d", index) }

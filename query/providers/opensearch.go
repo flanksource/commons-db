@@ -229,16 +229,10 @@ func (p opensearchProvider) Pages(ctx context.Context, req query.ProviderRequest
 			yield(query.Page{}, err)
 			return
 		}
-		var timeFieldMapping *esdsl.TimeFieldMapping
-		if req.Search == nil && runtime.options.Search != nil {
-			timeFieldMapping, err = ResolveOpenSearchTimeFieldMapping(ctx, OpenSearchTimeFieldMappingRequest{
-				Searcher: runtime.searcher, Index: runtime.options.Index, Search: *runtime.options.Search,
-				Params: openSearchParamBindings(req), Inspection: req.Inspection,
-			})
-			if err != nil {
-				yield(query.Page{}, err)
-				return
-			}
+		mappings, err := resolveOpenSearchMappings(ctx, runtime.mappingRequest(req))
+		if err != nil {
+			yield(query.Page{}, err)
+			return
 		}
 		walk := openSearchWalk{
 			searcher:    runtime.searcher,
@@ -248,7 +242,7 @@ func (p opensearchProvider) Pages(ctx context.Context, req query.ProviderRequest
 			diagnostics: req.Diagnostics,
 			sampler:     runtime.sampler,
 			build: func(position openSearchPage) (openSearchRequest, error) {
-				return buildOpenSearchRequest(req, runtime.options, position, timeFieldMapping)
+				return buildOpenSearchRequest(req, runtime.options, position, mappings)
 			},
 			mapRows: func(raw opensearch.Response) ([]query.Row, error) {
 				if req.RawRows || req.Search != nil {
@@ -300,29 +294,23 @@ func (p opensearchProvider) Stream(ctx context.Context, req query.ProviderReques
 			req.Order.Columns(), tailOrder.Columns())
 	}
 
-	var timeFieldMapping *esdsl.TimeFieldMapping
-	if runtime.options.Search != nil {
-		// Resolved once, before the first poll: the mapping carries the instant
-		// the window's date math resolves against, so re-resolving it per poll
-		// would slide the tail's lower bound forward under it.
-		timeFieldMapping, err = ResolveOpenSearchTimeFieldMapping(ctx, OpenSearchTimeFieldMappingRequest{
-			Searcher: runtime.searcher, Index: runtime.options.Index, Search: *runtime.options.Search,
-			Params: openSearchParamBindings(req), Inspection: req.Inspection,
-		})
-		if err != nil {
-			return err
-		}
-	}
-	// Checked now so a lag that cannot be bounded fails the start; each poll
-	// then bounds again from its own now, so the cursor keeps moving.
-	if _, _, err := openSearchTailBound(runtime.options.Search, settings.lag, timeFieldMapping, time.Now().UTC()); err != nil {
-		return err
-	}
-
 	// The tail reads in its own ascending order rather than the profile's — see
 	// openSearchTailOrder — and the request is what carries that to the sort.
 	tailReq := req
 	tailReq.Order = tailOrder
+
+	// Resolved once, before the first poll: the mapping carries the instant
+	// the window's date math resolves against, so re-resolving it per poll
+	// would slide the tail's lower bound forward under it.
+	mappings, err := resolveOpenSearchMappings(ctx, runtime.mappingRequest(tailReq))
+	if err != nil {
+		return err
+	}
+	// Checked now so a lag that cannot be bounded fails the start; each poll
+	// then bounds again from its own now, so the cursor keeps moving.
+	if _, _, err := openSearchTailBound(runtime.options.Search, settings.lag, mappings.time, time.Now().UTC()); err != nil {
+		return err
+	}
 
 	walk := openSearchWalk{
 		searcher:    runtime.searcher,
@@ -330,11 +318,11 @@ func (p opensearchProvider) Stream(ctx context.Context, req query.ProviderReques
 		paging:      runtime.paging,
 		diagnostics: req.Diagnostics,
 		build: func(position openSearchPage) (openSearchRequest, error) {
-			built, err := buildOpenSearchRequest(tailReq, runtime.options, position, timeFieldMapping)
+			built, err := buildOpenSearchRequest(tailReq, runtime.options, position, mappings)
 			if err != nil {
 				return openSearchRequest{}, err
 			}
-			boundField, boundValue, err := openSearchTailBound(runtime.options.Search, settings.lag, timeFieldMapping, time.Now().UTC())
+			boundField, boundValue, err := openSearchTailBound(runtime.options.Search, settings.lag, mappings.time, time.Now().UTC())
 			if err != nil {
 				return openSearchRequest{}, err
 			}
@@ -346,6 +334,15 @@ func (p opensearchProvider) Stream(ctx context.Context, req query.ProviderReques
 		},
 	}
 	return walk.tail(ctx, tailReq, settings, emit)
+}
+
+func (r openSearchRuntime) mappingRequest(req query.ProviderRequest) openSearchMappingRequest {
+	return openSearchMappingRequest{
+		Searcher: r.searcher, Index: r.options.Index, Search: r.options.Search, Request: req,
+		Build: func(mappings openSearchMappings) (openSearchRequest, error) {
+			return buildOpenSearchRequest(req, r.options, openSearchPage{}, mappings)
+		},
+	}
 }
 
 func openSearchClient(ctx context.Context, req query.ProviderRequest) (openSearchRuntime, error) {
