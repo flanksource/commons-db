@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"sync"
+	"syscall"
 
 	"github.com/flanksource/commons-db/git"
 	"github.com/fsnotify/fsnotify"
@@ -18,7 +19,8 @@ type folderWatch struct {
 	watcher *fsnotify.Watcher
 	done    chan struct{}
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// watched is false for a folder whose watch may be of one it replaced.
 	watched map[string]bool
 }
 
@@ -45,13 +47,23 @@ func (f *folderWatch) run() {
 			if !open {
 				return
 			}
-			change := git.WorktreeChange{Path: ".", Err: err}
-			if errors.Is(err, fsnotify.ErrEventOverflow) {
-				change = git.WorktreeChange{Path: ".", Lost: true}
-			}
-			f.watch.report([]git.WorktreeChange{change})
+			f.failed(err)
 		}
 	}
+}
+
+func (f *folderWatch) failed(err error) {
+	if !errors.Is(err, fsnotify.ErrEventOverflow) {
+		f.watch.report([]git.WorktreeChange{{Path: ".", Err: err}})
+		return
+	}
+	// A lost event may be of a folder removed and made again.
+	f.mu.Lock()
+	for name := range f.watched {
+		f.watched[name] = false
+	}
+	f.mu.Unlock()
+	f.watch.report([]git.WorktreeChange{{Path: ".", Lost: true}})
 }
 
 func (f *folderWatch) changed(event fsnotify.Event) {
@@ -82,8 +94,9 @@ func (f *folderWatch) cover(folders []string) (bool, error) {
 			continue
 		}
 		err := f.watcher.Add(f.absolute(name))
-		if errors.Is(err, fs.ErrNotExist) {
-			// Removed since it was listed: listing again settles it.
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			// Removed, or made a file, since it was listed: listing again
+			// settles it.
 			added = true
 			continue
 		}

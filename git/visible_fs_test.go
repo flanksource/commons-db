@@ -132,6 +132,21 @@ var _ = Describe("Visible filesystem", func() {
 		Expect(err).To(MatchError(fs.ErrNotExist))
 	})
 
+	It("does not follow a folder replaced by a symlink after it was listed", func(ctx SpecContext) {
+		root := visibleFixture()
+		visible := openVisible(ctx, root)
+		writeFixtureFile(root, "private/a.md", "secret")
+		Expect(os.Rename(filepath.Join(root, "docs"), filepath.Join(root, "moved"))).To(Succeed())
+		Expect(os.Symlink("private", filepath.Join(root, "docs"))).To(Succeed())
+
+		_, err := visible.ReadFile("docs/a.md")
+		Expect(err).To(MatchError(fs.ErrNotExist))
+		_, err = visible.Stat("docs/a.md")
+		Expect(err).To(MatchError(fs.ErrNotExist))
+		_, err = visible.Open("docs/a.md")
+		Expect(err).To(MatchError(fs.ErrNotExist))
+	})
+
 	It("lists nested repositories under their own rules", func(ctx SpecContext) {
 		root := visibleFixture()
 		nested := filepath.Join(root, "docs", "nested")

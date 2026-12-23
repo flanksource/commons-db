@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -27,10 +29,12 @@ type visibleTree struct {
 	// repositories are the checkout, ".", and the nested ones, each with the
 	// environment its git commands run in.
 	repositories map[string][]string
+	// files are WorktreeScope.Files, for a listing that is followed.
+	files map[string]fs.FileInfo
 }
 
 func newVisibleTree() *visibleTree {
-	return &visibleTree{nodes: map[string]visibleNode{}, children: map[string][]string{}, repositories: map[string][]string{}}
+	return &visibleTree{nodes: map[string]visibleNode{}, children: map[string][]string{}, repositories: map[string][]string{}, files: map[string]fs.FileInfo{}}
 }
 
 func (t *visibleTree) node(name string) (visibleNode, bool) {
@@ -67,14 +71,29 @@ func (t *visibleTree) repositoryOf(name string) string {
 }
 
 // visibleLister lists a checkout again and again. The ignore settings of each
-// repository, which cost two git calls to read, are read once.
+// repository, which cost two or three git calls to read, are kept until forget.
 type visibleLister struct {
-	directory    string
-	environments map[string][]string
+	directory string
+	// followed also finds the files the settings come from.
+	followed bool
+	settings map[string]ignoreSettings
 }
 
+// ignoreSettings are what a repository's git commands run under and the user's
+// files behind it.
+type ignoreSettings struct {
+	env []string
+	// configs are the global configuration files as they were before they were
+	// read, by path.
+	configs map[string]fs.FileInfo
+	// excludes is the user's own ignore file, empty when there can be none.
+	excludes string
+}
+
+func (l *visibleLister) forget() { clear(l.settings) }
+
 func listCheckout(ctx context.Context, directory string) (*visibleTree, error) {
-	return (&visibleLister{directory: directory, environments: map[string][]string{}}).list(ctx)
+	return (&visibleLister{directory: directory, settings: map[string]ignoreSettings{}}).list(ctx)
 }
 
 func (l *visibleLister) list(ctx context.Context) (*visibleTree, error) {
@@ -99,7 +118,7 @@ func (l *visibleLister) list(ctx context.Context) (*visibleTree, error) {
 // repositories nested in it.
 func (l *visibleLister) listRepository(ctx context.Context, tree *visibleTree, repository string) ([]string, error) {
 	canonical := filepath.Join(l.directory, filepath.FromSlash(repository))
-	env, known := l.environments[repository]
+	settings, known := l.settings[repository]
 	if !known {
 		root, err := repositoryRoot(ctx, canonical)
 		if errors.Is(err, ErrNotRepository) || (err == nil && root != canonical) {
@@ -109,16 +128,19 @@ func (l *visibleLister) listRepository(ctx context.Context, tree *visibleTree, r
 		if err != nil {
 			return nil, err
 		}
-		if env, err = visibilityEnvironment(ctx, canonical); err != nil {
+		if settings, err = l.readSettings(ctx, canonical); err != nil {
 			return nil, err
 		}
-		l.environments[repository] = env
+		l.settings[repository] = settings
 	}
-	visible, err := listVisible(ctx, canonical, env)
+	if err := settings.stamp(tree.files); err != nil {
+		return nil, err
+	}
+	visible, err := listVisible(ctx, canonical, settings.env)
 	if err != nil {
 		return nil, err
 	}
-	tree.repositories[repository] = env
+	tree.repositories[repository] = settings.env
 	var nested []string
 	// Sorted, a folder comes before what it holds.
 	for _, absolute := range sortedKeys(visible.paths) {
@@ -137,6 +159,90 @@ func (l *visibleLister) listRepository(ctx context.Context, tree *visibleTree, r
 		}
 	}
 	return nested, nil
+}
+
+func (l *visibleLister) readSettings(ctx context.Context, directory string) (ignoreSettings, error) {
+	settings := ignoreSettings{configs: map[string]fs.FileInfo{}}
+	if l.followed {
+		for _, path := range globalConfigFiles() {
+			if err := stampFile(settings.configs, path); err != nil {
+				return settings, err
+			}
+		}
+	}
+	var err error
+	if settings.env, err = visibilityEnvironment(ctx, directory); err == nil && l.followed {
+		settings.excludes, err = excludesFile(ctx, directory, settings.env)
+	}
+	return settings, err
+}
+
+// stamp adds the state of the settings' files to files.
+func (s ignoreSettings) stamp(files map[string]fs.FileInfo) error {
+	maps.Copy(files, s.configs)
+	if s.excludes == "" {
+		return nil
+	}
+	return stampFile(files, s.excludes)
+}
+
+func stampFile(files map[string]fs.FileInfo, path string) error {
+	info, err := os.Stat(path)
+	if err != nil && !missing(err) {
+		return fmt.Errorf("inspect Git settings %q: %w", path, err)
+	}
+	files[path] = info
+	return nil
+}
+
+// globalConfigFiles are where Git reads the user's settings from, existing or
+// not. A file one of them includes is not among them.
+func globalConfigFiles() []string {
+	if path, set := os.LookupEnv("GIT_CONFIG_GLOBAL"); set {
+		if path == "" {
+			return nil
+		}
+		return []string{path}
+	}
+	var files []string
+	if folder := userGitFolder(); folder != "" {
+		files = append(files, filepath.Join(folder, "config"))
+	}
+	if home := os.Getenv("HOME"); home != "" {
+		files = append(files, filepath.Join(home, ".gitconfig"))
+	}
+	return files
+}
+
+// userGitFolder is Git's folder in the user's configuration, empty when the
+// environment names no place for it, where Git looks for nothing.
+func userGitFolder() string {
+	if config := os.Getenv("XDG_CONFIG_HOME"); config != "" {
+		return filepath.Join(config, "git")
+	}
+	if home := os.Getenv("HOME"); home != "" {
+		return filepath.Join(home, ".config", "git")
+	}
+	return ""
+}
+
+// excludesFile is the core.excludesFile in force under env, or Git's default.
+func excludesFile(ctx context.Context, directory string, env []string) (string, error) {
+	configured, err := run(ctx, command{dir: directory, env: env, args: []string{"config", "--path", "--get", "core.excludesFile"}})
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		if folder := userGitFolder(); folder != "" {
+			return filepath.Join(folder, "ignore"), nil
+		}
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read excludesFile: %w", err)
+	}
+	if configured != "" && !filepath.IsAbs(configured) {
+		configured = filepath.Join(directory, configured)
+	}
+	return configured, nil
 }
 
 // addFromDisk adds the path Git listed, unless it is gone from disk, is not a

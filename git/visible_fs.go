@@ -159,21 +159,31 @@ func (c *visibleCheckout) requireFolder(folder string) error {
 	if gitMetadata(folder) {
 		return fs.ErrNotExist
 	}
-	info, err := c.root.Lstat(filepath.FromSlash(folder))
+	info, err := c.lstat(folder)
 	if err != nil {
 		return err
 	}
-	link, err := SymlinkedParent(c.directory, folder)
-	if err != nil {
-		return err
-	}
-	if link != "" || info.Mode()&fs.ModeSymlink != 0 {
+	if info.Mode()&fs.ModeSymlink != 0 {
 		return fs.ErrNotExist
 	}
 	if !info.IsDir() {
 		return errors.New("not a directory")
 	}
 	return nil
+}
+
+// lstat inspects full on disk. One a symlink leads to is not there, even if the
+// symlink replaced a folder since it was listed: os.Root would follow it to
+// another file of the checkout, which Git may hide.
+func (c *visibleCheckout) lstat(full string) (fs.FileInfo, error) {
+	link, err := SymlinkedParent(c.directory, full)
+	if err != nil {
+		return nil, err
+	}
+	if link != "" {
+		return nil, fs.ErrNotExist
+	}
+	return c.root.Lstat(filepath.FromSlash(full))
 }
 
 func gitMetadata(name string) bool {
@@ -301,7 +311,7 @@ func (v *VisibleFilesystem) resolve(op, name string) (string, fs.FileInfo, error
 	if err != nil {
 		return "", nil, &fs.PathError{Op: op, Path: name, Err: err}
 	}
-	info, err := v.checkout.root.Lstat(filepath.FromSlash(full))
+	info, err := v.checkout.lstat(full)
 	if err != nil {
 		return "", nil, pathError(op, name, err)
 	}
@@ -338,15 +348,14 @@ func (v *VisibleFilesystem) visibleLocked(full string) bool {
 // openFile opens a regular file, not one a symlink has replaced since it was
 // listed.
 func (c *visibleCheckout) openFile(full string) (*os.File, error) {
-	name := filepath.FromSlash(full)
-	listed, err := c.root.Lstat(name)
+	listed, err := c.lstat(full)
 	if err != nil {
 		return nil, err
 	}
 	if !listed.Mode().IsRegular() {
 		return nil, fs.ErrNotExist
 	}
-	return c.root.Open(name)
+	return c.root.Open(filepath.FromSlash(full))
 }
 
 // pathError names the path as the caller did, not as the checkout does.

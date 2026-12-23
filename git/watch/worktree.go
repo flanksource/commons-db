@@ -68,6 +68,8 @@ type worktreeWatch struct {
 	// repositories are the visibility stamps of each repository by its path
 	// relative to root; nil when polling, whose fingerprint covers them.
 	repositories map[string]Stamps
+	// files are the stamps of the user's Git files, by absolute path.
+	files Stamps
 }
 
 // WatchWorktree implements git.WorktreeWatcher.
@@ -198,17 +200,33 @@ func (w *worktreeWatch) checkMetadata(ctx context.Context) {
 	}
 }
 
-func (w *worktreeWatch) restamp() (bool, error) {
+// checkRoot fails when the checkout is no longer the folder the watch was
+// started on.
+func (w *worktreeWatch) checkRoot() error {
 	info, err := os.Stat(w.root)
 	if err != nil {
-		return false, fmt.Errorf("watched checkout: %w", err)
+		return fmt.Errorf("watched checkout: %w", err)
 	}
 	if !os.SameFile(w.info, info) {
-		return false, fmt.Errorf("watched checkout %s was replaced by another folder", w.root)
+		return fmt.Errorf("watched checkout %s was replaced by another folder", w.root)
+	}
+	return nil
+}
+
+func (w *worktreeWatch) restamp() (bool, error) {
+	if err := w.checkRoot(); err != nil {
+		return false, err
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	changed := false
+	files := make(Stamps, len(w.files))
+	for path := range w.files {
+		if err := files.add(path, path); err != nil {
+			return false, err
+		}
+	}
+	changed := len(w.files.Changed(files)) > 0
+	w.files = files
 	for repository, before := range w.repositories {
 		after, err := stampVisibility(filepath.Join(w.root, filepath.FromSlash(repository)))
 		if err != nil {
@@ -222,7 +240,7 @@ func (w *worktreeWatch) restamp() (bool, error) {
 
 // Cover implements git.WorktreeWatch.
 func (w *worktreeWatch) Cover(ctx context.Context, scope git.WorktreeScope) (bool, error) {
-	again, err := w.coverRepositories(scope.Repositories)
+	again, err := w.coverRepositories(scope)
 	if err != nil || w.folders == nil {
 		return again, err
 	}
@@ -234,14 +252,16 @@ func (w *worktreeWatch) Cover(ctx context.Context, scope git.WorktreeScope) (boo
 	return again || added, err
 }
 
-func (w *worktreeWatch) coverRepositories(names []string) (bool, error) {
+func (w *worktreeWatch) coverRepositories(scope git.WorktreeScope) (bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.repositories == nil {
 		return false, nil
 	}
+	// As they were before the listing, so a change since is still noticed.
+	w.files = scope.Files
 	added := false
-	for _, name := range names {
+	for _, name := range scope.Repositories {
 		if _, known := w.repositories[name]; known {
 			continue
 		}
@@ -252,7 +272,7 @@ func (w *worktreeWatch) coverRepositories(names []string) (bool, error) {
 		w.repositories[name], added = stamps, true
 	}
 	for name := range w.repositories {
-		if !slices.Contains(names, name) {
+		if !slices.Contains(scope.Repositories, name) {
 			delete(w.repositories, name)
 		}
 	}
@@ -269,7 +289,11 @@ func (w *worktreeWatch) poll(ctx context.Context, before git.Fingerprint, interv
 			return
 		case <-ticker.C:
 		}
-		after, err := git.WorktreeFingerprint(ctx, w.root)
+		var after git.Fingerprint
+		err := w.checkRoot()
+		if err == nil {
+			after, err = git.WorktreeFingerprint(ctx, w.root)
+		}
 		if ctx.Err() != nil {
 			return
 		}

@@ -46,7 +46,11 @@ type WorktreeChange struct {
 type WorktreeScope struct {
 	// Repositories are the checkout, ".", and the repositories nested in it.
 	Repositories []string
-	// Directories lists the folders Git does not ignore, empty ones included.
+	// Files are the user's Git configuration and ignore files, by absolute
+	// path, as they were before the listing; a missing one's state is nil.
+	Files map[string]fs.FileInfo
+	// Directories lists the folders Git does not ignore, empty ones included,
+	// and the ignored ones that a subscribed view's overrides reveal.
 	// It reads each of them, so only a watcher that needs them calls it.
 	Directories func(context.Context) ([]string, error)
 }
@@ -122,7 +126,7 @@ type visibleFollower struct {
 func (c *visibleCheckout) follow(ctx context.Context, watcher WorktreeWatcher) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	follower := &visibleFollower{
-		checkout: c, lister: &visibleLister{directory: c.directory, environments: map[string][]string{}},
+		checkout: c, lister: &visibleLister{directory: c.directory, followed: true, settings: map[string]ignoreSettings{}},
 		ctx: ctx, cancel: cancel, done: make(chan struct{}), ignored: map[string]bool{},
 		signal: make(chan struct{}, 1), subscriptions: map[*visibleSubscription]struct{}{},
 	}
@@ -131,7 +135,7 @@ func (c *visibleCheckout) follow(ctx context.Context, watcher WorktreeWatcher) e
 		cancel(err)
 		return fmt.Errorf("watch %q: %w", c.directory, err)
 	}
-	if c.listing, err = follower.relist(); err != nil {
+	if c.listing, _, err = follower.read(nil, true); err != nil {
 		cancel(err)
 		return errors.Join(err, follower.watch.Close())
 	}
@@ -229,14 +233,10 @@ func (f *visibleFollower) apply(changes []WorktreeChange) error {
 	if err != nil {
 		return err
 	}
-	after := before
-	if relist || f.relevant(before, paths) {
-		if after, err = f.relist(); err != nil {
-			return err
-		}
-		clear(f.ignored)
+	if relist {
+		f.lister.forget()
 	}
-	revealed, err := f.revealed(after)
+	after, revealed, err := f.read(before, relist || f.relevant(before, paths))
 	if err != nil {
 		return err
 	}
@@ -244,22 +244,36 @@ func (f *visibleFollower) apply(changes []WorktreeChange) error {
 	return nil
 }
 
-func (f *visibleFollower) relist() (*visibleTree, error) {
+// read lists the checkout again if asked to, rereads what the subscribed views
+// reveal, and has the watch cover both.
+func (f *visibleFollower) read(listing *visibleTree, relist bool) (*visibleTree, map[*VisibleFilesystem]*visibleTree, error) {
 	for {
-		listing, err := f.lister.list(f.ctx)
+		if relist {
+			var err error
+			if listing, err = f.lister.list(f.ctx); err != nil {
+				return nil, nil, err
+			}
+			clear(f.ignored)
+		}
+		revealed, err := f.revealed(listing)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if !relist && len(revealed) == 0 {
+			return listing, nil, nil
 		}
 		again, err := f.watch.Cover(f.ctx, WorktreeScope{
 			Repositories: sortedKeys(listing.repositories),
-			Directories:  func(ctx context.Context) ([]string, error) { return f.folders(ctx, listing) },
+			Files:        listing.files,
+			Directories:  func(ctx context.Context) ([]string, error) { return f.folders(ctx, listing, revealed) },
 		})
 		if err != nil {
-			return nil, fmt.Errorf("watch %q: %w", f.checkout.directory, err)
+			return nil, nil, fmt.Errorf("watch %q: %w", f.checkout.directory, err)
 		}
 		if !again {
-			return listing, nil
+			return listing, revealed, nil
 		}
+		relist = true
 	}
 }
 
@@ -351,8 +365,9 @@ func (f *visibleFollower) ignoredAmong(ctx context.Context, listing *visibleTree
 }
 
 // folders are the listed folders and those Git lists nothing in without
-// ignoring them, where the next file may appear.
-func (f *visibleFollower) folders(ctx context.Context, listing *visibleTree) ([]string, error) {
+// ignoring them, where the next file may appear, with the ignored folders each
+// view reveals and its own, which may be one of them.
+func (f *visibleFollower) folders(ctx context.Context, listing *visibleTree, revealed map[*VisibleFilesystem]*visibleTree) ([]string, error) {
 	folders := map[string]bool{".": true}
 	frontier := []string{"."}
 	for name, node := range listing.nodes {
@@ -381,6 +396,18 @@ func (f *visibleFollower) folders(ctx context.Context, listing *visibleTree) ([]
 		frontier = slices.DeleteFunc(unlisted, func(name string) bool { return ignored[name] })
 		for _, name := range frontier {
 			folders[name] = true
+		}
+	}
+	for view, tree := range revealed {
+		if info, err := f.checkout.lstat(view.base); err == nil && info.IsDir() {
+			folders[view.base] = true
+		} else if err != nil && !missing(err) {
+			return nil, err
+		}
+		for name, node := range tree.nodes {
+			if node.info.IsDir() {
+				folders[name] = true
+			}
 		}
 	}
 	return sortedKeys(folders), nil
