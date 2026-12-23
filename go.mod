@@ -29,7 +29,7 @@ require (
 	github.com/exaring/otelpgx v0.11.1
 	github.com/fergusstrange/embedded-postgres v1.34.0
 	github.com/flanksource/clicky v1.21.139
-	github.com/flanksource/commons v1.65.0
+	github.com/flanksource/commons v1.67.2
 	github.com/flanksource/deps v1.0.53
 	github.com/flanksource/deps/start v1.0.53
 	github.com/flanksource/gomplate/v4 v4.0.15
@@ -47,7 +47,6 @@ require (
 	github.com/google/go-cmp v0.7.0
 	github.com/google/uuid v1.6.1-0.20241114170450-2d3c2a9cc518
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
-	github.com/henvic/httpretty v0.1.4
 	github.com/hexops/gotextdiff v1.0.3
 	github.com/hirochachacha/go-smb2 v1.1.0
 	github.com/itchyny/gojq v0.12.19

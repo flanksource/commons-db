@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flanksource/commons/collections"
 	commonshttp "github.com/flanksource/commons/http"
 	"github.com/flanksource/commons/logger"
 
@@ -551,12 +552,7 @@ func sanitizeReplayHeaders(headers map[string]string) map[string]string {
 }
 
 func isSensitiveHeader(name string) bool {
-	for _, sensitive := range logger.SensitiveHeaders {
-		if strings.EqualFold(sensitive, name) {
-			return true
-		}
-	}
-	return false
+	return collections.MatchItems(name, logger.CommonRedactedHeaders...)
 }
 
 func flattenHTTPHeaders(headers http.Header) map[string]string {
