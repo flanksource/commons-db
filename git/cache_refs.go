@@ -10,12 +10,39 @@ import (
 	"time"
 )
 
+// recordCacheRef records the branch at its commit in the mirror, for
+// ResolveCachedBranch.
 func recordCacheRef(ctx context.Context, mirror string, repo *Repository, ref Ref) error {
 	if ref.Kind != RefBranch {
 		return nil
 	}
-	_, err := run(ctx, command{dir: mirror, args: []string{"update-ref", cacheRefPrefix + repo.URL.CacheKey() + "/heads/" + ref.Name, ref.SHA}})
-	return err
+	if _, err := run(ctx, command{dir: mirror, args: []string{"update-ref", cacheRefPrefix + repo.URL.CacheKey() + "/heads/" + ref.Name, ref.SHA}}); err != nil {
+		return err
+	}
+	set, err := mirrorMemory(mirror)
+	if err != nil {
+		return err
+	}
+	set.Store(recordedBranch(ref.Name), ref.SHA)
+	return nil
+}
+
+// branchesRecorded reports whether this process last recorded every branch
+// among refs in the mirror at its commit.
+func branchesRecorded(mirror string, refs []Ref) (bool, error) {
+	set, err := mirrorMemory(mirror)
+	if err != nil {
+		return false, err
+	}
+	for _, ref := range refs {
+		if ref.Kind != RefBranch {
+			continue
+		}
+		if sha, _ := set.Load(recordedBranch(ref.Name)); sha != ref.SHA {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // prepareOptions is one commit of Repo to make present, with its complete

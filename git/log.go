@@ -247,8 +247,9 @@ func (c *Cache) prepareReadRefs(ctx context.Context, repo *Repository, options r
 }
 
 // lockReadRefs returns the commits under the shared mirror lock. Commits this
-// process already pinned cost no git process; any other commit is checked,
-// fetched when missing and pinned under the exclusive lock first. That
+// process already pinned, read through branches it already recorded there,
+// cost no git process; any other commit is checked, fetched when missing,
+// pinned and its branch recorded under the exclusive lock first. That
 // fetch finishes even when the caller stops waiting (finishShared), so a retry finds it.
 func (c *Cache) lockReadRefs(ctx context.Context, repo *Repository, options refReadOptions) (string, []string, func() error, error) {
 	resolved, err := resolveReadRefs(ctx, options.Refs)
@@ -283,13 +284,22 @@ func (c *Cache) lockResolvedRefs(ctx context.Context, repo *Repository, resolved
 	if err != nil {
 		return "", nil, nil, errors.Join(err, lock.Unlock())
 	}
-	if pinned {
+	recorded, err := branchesRecorded(paths.git, resolved)
+	if err != nil {
+		return "", nil, nil, errors.Join(err, lock.Unlock())
+	}
+	if pinned && recorded {
 		return paths.git, shas, lock.Unlock, nil
 	}
 	if err := lock.Unlock(); err != nil {
 		return "", nil, nil, err
 	}
-	key, err := lookupKey(ctx, repo, "pin", append([]string{paths.git}, shas...))
+	// The key holds the refs, not only their commits: the work records the
+	// branches it was given, so a read of another branch must run its own.
+	key, err := lookupKey(ctx, repo, "pin", struct {
+		Mirror string
+		Refs   []Ref
+	}{paths.git, resolved})
 	if err != nil {
 		return "", nil, nil, err
 	}

@@ -3,8 +3,10 @@ package git_test
 import (
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/flanksource/commons-db/git"
+	"github.com/gofrs/flock"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -39,5 +41,57 @@ var _ = Describe("Cached branch resolution", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resolved.Commit).To(Equal(fixture.First))
 		Expect(filepath.Join(directory, "pins", fixture.First)).To(BeAnExistingFile())
+	})
+
+	Describe("branches at one commit", func() {
+		var (
+			repo    *git.Repository
+			cache   *git.Cache
+			fixture bareRepo
+		)
+		BeforeEach(func() {
+			fixture = newBareRepo("rules")
+			gitFixture(fixture.Path, "branch", "twin", "main")
+			repo = mirroredRepository(fixture)
+			cache = &git.Cache{Root: fixtureTempDir()}
+		})
+		read := func(ctx SpecContext, branch string) error {
+			_, err := cache.History(ctx, repo, branch, git.HistoryOptions{})
+			return err
+		}
+		expectRecorded := func(ctx SpecContext) {
+			GinkgoHelper()
+			for _, branch := range []string{"main", "twin"} {
+				resolved, err := cache.ResolveCachedBranch(ctx, git.CachedBranchOptions{Repository: repo, Branch: branch})
+				Expect(err).NotTo(HaveOccurred(), branch)
+				Expect(resolved.Commit).To(Equal(fixture.Main), branch)
+			}
+		}
+
+		It("records a branch read after its commit was pinned through another", func(ctx SpecContext) {
+			Expect(read(ctx, "main")).To(Succeed())
+			Expect(read(ctx, "twin")).To(Succeed())
+			expectRecorded(ctx)
+		})
+
+		It("records every branch of concurrent reads", func(ctx SpecContext) {
+			directory := filepath.Join(cache.Root, "v2", repo.URL.CacheKey())
+			Expect(os.MkdirAll(directory, 0o755)).To(Succeed())
+			// A reader's lock holds both reads back between finding the commit
+			// unpinned and pinning it.
+			reader := flock.New(filepath.Join(directory, "mirror.lock"))
+			Expect(reader.RLock()).To(Succeed())
+			DeferCleanup(reader.Unlock)
+			done := make(chan error, 2)
+			for _, branch := range []string{"main", "twin"} {
+				go func() { done <- read(ctx, branch) }()
+			}
+			Consistently(done, time.Second).ShouldNot(Receive())
+			Expect(reader.Unlock()).To(Succeed())
+			for range 2 {
+				Eventually(done).WithContext(ctx).Should(Receive(BeNil()))
+			}
+			expectRecorded(ctx)
+		}, SpecTimeout(30*time.Second))
 	})
 })
