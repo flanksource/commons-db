@@ -33,23 +33,32 @@ func (s *FileStore) Update(ctx context.Context, originalName string, profile que
 	if err != nil {
 		return err
 	}
+	files, err := s.files()
+	if err != nil {
+		return err
+	}
+	paths := make(map[string]string, len(files))
+	for _, file := range files {
+		paths[file.profile.Name] = file.path
+	}
 	writes := map[string][]byte{}
 	deletes := map[string]struct{}{}
+	if target != nil {
+		deletes[paths[target.Name]] = struct{}{}
+	}
+	if source.Name != profile.Name {
+		deletes[paths[source.Name]] = struct{}{}
+		paths[profile.Name] = filepath.Join(s.Dir, slugify(profile.Name)+".yaml")
+	}
 	for _, updated := range profiles {
 		if updated.Name != profile.Name && !importsChanged(updated, source.Name, profile.Name) {
 			continue
 		}
-		data, err := yaml.Marshal(updated)
+		data, err := yaml.Marshal(updated.Authored())
 		if err != nil {
 			return fmt.Errorf("marshal profile %q: %w", updated.Name, err)
 		}
-		writes[filepath.Join(s.Dir, slugify(updated.Name)+".yaml")] = data
-	}
-	if slugify(source.Name) != slugify(profile.Name) {
-		deletes[filepath.Join(s.Dir, slugify(source.Name)+".yaml")] = struct{}{}
-	}
-	if target != nil {
-		deletes[filepath.Join(s.Dir, slugify(target.Name)+".yaml")] = struct{}{}
+		writes[paths[updated.Name]] = data
 	}
 	for path := range writes {
 		delete(deletes, path)

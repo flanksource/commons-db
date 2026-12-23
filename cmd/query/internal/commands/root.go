@@ -54,7 +54,7 @@ func newTree(options Options) (*cobra.Command, *httpCapture, error) {
 	root.PersistentFlags().String("config-dir", app.ResolveConfigDir(options.Args), "Query state directory (defaults to XDG config)")
 	root.PersistentFlags().String("profiles-dir", app.ResolveProfilesDir(options.Args), "Directory of profile YAML files")
 	root.PersistentFlags().String("db", app.ResolveDBURL(options.Args),
-		"PostgreSQL DSN; \"embedded\" uses the cluster the web app shares, empty uses --profiles-dir YAML")
+		"PostgreSQL DSN, which also stores profiles; \"embedded\" uses the cluster the web app shares and keeps profiles in --profiles-dir; empty runs without a database")
 	database, err := app.ResolveDatabaseOptions(options.Args)
 	if err != nil {
 		return nil, nil, err

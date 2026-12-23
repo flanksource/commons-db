@@ -11,6 +11,7 @@ import (
 
 	"github.com/flanksource/commons/properties"
 
+	"github.com/flanksource/commons-db/connection/store"
 	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/query"
 	execprovider "github.com/flanksource/commons-db/query/providers/exec"
@@ -226,6 +227,118 @@ printf '{"name":"%s"}\n' "$COMMONS_DB_EXEC_TEST_PASSTHROUGH"`},
 
 	It("accepts a command with the default format", func() {
 		Expect(execprovider.ExecOptions{Command: "x", Env: []types.EnvVar{{Name: "A", ValueStatic: "b"}}}.Validate()).To(Succeed())
+	})
+
+	Describe("with a connection", func() {
+		var dir string
+		connections := func() string {
+			dir = GinkgoT().TempDir()
+			return dir
+		}
+		runWith := func(connection string, options map[string]any) ([]query.Row, error) {
+			resolved, err := store.New(store.Layer{Name: store.LayerGlobal, Dir: dir})
+			Expect(err).ToNot(HaveOccurred())
+			ctx := context.New().WithConnectionResolver(resolved.ResolveConnection)
+			result, err := query.Execute(ctx, query.Profile{
+				Name:     "exec-connection-test",
+				Provider: query.ProviderConfig{Type: "exec", Connection: connection, Options: options},
+			})
+			if err != nil {
+				return nil, err
+			}
+			return result.Rows, nil
+		}
+
+		It("runs the command with an aws connection's credentials, not the host's", func() {
+			store := connections()
+			Expect(os.WriteFile(filepath.Join(store, "aws.yaml"), []byte(`apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata: {name: inventory, namespace: examples}
+spec:
+  aws:
+    region: eu-west-1
+    accessKey: {value: example-access}
+    secretKey: {value: example-secret}
+`), 0600)).To(Succeed())
+			GinkgoT().Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent/host-credentials")
+
+			rows, err := runWith("connection://examples/inventory", map[string]any{
+				"command": "sh", "passthroughEnv": []string{"AWS_SHARED_CREDENTIALS_FILE"},
+				"args": []string{"-c", `awk '/aws_access_key_id/{n++} END {printf "{\"keys\":%d,\"region\":\"%s\",\"host\":%s}", n, ENVIRON["AWS_DEFAULT_REGION"], (ENVIRON["AWS_SHARED_CREDENTIALS_FILE"] == "/nonexistent/host-credentials") ? "true" : "false"}' "$AWS_SHARED_CREDENTIALS_FILE"`},
+			})
+
+			Expect(err).ToNot(HaveOccurred())
+			Expect(rows).To(HaveLen(1))
+			Expect(rows[0]).To(Equal(query.Row{"keys": float64(1), "region": "eu-west-1", "host": false}))
+		})
+
+		Describe("connectionEnv", func() {
+			sqlServer := func() {
+				Expect(os.WriteFile(filepath.Join(connections(), "sql.yaml"), []byte(`apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata: {name: monitor, namespace: examples}
+spec:
+  type: sql_server
+  url: {value: "sqlserver://db.example.com?database=master"}
+  username: {value: example-monitor}
+  password: {value: example-monitor-secret}
+`), 0600)).To(Succeed())
+			}
+			options := func() map[string]any {
+				return map[string]any{
+					"command":       "sh",
+					"connectionEnv": map[string]any{"username": "DB_USER", "password": "DB_PASSWORD"},
+					"args": []string{"-c", `u=false; p=false; test "$DB_USER" = example-monitor && u=true; test "$DB_PASSWORD" = example-monitor-secret && p=true; printf '{"user":%s,"secret":%s}' $u $p`},
+				}
+			}
+
+			It("sets the connection's username and password in the variables it names", func() {
+				sqlServer()
+				rows, err := runWith("connection://examples/monitor", options())
+				Expect(err).ToNot(HaveOccurred())
+				Expect(rows).To(Equal([]query.Row{{"user": true, "secret": true}}))
+			})
+
+			It("runs with neither variable set when the request names no connection", func() {
+				connections()
+				rows, err := runWith("", options())
+				Expect(err).ToNot(HaveOccurred())
+				Expect(rows).To(Equal([]query.Row{{"user": false, "secret": false}}))
+			})
+
+			It("refuses a connection without the credential it names, before running anything", func() {
+				Expect(os.WriteFile(filepath.Join(connections(), "sql.yaml"), []byte(`apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata: {name: monitor, namespace: examples}
+spec:
+  type: sql_server
+  url: {value: "sqlserver://db.example.com?database=master"}
+  username: {value: example-monitor}
+`), 0600)).To(Succeed())
+				marker := filepath.Join(GinkgoT().TempDir(), "ran")
+				_, err := runWith("connection://examples/monitor", map[string]any{"command": "touch", "args": []string{marker},
+					"connectionEnv": map[string]any{"username": "DB_USER", "password": "DB_PASSWORD"}})
+				Expect(err).To(MatchError(And(ContainSubstring("password"), ContainSubstring("connection://examples/monitor"))))
+				Expect(marker).ToNot(BeAnExistingFile())
+			})
+		})
+
+		It("refuses a connection that is not aws, before running anything", func() {
+			store := connections()
+			Expect(os.WriteFile(filepath.Join(store, "http.yaml"), []byte(`apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata: {name: inventory, namespace: examples}
+spec:
+  http:
+    url: http://localhost:1
+`), 0600)).To(Succeed())
+			marker := filepath.Join(GinkgoT().TempDir(), "ran")
+
+			_, err := runWith("connection://examples/inventory", map[string]any{"command": "touch", "args": []string{marker}})
+
+			Expect(err).To(MatchError(And(ContainSubstring("aws"), ContainSubstring("connection://examples/inventory"))))
+			Expect(marker).ToNot(BeAnExistingFile())
+		})
 	})
 
 	It("refuses invalid options before running anything", func() {

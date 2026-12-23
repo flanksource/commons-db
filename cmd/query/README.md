@@ -21,11 +21,7 @@ go -C cmd/query run . serve --dev --port 8080 --profiles-dir ../../profiles
    clicky-ui `SecretKeySelector` (Secret / ConfigMap / Value) backed by
    `GET /api/v1/secrets[/preview]`; the chosen reference is stored as an
    `EnvVar` string (`secret://<name>/<key>`) and resolved at runtime.
-2. **Create profiles** — stored in the migrated PostgreSQL `profiles` table. Every
-   command resolves its store from the root `--db` flag, so the CLI reads what the
-   web app wrote; `--db=` opts out and falls back to YAML under `--profiles-dir`.
-   Existing YAML profiles are imported without overwriting
-   database rows. The form is driven by the profile-setup schema. A profile
+2. **Create profiles** — stored as YAML files under `--profiles-dir`, by default `$XDG_CONFIG_HOME/flanksource/query/profiles`, which the web app and every command read and write. With `--db` set to a PostgreSQL DSN they are stored in that database's `profiles` table instead, and `serve` imports the YAML files without overwriting rows. The form is driven by the profile-setup schema. A profile
    declares a `provider`, a `query`, server-side filter `params`, and output
    `columns`.
 3. **Run profiles** — `GET /api/v1/profile/{name}?<param>=<value>` validates the params, resolves their query references (`{{.params.<name>}}`), executes via the query engine, and returns the rows.
@@ -250,21 +246,16 @@ sessions → profiles → connections → secrets → schemas → clicky executo
 
 ## Frontend (`www/`)
 
-Runtime state defaults to `$XDG_CONFIG_HOME/flanksource/query`, falling back to
-`~/.config/flanksource/query` on every operating system. Embedded PostgreSQL
-uses the `postgres/` subdirectory and standalone/imported query profiles use
-`profiles/`. Override
-the root with `--config-dir` or `QUERY_CONFIG_DIR`; the existing
-`--data-dir`/`QUERY_DATA_DIR` and `--profiles-dir`/`QUERY_PROFILES_DIR`
-overrides remain available. Existing `.query/pg` and `./profiles` directories
-are not migrated automatically.
+Configuration defaults to `$XDG_CONFIG_HOME/flanksource/query`, falling back to `~/.config/flanksource/query` on every operating system, with query profiles in its `profiles/` subdirectory. Embedded PostgreSQL uses `$XDG_DATA_HOME/flanksource/query/postgres`. Override them with `--config-dir`/`QUERY_CONFIG_DIR`, `--profiles-dir`/`QUERY_PROFILES_DIR` and `--data-dir`/`QUERY_DATA_DIR`.
+
+A database an older version kept in `postgres/` under the config directory is not moved: pass that path as `--data-dir`, or move the directory while the server is stopped. Existing `.query/pg` and `./profiles` directories are not migrated either.
 
 `--db`/`QUERY_DB_URL` picks the store for `serve` and every sub-command alike:
 
 | Value | Store |
 | --- | --- |
-| `embedded` (default) | the cluster under `--data-dir`, started or reused |
-| a PostgreSQL DSN | that database, migrated on connect |
+| `embedded` (default) | profiles in `--profiles-dir`; everything else in the cluster under `--data-dir`, started or reused |
+| a PostgreSQL DSN | that database, profiles included, migrated on connect |
 | empty (`--db=`) | no database — YAML profiles, and `query connection` errors |
 
 Connecting is deferred until a command needs the store, so `--help`, `version`,
@@ -273,8 +264,7 @@ sub-command is left running for the next invocation; `serve` stops the one it
 starts.
 
 The toolbar exposes explicit **Add Connection** and **New Profile** actions; **New from Form** opens the whole profile schema instead of the guided builder.
-Connections and profiles are persisted in the embedded database. Private YAML
-profiles are imported on startup and remain the standalone CLI fallback. After
+Connections are persisted in the embedded database and profiles in `--profiles-dir`. Profiles an older version kept in the embedded database are moved to `profiles/` in the config directory the first time it is opened; one that differs from a file of the same name stays in the database and is logged. After
 a profile is added, the UI refreshes its OpenAPI
 discovery data and exposes the profile as a runnable sidebar surface without a
 server restart.
