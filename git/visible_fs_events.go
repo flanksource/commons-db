@@ -27,24 +27,17 @@ func sortedKeys[V any](values map[string]V) []string {
 // ends or watching stops, then closes the channel. A subscriber that falls
 // VisibleEventBuffer batches behind loses them for one rescan.
 func (v *VisibleFilesystem) Subscribe(ctx context.Context) (<-chan []VisibleEvent, error) {
-	listing, err := v.checkout.current()
-	if err != nil {
+	if err := v.Err(); err != nil {
 		return nil, err
 	}
 	follower := v.checkout.follower
 	if follower == nil {
 		return nil, ErrNotWatched
 	}
-	revealed, err := v.reveal(ctx, listing)
-	if err != nil {
+	if err := v.lockRevealed(ctx); err != nil {
 		return nil, err
 	}
-	v.checkout.mu.Lock()
 	defer v.checkout.mu.Unlock()
-	if v.checkout.err != nil {
-		return nil, v.checkout.err
-	}
-	v.revealed = revealed
 	subscription := &visibleSubscription{view: v, events: make(chan []VisibleEvent, VisibleEventBuffer), revealed: v.revealedFiles()}
 	follower.subscriptions[subscription] = struct{}{}
 	subscription.release = context.AfterFunc(ctx, func() {
@@ -52,7 +45,34 @@ func (v *VisibleFilesystem) Subscribe(ctx context.Context) (<-chan []VisibleEven
 		defer v.checkout.mu.Unlock()
 		follower.unsubscribe(subscription)
 	})
+	if v.rules.reveals {
+		// Reveal once more now that the view is followed: a change made while
+		// the ignored files were being read was reported to nobody, and the
+		// folders they are in may not be watched yet.
+		follower.report(nil)
+	}
 	return subscription.events, nil
+}
+
+// lockRevealed rereads the ignored files the view shows against the listing
+// being served, and leaves checkout.mu locked unless it fails.
+func (v *VisibleFilesystem) lockRevealed(ctx context.Context) error {
+	for {
+		listing, err := v.checkout.current()
+		if err != nil {
+			return err
+		}
+		revealed, err := v.reveal(ctx, listing)
+		if err != nil {
+			return err
+		}
+		v.checkout.mu.Lock()
+		if v.checkout.err == nil && v.checkout.listing == listing {
+			v.revealed = revealed
+			return nil
+		}
+		v.checkout.mu.Unlock()
+	}
 }
 
 // unsubscribe closes a subscription once. checkout.mu must be held.

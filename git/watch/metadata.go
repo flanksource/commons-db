@@ -30,13 +30,20 @@ type Stamps map[string]os.FileInfo
 func StampFiles(directory string, paths []string) (Stamps, error) {
 	stamps := make(Stamps, len(paths))
 	for _, rel := range paths {
-		info, err := os.Stat(filepath.Join(directory, filepath.FromSlash(rel)))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("stat %s in %s: %w", rel, directory, err)
+		if err := stamps.add(rel, filepath.Join(directory, filepath.FromSlash(rel))); err != nil {
+			return nil, err
 		}
-		stamps[rel] = info
 	}
 	return stamps, nil
+}
+
+func (s Stamps) add(name, path string) error {
+	info, err := os.Stat(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("stat %s: %w", path, err)
+	}
+	s[name] = info
+	return nil
 }
 
 // MetadataPaths lists, relative to the common dir, the metadata that moves when
@@ -149,8 +156,8 @@ func OwnIndex(worktree string) (string, error) {
 }
 
 // stampVisibility stamps the metadata of worktree that decides what Git shows
-// in it: its index and the repository's info/exclude. A worktree whose .git is
-// gone has none.
+// in it: its index, the repository's info/exclude and the configuration that may
+// name another ignore file. A worktree whose .git is gone has none.
 func stampVisibility(worktree string) (Stamps, error) {
 	index, err := OwnIndex(worktree)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -171,12 +178,12 @@ func stampVisibility(worktree string) (Stamps, error) {
 		}
 	}
 	stamps := Stamps{}
-	for _, path := range []string{index, filepath.Join(commonDir, "info", "exclude")} {
-		info, err := os.Stat(path)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("stat %s: %w", path, err)
+	for _, path := range []string{
+		index, filepath.Join(commonDir, "info", "exclude"), filepath.Join(commonDir, "config"), filepath.Join(gitDir, "config.worktree"),
+	} {
+		if err := stamps.add(path, path); err != nil {
+			return nil, err
 		}
-		stamps[path] = info
 	}
 	return stamps, nil
 }

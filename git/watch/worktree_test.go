@@ -2,12 +2,14 @@ package watch
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/flanksource/commons-db/git"
 	"github.com/flanksource/commons-db/git/gittest"
+	"github.com/fsnotify/fsnotify"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -125,5 +127,86 @@ var _ = Describe("Watcher of a visible filesystem", func() {
 		Expect(os.Rename(root, root+"-moved")).To(Succeed())
 
 		Eventually(visible.Err).WithTimeout(20 * time.Second).Should(MatchError(os.ErrNotExist))
+	})
+
+	DescribeTable("follows the user's own ignore file and the settings naming one", func(ctx SpecContext, chosen source) {
+		home := GinkgoT().TempDir()
+		global, local := filepath.Join(home, "global"), filepath.Join(home, "local")
+		Expect(os.WriteFile(filepath.Join(home, "config"), []byte("[core]\n excludesFile = "+global+"\n"), 0o644)).To(Succeed())
+		GinkgoT().Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "config"))
+		write("notes.md", "notes")
+		write("other.md", "other")
+		told, _ := follow(ctx, chosen)
+
+		Expect(os.WriteFile(global, []byte("notes.md\n"), 0o644)).To(Succeed())
+		Eventually(told).WithTimeout(20 * time.Second).Should(HaveKeyWithValue("notes.md", git.VisibleRemoved))
+
+		Expect(os.WriteFile(local, []byte("other.md\n"), 0o644)).To(Succeed())
+		run(ctx, "config", "core.excludesFile", local)
+		seen := map[string]git.VisibleOp{}
+		Eventually(func() map[string]git.VisibleOp { maps.Copy(seen, told()); return seen }).WithTimeout(20 * time.Second).
+			Should(And(HaveKeyWithValue("notes.md", git.VisibleCreated), HaveKeyWithValue("other.md", git.VisibleRemoved)))
+	},
+		Entry("with a recursive stream", sourceStream),
+		Entry("with a watch per folder", sourceFolders),
+		Entry("by polling", sourcePoll),
+	)
+
+	DescribeTable("follows ignored files a subscriber's overrides reveal", func(ctx SpecContext, chosen source) {
+		_, visible := follow(ctx, chosen)
+		built, err := visible.Sub(ctx, "build", []string{"!*"})
+		Expect(err).NotTo(HaveOccurred())
+		events, err := built.Subscribe(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		time.Sleep(time.Second)
+
+		write("build/out.md", "a longer out")
+		Eventually(events).WithTimeout(20 * time.Second).Should(Receive(Equal([]git.VisibleEvent{{Path: "out.md", Op: git.VisibleChanged}})))
+		Expect(os.Mkdir(filepath.Join(root, "build", "deeper"), 0o755)).To(Succeed())
+		time.Sleep(time.Second)
+		write("build/deeper/more.md", "more")
+		Eventually(events).WithTimeout(20 * time.Second).Should(Receive(Equal([]git.VisibleEvent{{Path: "deeper/more.md", Op: git.VisibleCreated}})))
+	},
+		Entry("with a recursive stream", sourceStream),
+		Entry("with a watch per folder", sourceFolders),
+	)
+
+	DescribeTable("stops with an error when another checkout takes the folder's place", func(ctx SpecContext, chosen source) {
+		_, visible := follow(ctx, chosen)
+		replacement := root + "-replacement"
+		Expect(os.CopyFS(replacement, os.DirFS(root))).To(Succeed())
+
+		Expect(os.Rename(root, root+"-moved")).To(Succeed())
+		Expect(os.Rename(replacement, root)).To(Succeed())
+
+		Eventually(visible.Err).WithTimeout(20 * time.Second).Should(MatchError(ContainSubstring("was replaced by another folder")))
+	},
+		Entry("with events", source("")),
+		Entry("by polling", sourcePoll),
+	)
+
+	Describe("watch per folder", func() {
+		var folders *folderWatch
+		reports := make(chan []git.WorktreeChange, 10)
+		BeforeEach(func() {
+			var err error
+			folders, err = newFolderWatch(&worktreeWatch{root: root, report: func(changes []git.WorktreeChange) { reports <- changes }})
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(folders.close)
+			Expect(folders.cover([]string{".", "docs"})).To(BeTrue())
+			Expect(folders.cover([]string{".", "docs"})).To(BeFalse())
+		})
+
+		It("watches every folder anew after an overflow, which may have hidden its replacement", func() {
+			folders.failed(fsnotify.ErrEventOverflow)
+			Eventually(reports).Should(Receive(Equal([]git.WorktreeChange{{Path: ".", Lost: true}})))
+
+			Expect(folders.cover([]string{".", "docs"})).To(BeTrue())
+			Expect(folders.cover([]string{".", "docs"})).To(BeFalse())
+		})
+
+		It("asks for another listing when a folder became a file", func() {
+			Expect(folders.cover([]string{".", "docs", "docs/guide.md/gone"})).To(BeTrue())
+		})
 	})
 })

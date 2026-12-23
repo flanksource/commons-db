@@ -3,7 +3,9 @@ package git_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"time"
@@ -38,6 +40,35 @@ func (w *scriptedWatcher) Close() error {
 	defer w.mu.Unlock()
 	w.closed = true
 	return nil
+}
+
+func (w *scriptedWatcher) latest() git.WorktreeScope {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.scopes[len(w.scopes)-1]
+}
+
+// heldIgnoredListing makes git keep back each listing of ignored files, once it
+// has made it and the file at listed exists, until release is called.
+func heldIgnoredListing() (listed string, release func()) {
+	GinkgoHelper()
+	realGit, err := exec.LookPath("git")
+	Expect(err).NotTo(HaveOccurred())
+	dir := GinkgoT().TempDir()
+	listed, released := filepath.Join(dir, "listed"), filepath.Join(dir, "released")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+*--ignored*)
+	'%[1]s' "$@" > '%[2]s.'$$ || exit 1
+	touch '%[2]s'
+	while [ ! -e '%[3]s' ]; do sleep 0.05; done
+	exec cat '%[2]s.'$$ ;;
+esac
+exec '%[1]s' "$@"
+`, realGit, listed, released)
+	Expect(os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755)).To(Succeed())
+	GinkgoT().Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return listed, func() { Expect(os.WriteFile(released, nil, 0o644)).To(Succeed()) }
 }
 
 func (w *scriptedWatcher) isClosed() bool {
@@ -184,6 +215,69 @@ var _ = Describe("Watched visible filesystem", func() {
 
 		Eventually(second).Should(BeClosed())
 		Expect(visible.Err()).To(MatchError(context.Canceled))
+	})
+
+	It("tells a subscriber of a revealed file that appeared while it subscribed", func(ctx SpecContext) {
+		root := visibleFixture()
+		visible, watcher := open(ctx, root)
+		docs, err := visible.Sub(ctx, "docs", []string{"!*.draft.md"})
+		Expect(err).NotTo(HaveOccurred())
+		listed, release := heldIgnoredListing()
+
+		subscribed := make(chan (<-chan []git.VisibleEvent))
+		go func() {
+			defer GinkgoRecover()
+			subscribed <- subscribe(ctx, docs)
+		}()
+		Eventually(listed).WithTimeout(wait).Should(BeAnExistingFile())
+		writeFixtureFiles(root, "docs/late.draft.md")
+		watcher.changed("docs/late.draft.md")
+		Consistently(subscribed).WithTimeout(time.Second).ShouldNot(Receive())
+		release()
+
+		var events <-chan []git.VisibleEvent
+		Eventually(subscribed).WithTimeout(wait).Should(Receive(&events))
+		Eventually(events).WithTimeout(wait).Should(Receive(Equal([]git.VisibleEvent{{Path: "late.draft.md", Op: git.VisibleCreated}})))
+		Expect(docs.ReadFile("late.draft.md")).NotTo(BeEmpty())
+	})
+
+	It("reads the ignore settings again when a rule may have changed", func(ctx SpecContext) {
+		root, home := visibleFixture(), fixtureTempDir()
+		config, first, second := filepath.Join(home, "config"), filepath.Join(home, "first"), filepath.Join(home, "second")
+		writeFixtureFile(home, "first", "/unused\n")
+		writeFixtureFile(home, "second", "/docs/deep\n")
+		writeFixtureFile(home, "config", "[core]\n excludesFile = "+first+"\n")
+		GinkgoT().Setenv("GIT_CONFIG_GLOBAL", config)
+		visible, watcher := open(ctx, root)
+		events := subscribe(ctx, visible)
+
+		writeFixtureFile(home, "config", "[core]\n excludesFile = "+second+"\n")
+		watcher.report([]git.WorktreeChange{{Path: ".", Relist: true}})
+		Eventually(events).WithTimeout(wait).Should(Receive(Equal([]git.VisibleEvent{{Path: "docs/deep/b.md", Op: git.VisibleRemoved}})))
+
+		gitFixture(root, "config", "core.excludesFile", first)
+		watcher.report([]git.WorktreeChange{{Path: ".", Relist: true}})
+		Eventually(events).WithTimeout(wait).Should(Receive(Equal([]git.VisibleEvent{{Path: "docs/deep/b.md", Op: git.VisibleCreated}})))
+	})
+
+	It("gives the watcher the ignored folders a subscriber's overrides reveal", func(ctx SpecContext) {
+		root := visibleFixture()
+		visible, watcher := open(ctx, root)
+		revealing, err := visible.Sub(ctx, ".", []string{"!private"})
+		Expect(err).NotTo(HaveOccurred())
+		folders := func() []string {
+			found, err := watcher.latest().Directories(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			return found
+		}
+		Expect(folders()).NotTo(ContainElement("private"))
+
+		subscribe(ctx, revealing)
+
+		Eventually(folders).WithTimeout(wait).Should(ContainElements("private", "private/sub"))
+		Expect(os.MkdirAll(filepath.Join(root, "private", "new"), 0o755)).To(Succeed())
+		watcher.changed("private/new")
+		Eventually(folders).WithTimeout(wait).Should(ContainElement("private/new"))
 	})
 
 	It("gives a watcher that needs them the folders git lists nothing in", func(ctx SpecContext) {
