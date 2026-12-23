@@ -203,6 +203,52 @@ var _ = Describe("GitHub App installation authentication", func() {
 		Expect(err).To(MatchError(ContainSubstring("did not return a repository ID")))
 		Expect(api.Calls()).To(HaveLen(2))
 	})
+
+	// Other modules call this function, and nothing in this one does.
+	It("exports a token source limited to a scope, minting again only near expiry", func(ctx SpecContext) {
+		lifetime := time.Hour
+		var issued atomic.Int32
+		api := newFakeAPI(map[string]func(*http.Request) apiReply{
+			"POST /api/v3/app/installations/42/access_tokens": func(*http.Request) apiReply {
+				return installationTokenReply(fmt.Sprintf("token-%d", issued.Add(1)), lifetime)
+			},
+		})
+		connection.URL = api.Server.URL + "/api/v3"
+		source, err := git.GitHubAppTokenSource(connection, git.GitHubAppTokenScope{
+			Repositories: []string{"rules", "examples"}, Permissions: map[string]string{"contents": "write"},
+		})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(api.Calls()).To(BeEmpty(), "building a source makes no request")
+		Expect(source(ctx)).To(Equal("token-1"))
+		Expect(source(ctx)).To(Equal("token-1"))
+		Expect(api.Calls()).To(HaveLen(1))
+		Expect(api.Calls()[0].Body).To(Equal(map[string]any{
+			"repositories": []any{"examples", "rules"}, "permissions": map[string]any{"contents": "write"},
+		}))
+
+		lifetime = time.Minute
+		whole, err := git.GitHubAppTokenSource(connection, git.GitHubAppTokenScope{})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(whole(ctx)).To(Equal("token-2"))
+		Expect(whole(ctx)).To(Equal("token-3"))
+		Expect(api.Calls()[1].Body).To(BeEmpty())
+	})
+
+	DescribeTable("refuses a token scope it cannot limit to", func(scope git.GitHubAppTokenScope, message string) {
+		_, err := git.GitHubAppTokenSource(connection, scope)
+		Expect(err).To(MatchError(ContainSubstring(message)))
+	},
+		Entry("a repository with its owner", git.GitHubAppTokenScope{Repositories: []string{"acme/rules"}}, "without its owner"),
+		Entry("a repository without a name", git.GitHubAppTokenScope{Repositories: []string{""}}, "without its owner"),
+		Entry("a repository ID of 0", git.GitHubAppTokenScope{RepositoryIDs: []int64{0}}, "must be positive"),
+		Entry("a permission without an access level", git.GitHubAppTokenScope{Permissions: map[string]string{"contents": ""}}, "needs a name and an access level"),
+	)
+
+	It("refuses a connection that is not a GitHub App's", func() {
+		connection.Properties["authType"] = "token"
+		_, err := git.GitHubAppTokenSource(connection, git.GitHubAppTokenScope{})
+		Expect(err).To(MatchError(ContainSubstring("is not a GitHub App connection")))
+	})
 })
 
 func installationTokenReply(token string, lifetime time.Duration) apiReply {
