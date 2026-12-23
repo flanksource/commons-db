@@ -31,6 +31,9 @@ var indexVersion = crc32.ChecksumIEEE([]byte(schema + contentVersion))
 // saveDelay is how long after a change the index is saved, so that several changes are written once.
 var saveDelay = 30 * time.Second
 
+// maxSaveDelay bounds the wait before a failed save is tried again, which doubles each time.
+const maxSaveDelay = 10 * time.Minute
+
 // saveAnyway is how old a file may get while nothing changes: it also says when the records were last read.
 const saveAnyway = 24 * time.Hour
 
@@ -56,12 +59,19 @@ func (i *Index) startSaving() {
 				return
 			case <-i.saver.wake:
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(saveDelay):
-			}
-			if err := i.save(ctx); err != nil && ctx.Err() == nil {
+			for delay := saveDelay; ; delay = min(2*delay, maxSaveDelay) {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+				err := i.save(ctx)
+				if err == nil {
+					break
+				}
+				if ctx.Err() != nil {
+					return
+				}
 				i.report(err)
 			}
 		}
@@ -185,6 +195,10 @@ func (i *Index) openSaved(ctx context.Context) (*sql.DB, error) {
 	if !ok || err != nil {
 		return nil, err
 	}
+	file, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
 	db, err := memoryDatabase()
 	if err != nil {
 		return nil, err
@@ -192,7 +206,7 @@ func (i *Index) openSaved(ctx context.Context) (*sql.DB, error) {
 	if err := loadSaved(ctx, db, path); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
-	i.saver.saved.Store(time.Now().Unix())
+	i.saver.saved.Store(file.ModTime().Unix())
 	return db, nil
 }
 

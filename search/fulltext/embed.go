@@ -322,9 +322,9 @@ func (i *Index) nearest(ctx context.Context, q Query) ([]ranked, error) {
 	}
 	if i.placedModel() != model {
 		missing = total
-		i.wakeEmbedding()
 	}
 	if missing != 0 {
+		i.wakeEmbedding() // a loaded index may be one whose embedding was cut short
 		i.vector.mu.Lock()
 		failed := i.vector.failed
 		i.vector.mu.Unlock()

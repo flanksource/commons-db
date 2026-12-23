@@ -111,37 +111,47 @@ func long(texts []string) []string {
 	return slices.DeleteFunc(slices.Clone(texts), func(text string) bool { return utf8.RuneCountInString(text) < trigram })
 }
 
-// containing returns the docs whose id, title or body hold each of the text's words as written, wherever: named is the
-// one the text is the id of, and the others come with those whose id begins with it first.
-func (i *Index) containing(ctx context.Context, q Query) (named, others []int64, err error) {
+// named returns the docs whose id the text is, GUIDs included.
+func (i *Index) named(ctx context.Context, q Query) ([]int64, error) {
+	found, err := i.ranking(ctx, "SELECT id, 1 FROM docs WHERE scope = ? AND kind = ? AND lower(key) = lower(?) ORDER BY key", q.Scope, q.Kind, strings.TrimSpace(q.Text))
+	return idsOf(found), err
+}
+
+// containing returns the docs whose id, title or body hold each of the text's words as written, wherever, those whose id
+// begins with the text first. words are the text's: the index of parts cannot look up the short ones, which are looked
+// for in the docs it finds.
+func (i *Index) containing(ctx context.Context, q Query, words []string) ([]int64, error) {
 	text := strings.TrimSpace(guids.ReplaceAllString(q.Text, " "))
 	parts := long(strings.Fields(text))
 	if len(parts) == 0 || len(parts) > maxWords {
-		return nil, nil, nil
+		return nil, nil
 	}
 	for at, part := range parts {
 		parts[at] = quoted(part)
 	}
-	rows, err := i.db.QueryContext(ctx, `SELECT docs.id, lower(docs.key) = lower(?1), lower(substr(docs.key, 1, length(?1))) = lower(?1) AS begins
+	short := slices.DeleteFunc(slices.Clone(words), func(word string) bool { return utf8.RuneCountInString(word) >= trigram })
+	rows, err := i.db.QueryContext(ctx, `SELECT docs.id, lower(substr(docs.key, 1, length(?1))) = lower(?1) AS begins,
+		CASE WHEN ?6 THEN docs.key || ' ' || docs.title || ' ' || docs.body ELSE '' END
 		FROM parts JOIN docs ON docs.id = parts.rowid WHERE parts MATCH ?2 AND docs.scope = ?3 AND docs.kind = ?4
-		ORDER BY begins DESC, CASE WHEN begins THEN docs.key END, bm25(parts, ?5, 1.0), docs.key`, text, strings.Join(parts, " AND "), q.Scope, q.Kind, titleWeight)
+		ORDER BY begins DESC, CASE WHEN begins THEN docs.key END, bm25(parts, ?5, 1.0), docs.key`, text, strings.Join(parts, " AND "), q.Scope, q.Kind, titleWeight, len(short) != 0)
 	if err != nil {
-		return nil, nil, fmt.Errorf("search the parts of words: %w", err)
+		return nil, fmt.Errorf("search the parts of words: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
+	var ids []int64
 	for rows.Next() {
 		var id int64
-		var is, begins bool
-		if err := rows.Scan(&id, &is, &begins); err != nil {
-			return nil, nil, fmt.Errorf("search the parts of words: %w", err)
+		var begins bool
+		var held string
+		if err := rows.Scan(&id, &begins, &held); err != nil {
+			return nil, fmt.Errorf("search the parts of words: %w", err)
 		}
-		if is {
-			named = append(named, id)
-		} else {
-			others = append(others, id)
+		held = strings.ToLower(held)
+		if !slices.ContainsFunc(short, func(word string) bool { return !strings.Contains(held, word) }) {
+			ids = append(ids, id)
 		}
 	}
-	return named, others, rows.Err()
+	return ids, rows.Err()
 }
 
 // searchPattern reads the docs holding the pattern's longer literals, or every one when it has none, and matches them.

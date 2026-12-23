@@ -136,6 +136,8 @@ var _ = Describe("a full-text index", func() {
 			Entry("nothing", "xyzzy"),
 			Entry("a name in lower case", "manageschemebilling", "GL.1"),
 			Entry("the middle of a word", "olding", "GL.2"),
+			Entry("the middle of a word with that of a short one", "olding ax", "GL.2"),
+			Entry("no middle of a word when a short one is missing", "olding xq"),
 			Entry("names and words together", "schemebilling invoice", "GL.1"),
 			Entry("an id before what else holds it", "gl.3", "GL.3"),
 			Entry("part of an id", "GL.", "GL.1", "GL.2", "GL.3", "GL.4"),
@@ -149,7 +151,17 @@ var _ = Describe("a full-text index", func() {
 			Entry("a pattern with a GUID", "%8f14e45f-ea1d%", "GL.4"),
 		)
 
-		It("lets a word some record holds stand, although another is near it", func() {
+		It("finds a record by an id that is or holds a GUID, in its own scope and kind", func() {
+			const guid = "8f14e45f-ea1d-4c57-b2d0-5f8ce60bcbb7"
+			held := append(docs[:4:4], doc(guid, "Bare", ""), doc("REQ-"+guid, "Prefixed", ""))
+			Expect(index.Sync(ctx, "dev", "rule", held)).To(Succeed())
+			Expect(index.Sync(ctx, "qa", "rule", held)).To(Succeed())
+			Expect(index.Sync(ctx, "dev", "test", held)).To(Succeed())
+			Expect([][]string{ids(index, guid), ids(index, " "+strings.ToUpper(guid)+" "), ids(index, "REQ-"+guid)}).
+				To(Equal([][]string{{guid}, {guid}, {"REQ-" + guid}}))
+		})
+
+		It("lets a word some record holds stand,although another is near it", func() {
 			Expect(index.Sync(ctx, "dev", "test", []fulltext.Doc{doc("T.1", "Lapsed", "")})).To(Succeed())
 			Expect(index.Sync(ctx, "dev", "rule", []fulltext.Doc{doc("GL.5", "Elapsed", "")})).To(Succeed())
 			Expect(ids(index, "lapsed")).To(Equal([]string{"GL.5"}), "as part of a word")
@@ -193,6 +205,12 @@ var _ = Describe("a full-text index", func() {
 			index := open(fulltext.Options{Embedder: embedder})
 			Expect(index.Sync(ctx, "dev", "rule", docs)).To(Succeed())
 			Expect(ids(index, "withholding")).To(Equal([]string{"GL.2"}))
+		})
+
+		It("does not take a record without a short word for one holding every word", func() {
+			index := open(fulltext.Options{Embedder: embedder})
+			Expect(index.Sync(ctx, "dev", "rule", docs)).To(Succeed())
+			Eventually(func() []string { return ids(index, "lapse ox") }).Should(HaveLen(4))
 		})
 
 		It("ranks a record near in meaning before the ones sharing a word that says little", func() {
@@ -354,6 +372,49 @@ var _ = Describe("a full-text index", func() {
 			after, err := os.Stat(path)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(os.SameFile(before, after)).To(BeTrue())
+		})
+
+		It("is written again when its file is a day old, although nothing changed", func() {
+			saved(fulltext.Options{}, docs)
+			old := time.Now().Add(-25 * time.Hour)
+			Expect(os.Chtimes(path, old, old)).To(Succeed())
+			saved(fulltext.Options{}, docs)
+			file, err := os.Stat(path)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(file.ModTime()).To(BeTemporally("~", time.Now(), time.Minute))
+		})
+
+		It("is saved once it can be, after a save that failed", func() {
+			DeferCleanup(fulltext.SetSaveDelay(10 * time.Millisecond))
+			folder := filepath.Dir(path)
+			Expect(os.WriteFile(folder, nil, 0o600)).To(Succeed())
+			var failures atomic.Int32
+			index := open(fulltext.Options{IndexPath: path, OnError: func(error) { failures.Add(1) }})
+			Expect(index.Sync(ctx, "dev", "rule", docs)).To(Succeed())
+			Eventually(failures.Load).Should(BeNumerically(">=", 2))
+			Expect(os.Remove(folder)).To(Succeed())
+			Eventually(path).Should(BeAnExistingFile())
+		})
+
+		It("goes on embedding the records the last process had not finished", func() {
+			held := make([]fulltext.Doc, 20)
+			for n := range held {
+				held[n] = doc(fmt.Sprintf("D.%02d", n), "Record", fmt.Sprintf("number %d", n))
+			}
+			search := func(index *fulltext.Index) func() error {
+				return func() error {
+					_, err := index.Search(ctx, fulltext.Query{Scope: "dev", Kind: "rule", Text: "terminated"})
+					return err
+				}
+			}
+			stuck := &meaning{model: "topics", blocked: make(chan struct{})}
+			index, err := fulltext.Open(fulltext.Options{IndexPath: path, Embedder: stuck})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(index.Sync(ctx, "dev", "rule", held)).To(Succeed())
+			stuck.blocked <- struct{}{}
+			Eventually(search(index)).Should(MatchError(ContainSubstring("16 of 20")))
+			Expect(index.Close()).To(Succeed())
+			Eventually(search(open(fulltext.Options{IndexPath: path, Embedder: &meaning{model: "topics"}}))).Should(Succeed())
 		})
 
 		It("starts empty, saying why, from a file that is none, and replaces it", func() {

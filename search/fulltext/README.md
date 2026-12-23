@@ -121,7 +121,7 @@ The first step that finds something answers:
 2. **Corrected spelling.** Words that no entry holds are replaced by similar ones that some entry does.
 3. **Any word.** Entries holding any of the words, merged with those closest in meaning if there is an embedder.
 
-Title words count twice as much as body words. Names are split, so `order status` finds `UpdateOrderStatus`. GUIDs are ignored, except in `%` patterns.
+Title words count twice as much as body words. Names are split, so `order status` finds `UpdateOrderStatus`. GUIDs are ignored, except in `%` patterns and in a text that is an entry's whole ID.
 
 A text containing `%` is a pattern instead: `%` stands for any characters, and case is ignored. Matches are ordered by ID.
 
@@ -161,7 +161,7 @@ index, err := fulltext.Open(fulltext.Options{
 
 A search always runs on the database in memory. `IndexPath` is a copy of it:
 
-- **Saving:** about 30 seconds after a change, and on `Close`. The copy is written beside the file and then replaces it, so the file is never half written. Nothing is written when nothing changed.
+- **Saving:** about 30 seconds after a change, and on `Close`. The copy is written beside the file and then replaces it, so the file is never half written. When nothing changed, the file is written again only once it is a day old, to record that the entries are still read. A save that fails goes to `OnError` and is tried again, after at most 10 minutes.
 - **Loading:** `Open` copies the file into memory and checks it. The next `Sync` writes only the differences.
 - **Freshness:** a `Source` answers from the loaded entries at once and always loads them again in the background. Until that ends, results are as old as the file.
 - **Bad files:** a damaged file goes to `OnError`, and one from another version of the index is ignored. Either way the index starts empty and the file is replaced.
