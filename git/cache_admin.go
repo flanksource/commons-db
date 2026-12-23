@@ -46,6 +46,13 @@ func (c *Cache) Evict(ctx context.Context, o EvictOptions) (_ EvictResult, err e
 	if refs != "" {
 		return EvictResult{}, fmt.Errorf("%w: retained snapshot %s", ErrCacheBusy, refs)
 	}
+	draft, err := unpublishedDraft(ctx, paths.git, o.Owner)
+	if err != nil {
+		return EvictResult{}, err
+	}
+	if draft != "" {
+		return EvictResult{}, fmt.Errorf("%w: unpushed draft %s", ErrCacheBusy, draft)
+	}
 	leases, err := lockIdleWorktrees(filepath.Join(paths.dir, "worktrees"))
 	if err != nil {
 		return EvictResult{}, err

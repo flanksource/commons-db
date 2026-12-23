@@ -156,7 +156,8 @@ func remoteOf(owner, repo *Repository) string {
 // fetchOptions configures fetch: Ref is fetched from Repo into the repository
 // at Dir, the mirror of Owner. Refspecs, when set, replace Ref's refspec (Ref
 // then only names the fetch). Depth > 0 shallows the fetch; Flags are extra
-// fetch options (e.g. --unshallow). Destination, when set, is the ref the
+// fetch options (e.g. --unshallow) and Config extra git configuration for this
+// fetch only. Destination, when set, is the ref the
 // fetched commit is read from instead of FETCH_HEAD, which is then not
 // written: concurrent fetches into one repository (an object pool) would
 // race on it.
@@ -168,6 +169,7 @@ type fetchOptions struct {
 	Ref         Ref
 	Depth       int
 	Flags       []string
+	Config      []configPair
 	Pool        string
 	Destination string
 }
@@ -176,7 +178,7 @@ type fetchOptions struct {
 // newer than the SHA ls-remote reported.
 func fetch(ctx context.Context, options fetchOptions) (sha string, err error) {
 	repo, ref := options.Repo, options.Ref
-	env, cleanup, err := commandEnv(ctx, repo, gitRead)
+	env, cleanup, err := commandEnv(ctx, repo, gitRead, options.Config...)
 	if err != nil {
 		return "", err
 	}

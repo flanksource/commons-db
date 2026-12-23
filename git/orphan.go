@@ -33,7 +33,7 @@ func (c *Cache) CreateOrphan(ctx context.Context, repo *Repository, o OrphanOpti
 	if err = ensureMirror(ctx, dir); err != nil {
 		return "", err
 	}
-	sha, err = commitInIndex(ctx, dir, "", ChangeRequest{Branch: o.Branch, Author: o.Author, Files: o.Files, Message: o.Message})
+	sha, err = commitInIndex(ctx, indexTarget{Directory: dir, Scratch: c.Root}, "",ChangeRequest{Branch: o.Branch, Author: o.Author, Files: o.Files, Message: o.Message})
 	if err != nil {
 		return "", err
 	}
