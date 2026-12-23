@@ -58,20 +58,31 @@ type load struct {
 	failed  error         // why the last read failed
 }
 
-func (i *Index) loadOf(ctx context.Context, scope string, kind search.Kind) (*load, error) {
+type loadKey struct {
+	scope string
+	kind  search.Kind
+}
+
+// loadOf waits for the database without holding i.mu, which would keep other searches waiting past their contexts.
+func (i *Index) loadOf(ctx context.Context, key loadKey) (*load, error) {
+	i.mu.Lock()
+	held := i.loads[key]
+	i.mu.Unlock()
+	if held != nil {
+		return held, nil
+	}
+	read := &load{}
+	var at int64
+	switch err := i.db.QueryRowContext(ctx, "SELECT at FROM reads WHERE scope = ? AND kind = ?", key.scope, key.kind).Scan(&at); {
+	case err == nil:
+		read.at = time.Unix(at, 0)
+	case !errors.Is(err, sql.ErrNoRows):
+		return nil, fmt.Errorf("read the full-text index: %w", err)
+	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	key := scope + "\x00" + string(kind)
-	if i.loads[key] == nil {
-		held := &load{}
-		var at int64
-		switch err := i.db.QueryRowContext(ctx, "SELECT at FROM reads WHERE scope = ? AND kind = ?", scope, kind).Scan(&at); {
-		case err == nil:
-			held.at = time.Unix(at, 0)
-		case !errors.Is(err, sql.ErrNoRows):
-			return nil, fmt.Errorf("read the full-text index: %w", err)
-		}
-		i.loads[key] = held
+	if i.loads[key] == nil { // no other search was first
+		i.loads[key] = read
 	}
 	return i.loads[key], nil
 }
@@ -85,7 +96,7 @@ func (l *load) state() (at time.Time, failed error) {
 // refresh starts a read of docs that are due. It says what a search is lacking when none were read yet or the last
 // read failed, and fails when the first did.
 func (s Source) refresh(ctx context.Context) (lacking, err error) {
-	l, err := s.Index.loadOf(ctx, s.Scope, s.SourceKind)
+	l, err := s.Index.loadOf(ctx, loadKey{s.Scope, s.SourceKind})
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +152,9 @@ func (s Source) start(ctx context.Context, l *load) error {
 			docs = nil
 		}
 		if err == nil || none {
-			err = errors.Join(err, s.Index.Sync(ctx, s.Scope, s.SourceKind, docs))
+			if failed := s.Index.Sync(ctx, s.Scope, s.SourceKind, docs); failed != nil {
+				err, none = failed, false // what was read before is still held
+			}
 		}
 		l.mu.Lock()
 		defer l.mu.Unlock()

@@ -54,7 +54,7 @@ type Index struct {
 	write   sync.Mutex
 
 	mu     sync.Mutex
-	loads  map[string]*load
+	loads  map[loadKey]*load
 	vector vectors
 	saver  saver
 }
@@ -78,10 +78,7 @@ const vectorSchema = `CREATE TABLE IF NOT EXISTS kept.vectors (model TEXT NOT NU
 	used INTEGER NOT NULL, PRIMARY KEY (model, text_hash, part)) WITHOUT ROWID;`
 
 func Open(options Options) (*Index, error) {
-	if options.IndexPath != "" && filepath.Clean(options.IndexPath) == filepath.Clean(options.VectorPath) {
-		return nil, fmt.Errorf("open full-text index: %s is the same file for the index and its vectors", options.IndexPath)
-	}
-	index := &Index{options: options, loads: map[string]*load{}}
+	index := &Index{options: options, loads: map[loadKey]*load{}}
 	if err := index.openDatabase(context.Background()); err != nil {
 		return nil, fmt.Errorf("open full-text index: %w", err)
 	}
@@ -92,7 +89,37 @@ func Open(options Options) (*Index, error) {
 	return index, nil
 }
 
+// separateFiles fails when both paths of o name one file, which saving the index would replace. Names of a file that does
+// not exist yet, such as those through a linked folder, are only known to be one once it does.
+func (o Options) separateFiles() error {
+	if o.IndexPath == "" || o.VectorPath == "" {
+		return nil
+	}
+	index, err := filepath.Abs(o.IndexPath)
+	if err != nil {
+		return err
+	}
+	vectors, err := filepath.Abs(o.VectorPath)
+	if err != nil {
+		return err
+	}
+	same := index == vectors
+	if !same {
+		// A file that cannot be read is reported where it is opened.
+		indexFile, indexErr := os.Stat(index)
+		vectorFile, vectorErr := os.Stat(vectors)
+		same = indexErr == nil && vectorErr == nil && os.SameFile(indexFile, vectorFile)
+	}
+	if same {
+		return fmt.Errorf("%s is the same file for the index and its vectors in %s", o.IndexPath, o.VectorPath)
+	}
+	return nil
+}
+
 func (i *Index) openDatabase(ctx context.Context) error {
+	if err := i.options.separateFiles(); err != nil {
+		return err
+	}
 	db, err := i.openSaved(ctx)
 	if err != nil {
 		// What the file held is read again from where it came.
@@ -108,6 +135,9 @@ func (i *Index) openDatabase(ctx context.Context) error {
 	}
 	if err := attachVectors(ctx, db, i.options.VectorPath); err != nil {
 		return errors.Join(fmt.Errorf("vectors in %q: %w", i.options.VectorPath, err), db.Close())
+	}
+	if err := i.options.separateFiles(); err != nil { // the file of the vectors exists by now
+		return errors.Join(err, db.Close())
 	}
 	if err := db.QueryRowContext(ctx, "SELECT COALESCE(MAX(model), '') FROM placing").Scan(&i.vector.model); err != nil {
 		return errors.Join(err, db.Close())

@@ -225,7 +225,7 @@ func placeVectors(ctx context.Context, tx *sql.Tx, model, hashes string) error {
 		return err
 	}
 	const unplaced = "placed = 0 AND docs.text_hash IN (SELECT value FROM json_each(?))"
-	if _, err := tx.ExecContext(ctx, `INSERT INTO near (rowid, space, vector) SELECT docs.id * ? + v.part, docs.scope || char(31) || docs.kind, v.vector
+	if _, err := tx.ExecContext(ctx, `INSERT INTO near (rowid, space, vector) SELECT docs.id * ? + v.part, json_array(docs.scope, docs.kind), v.vector
 		FROM docs JOIN vectors v ON v.model = ? AND v.text_hash = docs.text_hash WHERE `+unplaced, maxParts, model, hashes); err != nil {
 		return err
 	}
@@ -338,7 +338,7 @@ func (i *Index) nearest(ctx context.Context, q Query) ([]ranked, error) {
 		return nil, fmt.Errorf("search by meaning: %w", err)
 	}
 	// Of vectors of length 1, this is the cosine of the angle between them.
-	parts, err := i.ranking(ctx, "SELECT rowid, 1 - distance * distance / 2 FROM near WHERE vector MATCH ? AND k = ? AND space = ? || char(31) || ? ORDER BY distance", encode(asked[0]), maxNear, q.Scope, q.Kind)
+	parts, err := i.ranking(ctx, "SELECT rowid, 1 - distance * distance / 2 FROM near WHERE vector MATCH ? AND k = ? AND space = json_array(?, ?) ORDER BY distance", encode(asked[0]), maxNear, q.Scope, q.Kind)
 	if err != nil {
 		return nil, fmt.Errorf("search by meaning: %w", err)
 	}

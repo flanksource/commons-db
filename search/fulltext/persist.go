@@ -24,7 +24,7 @@ import (
 
 // contentVersion names what is written into the tables of schema. Bump it when that changes and schema does not, such
 // as when prose or textindex.SplitName reads a text differently: a file of another version is not loaded.
-const contentVersion = "1"
+const contentVersion = "2"
 
 var indexVersion = crc32.ChecksumIEEE([]byte(schema + contentVersion))
 
