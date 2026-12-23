@@ -59,6 +59,12 @@ func (h *execHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if r.Method == http.MethodGet {
+		if name, tail, ok := h.tracesPath(r.URL.EscapedPath()); ok {
+			h.serveTraces(w, r, name, tail)
+			return
+		}
+	}
 	// HEAD answers the same question as GET and is how a caller reads the paging
 	// headers — the total above all — without paying for the rows. The body is
 	// discarded rather than never produced: the totals it reports are only known
@@ -151,29 +157,30 @@ type executionRequest struct {
 	export  exportRequest
 }
 
-// resolveExecution answers every question a profile URL raises before its rows
-// are read. It writes its own failure response and reports false when it did.
-func (h *execHandler) resolveExecution(w http.ResponseWriter, r *http.Request, name string) (executionRequest, bool) {
+// resolveProfile is the stored profile a URL names, over the connection the
+// request picked for it. It writes its own failure response and reports false
+// when it did.
+func (h *execHandler) resolveProfile(w http.ResponseWriter, r *http.Request, name string) (query.Profile, bool) {
 	name, err := h.storedProfileName(r.Context(), name)
 	switch {
 	case errors.Is(err, ErrProfileSurfaceNotFound):
 		writeExecError(w, http.StatusNotFound, "profile_not_found", err)
-		return executionRequest{}, false
+		return query.Profile{}, false
 	case errors.Is(err, ErrProfileSurfaceConflict):
 		writeExecError(w, http.StatusInternalServerError, "profile_surface_conflict", err)
-		return executionRequest{}, false
+		return query.Profile{}, false
 	case err != nil:
 		writeExecError(w, http.StatusInternalServerError, "profile_store_failed", err)
-		return executionRequest{}, false
+		return query.Profile{}, false
 	}
 	resolved, err := Resolve(r.Context(), h.store, name)
 	if err != nil {
 		if errors.Is(err, dbcontext.ErrConnectionExpired) {
 			writeExecError(w, http.StatusGone, "snapshot_expired", err)
-			return executionRequest{}, false
+			return query.Profile{}, false
 		}
 		writeExecError(w, http.StatusNotFound, "profile_not_found", err)
-		return executionRequest{}, false
+		return query.Profile{}, false
 	}
 	p := resolved.Profile
 	// Before the opentelemetry check below: a run that names its own connection
@@ -183,20 +190,29 @@ func (h *execHandler) resolveExecution(w http.ResponseWriter, r *http.Request, n
 		if err != nil {
 			rejected := err.(*ConnectionOverrideError)
 			writeExecError(w, rejected.Status, rejected.Code, rejected)
-			return executionRequest{}, false
+			return query.Profile{}, false
 		}
 		p = overridden
 	}
 	required, err := requiresCallerConnection(h.ctx.Wrap(r.Context()), p)
 	if err != nil {
 		writeExecError(w, http.StatusInternalServerError, "default_connection_failed", err)
-		return executionRequest{}, false
+		return query.Profile{}, false
 	}
 	if required {
 		h.writeConnectionRequired(w, name, resolved.ConnectionProfile)
+		return query.Profile{}, false
+	}
+	return p, true
+}
+
+// resolveExecution answers every question a profile URL raises before its rows
+// are read. It writes its own failure response and reports false when it did.
+func (h *execHandler) resolveExecution(w http.ResponseWriter, r *http.Request, name string) (executionRequest, bool) {
+	p, ok := h.resolveProfile(w, r, name)
+	if !ok {
 		return executionRequest{}, false
 	}
-
 	params, err := executeParams(r, p)
 	if err != nil {
 		writeExecError(w, http.StatusBadRequest, "invalid_params", err)

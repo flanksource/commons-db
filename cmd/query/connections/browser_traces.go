@@ -7,6 +7,7 @@ import (
 
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
+	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/tracequery"
 )
 
@@ -15,8 +16,9 @@ func (h *connectionBrowserHandler) serveTraces(w http.ResponseWriter, r *http.Re
 		http.Error(w, "connection does not support OpenSearch traces", 400)
 		return
 	}
-	service := tracequery.Service{Resolve: func(ctx context.Context, _ string) (dbcontext.Context, *models.Connection, error) {
-		return withBrowserConnection(h.ctx.Wrap(ctx), conn), conn, nil
+	service := tracequery.Service{Profile: func(ctx context.Context, r tracequery.Request) (dbcontext.Context, query.Profile, error) {
+		profile, err := tracequery.ConnectionProfile(conn, r)
+		return withBrowserConnection(h.ctx.Wrap(ctx), conn), profile, err
 	}}
 	traces := r.Clone(r.Context())
 	traces.URL.Path, traces.URL.RawPath = strings.TrimPrefix(tail, "/traces"), ""

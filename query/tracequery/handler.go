@@ -11,8 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flanksource/clicky/entity"
 	"github.com/flanksource/clicky/rpc"
+	opensearchinspect "github.com/flanksource/commons-db/inspect/opensearch"
 )
+
+// TraceIndexNotFound is the error code of a search whose index pattern matches
+// nothing on the cluster, so a client can offer the span indexes that exist.
+const TraceIndexNotFound = "trace_index_not_found"
 
 const handlerTimeout = 30 * time.Second
 
@@ -48,6 +54,14 @@ func Handler(service Service, source string) http.Handler {
 			result, err = service.Search(ctx, request)
 		} else {
 			result, err = service.Trace(ctx, request, id)
+		}
+		if errors.Is(err, opensearchinspect.ErrNoIndex) {
+			entity.WriteError(w, entity.NewStatusErrorf(http.StatusNotFound, TraceIndexNotFound, "%s", err))
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			http.Error(w, fmt.Sprintf("the trace read took longer than %s; narrow the time window or add a filter", handlerTimeout), http.StatusGatewayTimeout)
+			return
 		}
 		if err != nil {
 			status := http.StatusBadRequest

@@ -25,7 +25,7 @@ var _ = Describe("OpenTelemetry search conditions through span row pre-processin
 		return esdsl.Condition{Op: op, Field: field, Value: esdsl.Param(name), Optional: true}
 	}
 	compiledQuery := func(req query.ProviderRequest, options OpenTelemetryOptions) string {
-		request, err := buildOpenTelemetryRequest(req, options, openSearchPage{}, nil)
+		request, err := buildOpenTelemetryRequest(req, options, openSearchPage{}, openSearchMappings{})
 		Expect(err).ToNot(HaveOccurred())
 		encoded, err := json.Marshal(request.body["query"])
 		Expect(err).ToNot(HaveOccurred())
@@ -50,7 +50,7 @@ var _ = Describe("OpenTelemetry search conditions through span row pre-processin
 	It("refuses a condition on a path inside JSON-decoded text, naming the field", func() {
 		_, err := buildOpenTelemetryRequest(query.ProviderRequest{
 			Options: declared, Params: map[string]any{"user": "ann"},
-		}, jaegerOptions(param(esdsl.OpTerms, "payload.user", "user")), openSearchPage{}, nil)
+		}, jaegerOptions(param(esdsl.OpTerms, "payload.user", "user")), openSearchPage{}, openSearchMappings{})
 		Expect(err).To(MatchError(ContainSubstring(`search condition on "payload.user"`)))
 	})
 
@@ -94,7 +94,7 @@ var _ = Describe("OpenTelemetry search conditions through span row pre-processin
 			options.withDefaults()
 			_, err := buildOpenTelemetryRequest(query.ProviderRequest{
 				Filters: []query.ColumnFilterValue{{Key: "filter.db.name", Field: "db.name", Include: []string{"oipa"}}},
-			}, options, openSearchPage{}, nil)
+			}, options, openSearchPage{}, openSearchMappings{})
 			Expect(err).To(MatchError(SatisfyAll(ContainSubstring(`"db.name"`), ContainSubstring("provider.options.format: jaeger"))))
 		})
 	})

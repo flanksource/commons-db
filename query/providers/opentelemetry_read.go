@@ -4,6 +4,7 @@
 package providers
 
 import (
+	"cmp"
 	"errors"
 	"time"
 
@@ -28,6 +29,10 @@ type OpenTelemetryRead struct {
 	// two seconds. Lag holds a follow behind now, so spans indexed late still
 	// land before the read passes their instant.
 	Poll, Lag time.Duration
+	// Tiebreaker orders spans that start together; empty is the document ID,
+	// which is unique but which OpenSearch can only sort by loading every ID
+	// into memory. A read of deduplicated spans names their span ID field.
+	Tiebreaker string
 }
 
 // ReadOpenTelemetrySpans emits each span read, normalized as the opentelemetry
@@ -72,13 +77,13 @@ func ReadOpenTelemetrySpans(ctx context.Context, read OpenTelemetryRead, emit fu
 	if _, _, err := openSearchTailBound(&search, read.Lag, mapping, time.Now().UTC()); err != nil {
 		return err
 	}
-	req.Order = query.Order{{Column: search.TimeField}, {Column: openSearchTiebreaker, Unique: true}}
+	req.Order = query.Order{{Column: search.TimeField}, {Column: cmp.Or(read.Tiebreaker, openSearchTiebreaker), Unique: true}}
 	walk := openSearchWalk{
 		searcher: runtime.searcher,
 		index:    runtime.options.Index,
 		paging:   runtime.paging,
 		build: func(position openSearchPage) (openSearchRequest, error) {
-			built, err := buildOpenTelemetryRequest(req, runtime.options, position, mapping)
+			built, err := buildOpenTelemetryRequest(req, runtime.options, position, openSearchMappings{time: mapping})
 			if err != nil {
 				return openSearchRequest{}, err
 			}

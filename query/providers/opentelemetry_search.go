@@ -11,7 +11,7 @@ func buildOpenTelemetryRequest(
 	req query.ProviderRequest,
 	options OpenTelemetryOptions,
 	page openSearchPage,
-	timeFieldMapping *esdsl.TimeFieldMapping,
+	mappings openSearchMappings,
 ) (openSearchRequest, error) {
 	if req.Search != nil {
 		return canonicalSearchRequest(req, page, options.Layout)
@@ -20,7 +20,7 @@ func buildOpenTelemetryRequest(
 	if err != nil {
 		return openSearchRequest{}, err
 	}
-	withTraceTimeFormat(&search, options, timeFieldMapping)
+	withTraceTimeFormat(&search, options, mappings.time)
 	// A declared order is the profile's, and it is what a cursor is cut from,
 	// so it wins over the trace-shaped default sort.
 	if len(req.Order) > 0 {
@@ -31,7 +31,7 @@ func buildOpenTelemetryRequest(
 		Params:           openSearchParamBindings(req),
 		Referenced:       openSearchReferencedParams(req),
 		PageSize:         page.size,
-		TimeFieldMapping: timeFieldMapping,
+		TimeFieldMapping: mappings.time,
 	})
 	if err != nil {
 		return openSearchRequest{}, err
@@ -44,11 +44,12 @@ func buildOpenTelemetryRequest(
 			return openSearchRequest{}, err
 		}
 	}
-	if err := applyOpenSearchFilters(compiled.Body, req.Filters, compiled.ParamUses, nil); err != nil {
-		return openSearchRequest{}, err
-	}
 	if len(req.Order) > 0 {
 		compiled.Body["sort"] = openSearchSort(req.Order)
+	}
+	resolveExactFields(compiled.Body, mappings.fields)
+	if err := applyOpenSearchFilters(compiled.Body, req.Filters, compiled.ParamUses, &openSearchFilterMappings{fields: mappings.fields}); err != nil {
+		return openSearchRequest{}, err
 	}
 	applyOpenSearchPage(compiled.Body, page)
 	return openSearchRequest{body: compiled.Body, limit: compiled.Size, capped: compiled.Capped}, nil

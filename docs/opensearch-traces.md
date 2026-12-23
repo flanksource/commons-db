@@ -4,7 +4,7 @@ Query exposes a Traces tab on OpenSearch and OpenTelemetry connections. OpenTele
 
 Discovered index groups use wildcard targets such as `jaeger-span-*` in the connection browser and generated profiles. OpenSearch resolves matching indexes when a search starts, including rotations added after catalog discovery. Group counts describe discovered indexes; selecting an individual index queries only that index. Scroll paging keeps its snapshot and sends continuation and cleanup IDs in JSON request bodies so long IDs do not enlarge request URLs.
 
-Search filters apply to complete traces. Includes are any-of within a service, operation or status filter; exclusions reject matching traces. Attribute includes are any-of per key and all-of across keys. Enter `db.system`, `db.system=postgresql` or `http.route=/orders/*` to match presence, equality or a wildcard. Root-operation counts omit the operation and span-count filters so another operation remains discoverable.
+A trace is found by one span that carries every included service and attribute, as in Jaeger: filters met only on different spans of a trace do not find it. Includes are any-of within a service, operation or status filter and per attribute key, and all-of across keys. Operation, status, duration and span-count filters, and every exclusion, then apply to complete traces. Enter `db.system`, `db.system=postgresql` or `http.route=/orders/*` to match presence, equality or a wildcard. Root-operation counts omit the operation and span-count filters so another operation remains discoverable.
 
 Open a result or scatter point to inspect its waterfall. Selecting a span updates the URL. Consecutive database calls group by default; expand the group or use the arrow keys to inspect individual calls. Missing parents remain visible as a partial trace.
 
@@ -17,7 +17,27 @@ curl 'http://localhost:8080/api/v1/connection/search/browser/traces?index=otel-t
 curl 'http://localhost:8080/api/v1/connection/search/browser/traces/0123456789abcdef0123456789abcdef?index=otel-traces-*'
 ```
 
-For Jaeger indexes, add `format=jaeger&index=jaeger-span-*`. Request `Accept: application/schema+json` on the search endpoint for the query schema. The server's OpenAPI document includes both result schemas. Limits are applied after grouping; exceeding the bounded span read is an error, never a sampled count.
+For Jaeger indexes, add `format=jaeger&index=jaeger-span-*`. Request `Accept: application/schema+json` on the search endpoint for the query schema. The server's OpenAPI document includes both result schemas. Limits are applied after grouping; a search never fails for the size of its window. OpenSearch names the matching traces, newest first, and their spans are read until 5,000 have been. A search that stops there reports `truncated` with how many of the matching traces it checked. A search that takes longer than 30 seconds answers `504`.
+
+## Traces of a profile
+
+`GET /api/v1/profile/{name}/traces` and `/traces/{traceId}` search and open the traces of an `opentelemetry` profile, with the same query parameters except `index` and `format`, which the profile owns. The profile's top-level `search` and its params bound every read, facets included. A host scopes an application's traces by naming a profile with a hidden param, which a caller can narrow but not replace:
+
+```yaml
+profile: traces.environment
+render: traces
+provider:
+  type: opentelemetry
+params:
+  - name: environment_services
+    type: list
+    field: service
+    hidden: true
+    required: true
+    default: "{{ environment.services }}"
+```
+
+A trace with no span the profile admits is not found, and opening it by ID answers `404`. One that has such a span is read whole, including spans of other services. A profile that filters in `query` or `provider.options.search` is refused, because a trace search would not apply those filters.
 
 Telltale uses the same views and query implementation at `/otel` and `/otel/:traceId`, retaining its Received and Recorded sources alongside configured OpenSearch connections.
 

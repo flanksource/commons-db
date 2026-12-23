@@ -34,6 +34,13 @@ var _ = Describe("OpenSearch trace search", func() {
 			}
 			var body map[string]any
 			Expect(json.NewDecoder(r.Body).Decode(&body)).To(Succeed())
+			if body["aggregations"] != nil {
+				Expect(json.NewEncoder(w).Encode(map[string]any{"took": 1, "aggregations": map[string]any{
+					"__clicky_values": map[string]any{"buckets": []any{map[string]any{"key": "trace-search", "doc_count": 2}}},
+					"__clicky_total":  map[string]any{"value": 1},
+				}})).To(Succeed())
+				return
+			}
 			hits := []any{}
 			if body["search_after"] == nil {
 				for i, id := range []string{"root", "child"} {

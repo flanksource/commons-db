@@ -75,6 +75,7 @@ representation:
 | `GET /api/v1/profile/{name}?<params>` | **execute** the profile → rows |
 | `GET /api/v1/profile/{name}?format=csv&scope=page` | export the current page |
 | `GET /api/v1/profile/{name}?format=ndjson&scope=all` | stream every SQL/OpenSearch row |
+| `GET /api/v1/profile/{name}/traces[/{traceId}]` | search or open the traces of an `opentelemetry` profile |
 | `GET /api/v1/profile/{name}` + `Accept: application/schema+json` | per-profile schema: `properties` = FilterBar inputs, `x-clicky-columns` = DataTable columns |
 | `GET /api/v1/profile/{name}?<params>` + `Accept: application/info+json` | **explain** the same execution → the provider query, its bound arguments, timings and paging headers, instead of rows |
 

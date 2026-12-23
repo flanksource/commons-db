@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 
 	"github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/inspect/opensearch/opensearchtest"
 	"github.com/flanksource/commons-db/query"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -18,6 +20,13 @@ var _ = Describe("OpenSearch wildcard scroll", func() {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer GinkgoRecover()
 			if r.Method == http.MethodHead {
+				return
+			}
+			if opensearchtest.ServeNewestIndex(w, r) {
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/_field_caps") {
+				_, _ = fmt.Fprint(w, `{"fields":{}}`)
 				return
 			}
 			paths = append(paths, r.URL.Path)

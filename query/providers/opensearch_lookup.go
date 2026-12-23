@@ -16,25 +16,28 @@ func (opensearchProvider) LookupFilterValues(ctx context.Context, req query.Prov
 	if err != nil {
 		return nil, nil, err
 	}
-	var timeFieldMapping *esdsl.TimeFieldMapping
-	if runtime.options.Search != nil {
-		timeFieldMapping, err = ResolveOpenSearchTimeFieldMapping(ctx, OpenSearchTimeFieldMappingRequest{
-			Searcher: runtime.searcher, Index: runtime.options.Index, Search: *runtime.options.Search,
-			Params: openSearchParamBindings(req), Inspection: req.Inspection,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
+	mapping := runtime.mappingRequest(req)
+	mapping.Lookup = lookup.Binding.Field
+	mappings, err := resolveOpenSearchMappings(ctx, mapping)
+	if err != nil {
+		return nil, nil, err
 	}
 	// A value lookup reads an aggregation rather than hits, so it wants the
 	// query body without a page position on it.
-	request, err := buildOpenSearchRequest(req, runtime.options, openSearchPage{}, timeFieldMapping)
+	request, err := buildOpenSearchRequest(req, runtime.options, openSearchPage{}, mappings)
 	if err != nil {
 		return nil, nil, err
 	}
 	if req.Search != nil {
 		return lookupCanonicalFilterValues(ctx, runtime.searcher, openSearchValuesSource{Index: runtime.options.Index, Body: request.body}, lookup, runtime.options.Layout)
 	}
+	field, listable := mappings.fields.Exact(lookup.Binding.Field)
+	if !listable {
+		// A text field with no keyword beside it has no values to list; its
+		// filter still takes a typed one.
+		return nil, nil, nil
+	}
+	lookup.Binding.Field = field
 	return lookupOpenSearchFilterValues(ctx, runtime.searcher, openSearchValuesSource{
 		Index: runtime.options.Index, Body: request.body,
 	}, lookup)
@@ -45,23 +48,25 @@ func (openTelemetryProvider) LookupFilterValues(ctx context.Context, req query.P
 	if err != nil {
 		return nil, nil, err
 	}
-	structured, err := openTelemetrySearch(runtime.options)
+	mapping, err := runtime.mappingRequest(req)
 	if err != nil {
 		return nil, nil, err
 	}
-	var timeFieldMapping *esdsl.TimeFieldMapping
-	if req.Search == nil {
-		timeFieldMapping, err = ResolveOpenSearchTimeFieldMapping(ctx, OpenSearchTimeFieldMappingRequest{
-			Searcher: runtime.searcher, Index: runtime.options.Index, Search: structured,
-			Params: openSearchParamBindings(req), Inspection: req.Inspection,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	request, err := buildOpenTelemetryRequest(req, runtime.options, openSearchPage{}, timeFieldMapping)
+	mapping.Lookup = lookup.Binding.Field
+	mappings, err := resolveOpenSearchMappings(ctx, mapping)
 	if err != nil {
 		return nil, nil, err
+	}
+	request, err := buildOpenTelemetryRequest(req, runtime.options, openSearchPage{}, mappings)
+	if err != nil {
+		return nil, nil, err
+	}
+	source := openSearchValuesSource{Index: runtime.options.Index, Body: request.body}
+	if err := source.scope(lookup, runtime.options); err != nil {
+		return nil, nil, err
+	}
+	if req.Search != nil {
+		return lookupCanonicalFilterValues(ctx, runtime.searcher, source, lookup, runtime.options.Layout)
 	}
 	// The binding being listed was resolved from the profile like any filter, so
 	// it is held to the same span format as the filters beside it.
@@ -69,18 +74,49 @@ func (openTelemetryProvider) LookupFilterValues(ctx context.Context, req query.P
 	if err := assertDeclaredSpanFormat(looked, runtime.options); err != nil {
 		return nil, nil, err
 	}
-	if req.Search != nil {
-		return lookupCanonicalFilterValues(ctx, runtime.searcher, openSearchValuesSource{Index: runtime.options.Index, Body: request.body}, lookup, runtime.options.Layout)
+	field, listable := mappings.fields.Exact(lookup.Binding.Field)
+	if !listable {
+		// A text field with no keyword beside it has no values to list; its
+		// filter still takes a typed one.
+		return nil, nil, nil
 	}
-	return lookupOpenSearchFilterValues(ctx, runtime.searcher, openSearchValuesSource{
-		Index: runtime.options.Index, Body: request.body,
-	}, lookup)
+	lookup.Binding.Field = field
+	return lookupOpenSearchFilterValues(ctx, runtime.searcher, source, lookup)
 }
 
-// openSearchValuesSource is the index and query body a value lookup aggregates over.
+// openSearchValuesSource is the index and query body a value lookup aggregates
+// over, and the date field its values are ordered by, if any.
 type openSearchValuesSource struct {
-	Index string
-	Body  map[string]any
+	Index  string
+	Body   map[string]any
+	Latest string
+}
+
+// scope applies the document-field condition and newest-first order of a span
+// lookup, which its layout or options resolved.
+func (s *openSearchValuesSource) scope(lookup query.FilterValueSearch, options OpenTelemetryOptions) error {
+	if lookup.Latest {
+		s.Latest = options.DateField
+		if options.Layout != nil {
+			var err error
+			if s.Latest, err = options.Layout.SourceField("timestamp"); err != nil {
+				return err
+			}
+		}
+	}
+	if lookup.Where == nil {
+		return nil
+	}
+	compiled, err := esdsl.Compile(esdsl.CompileRequest{Search: esdsl.Search{Query: lookup.Where}})
+	if err != nil {
+		return fmt.Errorf("scope value lookup: %w", err)
+	}
+	filters := []any{compiled.Body["query"]}
+	if existing, ok := s.Body["query"]; ok {
+		filters = append([]any{existing}, filters...)
+	}
+	s.Body["query"] = map[string]any{"bool": map[string]any{"filter": filters}}
+	return nil
 }
 
 func lookupCanonicalFilterValues(ctx context.Context, searcher *opensearch.Searcher, source openSearchValuesSource, lookup query.FilterValueSearch, resolved *layout.Definition) ([]query.FilterOption, *query.Total, error) {
@@ -138,6 +174,7 @@ func lookupOpenSearchFilterValues(ctx context.Context, searcher *opensearch.Sear
 		Search: lookup.Search,
 		Limit:  lookup.Limit,
 		Body:   source.Body,
+		Latest: source.Latest,
 		// A nested field's values live in entries the parent document does not
 		// carry, so the lookup has to descend the same way the filter does — and
 		// pin the same entry, or it would offer the values of every other tag as
@@ -147,6 +184,9 @@ func lookupOpenSearchFilterValues(ctx context.Context, searcher *opensearch.Sear
 	})
 	if err != nil {
 		return nil, nil, err
+	}
+	if lookup.Latest && result.Incomplete != "" {
+		return nil, nil, fmt.Errorf("the newest values of %s would be missing some: %s", binding.Field, result.Incomplete)
 	}
 	options := make([]query.FilterOption, 0, len(result.Values))
 	for _, value := range result.Values {

@@ -235,3 +235,51 @@ func TestDistinctValuesRejectsAMissingAggregation(t *testing.T) {
 		t.Fatal("expected an error when the total aggregation is absent")
 	}
 }
+
+func TestDistinctValuesOrdersByTheNewestDocument(t *testing.T) {
+	server, recorded := valuesServer(t, `{
+		"__clicky_values":{"buckets":[{"key":"trace-b","doc_count":2,"__clicky_latest":{"value":20}},{"key":"trace-a","doc_count":9,"__clicky_latest":{"value":10}}]},
+		"__clicky_total":{"value":2}
+	}`)
+	defer server.Close()
+
+	searcher, ctx := newTestSearcher(t, server.URL)
+	result, err := searcher.DistinctValues(ctx, ValuesRequest{Index: "spans-*", Field: "traceID", Limit: 5, Latest: "startTimeMillis"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (ValuesResult{Values: []Value{{Value: "trace-b", Count: 2}, {Value: "trace-a", Count: 9}}, Total: 2}); !reflect.DeepEqual(result, want) {
+		t.Fatalf("DistinctValues() = %+v, want %+v", result, want)
+	}
+	want := map[string]any{
+		"terms":        map[string]any{"field": "traceID", "size": float64(5), "order": map[string]any{"__clicky_latest": "desc"}},
+		"aggregations": map[string]any{"__clicky_latest": map[string]any{"max": map[string]any{"field": "startTimeMillis"}}},
+	}
+	if got := (*recorded)["aggregations"].(map[string]any)["__clicky_values"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("aggregation = %v, want %v", got, want)
+	}
+	if _, err := searcher.DistinctValues(ctx, ValuesRequest{Index: "spans-*", Field: "tags.value", Nested: "tags", Latest: "startTimeMillis"}); err == nil {
+		t.Fatal("ordering nested entries by a parent field must be refused")
+	}
+}
+
+func TestDistinctValuesSaysWhenShardsDidNotAnswer(t *testing.T) {
+	for name, state := range map[string]string{
+		"spans-* answered from only 3 of 5 shards (timed out: false)": `"_shards":{"total":5,"successful":3,"failed":2}`,
+		"spans-* answered from only 5 of 5 shards (timed out: true)":  `"timed_out":true,"_shards":{"total":5,"successful":5,"failed":0}`,
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{%s,"hits":{"hits":[]},"aggregations":{"__clicky_values":{"buckets":[]},"__clicky_total":{"value":0}}}`, state)
+		}))
+		searcher, ctx := newTestSearcher(t, server.URL)
+		result, err := searcher.DistinctValues(ctx, ValuesRequest{Index: "spans-*", Field: "traceID"})
+		server.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Incomplete != name {
+			t.Errorf("Incomplete = %q, want %q", result.Incomplete, name)
+		}
+	}
+}

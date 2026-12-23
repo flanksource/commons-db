@@ -49,7 +49,7 @@ func buildOpenSearchRequest(
 	req query.ProviderRequest,
 	opts OpenSearchOptions,
 	page openSearchPage,
-	timeFieldMapping *esdsl.TimeFieldMapping,
+	mappings openSearchMappings,
 ) (openSearchRequest, error) {
 	if req.Search != nil {
 		return canonicalSearchRequest(req, page, opts.Layout)
@@ -62,9 +62,9 @@ func buildOpenSearchRequest(
 		return openSearchRequest{}, fmt.Errorf(
 			"provider.options.search and the profile query are mutually exclusive; keep the structured search or the raw query, not both")
 	case opts.Search != nil:
-		built, err = compileOpenSearchSearch(req, opts, page, timeFieldMapping)
+		built, err = compileOpenSearchSearch(req, opts, page, mappings)
 	case raw != "":
-		built, err = buildOpenSearchRawRequest(req, opts, page)
+		built, err = buildOpenSearchRawRequest(req, opts, page, mappings)
 	default:
 		return openSearchRequest{}, fmt.Errorf("opensearch requires a query or provider.options.search")
 	}
@@ -75,7 +75,7 @@ func buildOpenSearchRequest(
 	return built, nil
 }
 
-func buildOpenSearchRawRequest(req query.ProviderRequest, opts OpenSearchOptions, page openSearchPage) (openSearchRequest, error) {
+func buildOpenSearchRawRequest(req query.ProviderRequest, opts OpenSearchOptions, page openSearchPage, mappings openSearchMappings) (openSearchRequest, error) {
 	body, err := decodeOpenSearchBody(req.Query)
 	if err != nil {
 		return openSearchRequest{}, err
@@ -84,11 +84,12 @@ func buildOpenSearchRawRequest(req query.ProviderRequest, opts OpenSearchOptions
 	if err != nil {
 		return openSearchRequest{}, err
 	}
-	if err := applyOpenSearchFilters(body, req.Filters, nil, nil); err != nil {
+	if err := applyOpenSearchFilters(body, req.Filters, nil, &openSearchFilterMappings{fields: mappings.fields}); err != nil {
 		return openSearchRequest{}, err
 	}
 	if len(req.Order) > 0 {
 		body["sort"] = openSearchSort(req.Order)
+		renameSortFields(body, exactField(mappings.fields))
 	}
 	bounded, capped := boundOpenSearchLimit(limit, page.size)
 	return openSearchRequest{body: body, limit: bounded, capped: capped}, nil
@@ -101,7 +102,7 @@ func compileOpenSearchSearch(
 	req query.ProviderRequest,
 	opts OpenSearchOptions,
 	page openSearchPage,
-	timeFieldMapping *esdsl.TimeFieldMapping,
+	mappings openSearchMappings,
 ) (openSearchRequest, error) {
 	search := *opts.Search
 	if search.Size == nil {
@@ -123,7 +124,7 @@ func compileOpenSearchSearch(
 		Params:           openSearchParamBindings(req),
 		Referenced:       openSearchReferencedParams(req),
 		PageSize:         page.size,
-		TimeFieldMapping: timeFieldMapping,
+		TimeFieldMapping: mappings.time,
 	})
 	if err != nil {
 		return openSearchRequest{}, err
@@ -135,11 +136,12 @@ func compileOpenSearchSearch(
 			return openSearchRequest{}, err
 		}
 	}
-	if err := applyOpenSearchFilters(compiled.Body, req.Filters, compiled.ParamUses, nil); err != nil {
-		return openSearchRequest{}, err
-	}
 	if len(req.Order) > 0 {
 		compiled.Body["sort"] = openSearchSort(req.Order)
+	}
+	resolveExactFields(compiled.Body, mappings.fields)
+	if err := applyOpenSearchFilters(compiled.Body, req.Filters, compiled.ParamUses, &openSearchFilterMappings{fields: mappings.fields}); err != nil {
+		return openSearchRequest{}, err
 	}
 	return openSearchRequest{body: compiled.Body, limit: compiled.Size, capped: compiled.Capped}, nil
 }

@@ -5,163 +5,141 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	dbcontext "github.com/flanksource/commons-db/context"
-	"github.com/flanksource/commons-db/models"
-	"github.com/flanksource/commons-db/otel/span/layout"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/esdsl"
 	"github.com/flanksource/commons-db/query/providers"
 )
 
-// openSearchSource is a connection's span index, read through the span layout
-// resolved from its mapping.
-type openSearchSource struct {
-	ctx          dbcontext.Context
-	reference    string
-	options      map[string]any
-	search       esdsl.Search
-	definition   layout.Definition
-	traceIDField string
-}
-
-func resolveOpenSearchSource(queryContext dbcontext.Context, r Request, c *models.Connection) (openSearchSource, error) {
-	if c == nil {
-		return openSearchSource{}, fmt.Errorf("source connection %q is required", r.Source)
+// search is the traces with a span in r's window that meets every included
+// service and attribute at once. OpenSearch names them, and only their spans
+// are read, whole traces newest first until maxSearchSpans and up to traceSlack
+// outside the window. A search that stops there, or that matches more than
+// maxCandidateTraces, reports itself truncated.
+func (s profileSource) search(r Request) (SearchResult, error) {
+	var found, services []query.FilterOption
+	var total int
+	group, ctx := errgroup.WithContext(s.ctx)
+	lookups := s
+	lookups.ctx = s.ctx.Wrap(ctx)
+	group.Go(func() (err error) {
+		found, total, err = lookups.values(spanLookup{
+			column: traceColumn, from: r.From, until: r.Until, limit: maxCandidateTraces,
+			FilterValueScope: query.FilterValueScope{Latest: true, Where: pushdown(r, s.definition, s.traceIDField)},
+		})
+		return err
+	})
+	if _, listable := keywordField(s.definition, serviceColumn); listable {
+		group.Go(func() (err error) {
+			services, _, err = lookups.values(spanLookup{
+				column: serviceColumn, from: r.From, until: r.Until, limit: maxServices,
+				FilterValueScope: query.FilterValueScope{Latest: true},
+			})
+			return err
+		})
 	}
-	if c.Type != models.ConnectionTypeOpenSearch && c.Type != models.ConnectionTypeOpenTelemetry {
-		return openSearchSource{}, fmt.Errorf("source %q has unsupported type %q", r.Source, c.Type)
+	if err := group.Wait(); err != nil {
+		return SearchResult{}, err
 	}
-	// The connection supplies index and format, which the request may override;
-	// the trace, span and date fields come from the index's span layout.
-	options := map[string]any{}
-	if r.Index != "" {
-		options["index"] = r.Index
-	}
-	if r.Format != "" {
-		options["format"] = string(r.Format)
-	}
-	definition, err := providers.ResolveSpanLayout(queryContext, providers.SpanLayoutRequest{Connection: r.Source, Options: options})
-	if err != nil {
-		return openSearchSource{}, fmt.Errorf("source %q: %w", r.Source, err)
-	}
-	traceIDField, err := definition.SourceField("trace_id")
-	if err != nil {
-		return openSearchSource{}, fmt.Errorf("source %q: %w", r.Source, err)
-	}
-	spanIDField, err := definition.SourceField("span_id")
-	if err != nil {
-		return openSearchSource{}, fmt.Errorf("source %q: %w", r.Source, err)
-	}
-	clock := definition.Fields["timestamp"]
-	options["dateField"], options["traceIdField"], options["spanIdField"] = clock.Source, traceIDField, spanIDField
-	// The service a row reports is the one a pushed service filter matched on.
-	if service, ok := definition.Fields["service"]; ok {
-		options["serviceField"] = service.Source
-	}
-	return openSearchSource{
-		ctx: queryContext, reference: r.Source, options: options,
-		// A numeric timestamp bounds a read only once its epoch unit is declared.
-		search:     esdsl.Search{TimeFieldFormat: clock.TimeFieldFormat()},
-		definition: definition, traceIDField: traceIDField,
-	}, nil
-}
-
-// read is the spans meeting query, or every span when it is nil, that start
-// between from and until; an empty bound leaves that side open.
-func (s openSearchSource) read(query *esdsl.Condition, from, until string) ([]Span, error) {
-	options := maps.Clone(s.options)
-	search := s.search
-	search.Query = query
-	options["search"] = &search
-	return readOpenSearch(s.ctx, providers.OpenTelemetryRead{Connection: s.reference, Options: options, From: from, To: until})
-}
-
-// ReadOpenSearch reads the spans of the traces ids, or of r.TraceID, or else
-// every span in r's window.
-func ReadOpenSearch(queryContext dbcontext.Context, r Request, c *models.Connection, ids []string) ([]Span, error) {
-	source, err := resolveOpenSearchSource(queryContext, r, c)
-	if err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 && r.TraceID != "" {
-		ids = []string{r.TraceID}
-	}
-	if len(ids) == 0 {
-		return source.read(nil, r.From, r.Until)
-	}
-	byID := termsCondition(source.traceIDField, ids)
-	return source.read(&byID, r.From, r.Until)
-}
-
-// SearchOpenSearch searches the traces with a span in r's window. Every span
-// the window holds settles which traces those are; the filters the span layout
-// matches exactly then narrow them across whole traces, so a filter met
-// outside the window still counts, and only the traces that may pass are read
-// in full. The services facet still covers every trace in the window.
-func SearchOpenSearch(queryContext dbcontext.Context, r Request, c *models.Connection) (SearchResult, error) {
-	source, err := resolveOpenSearchSource(queryContext, r, c)
+	from, until, err := r.around(traceSlack)
 	if err != nil {
 		return SearchResult{}, err
 	}
-	window, err := source.read(nil, r.From, r.Until)
-	if err != nil {
-		return SearchResult{}, err
-	}
-	window = slices.DeleteFunc(window, func(span Span) bool { return !InWindow(span, r) })
-	ids := traceIDs(window)
-	candidates, err := source.narrow(pushdown(r, source.definition), ids)
+	ids, err := s.newest(found, from, until)
 	if err != nil {
 		return SearchResult{}, err
 	}
 	spans := []Span{}
-	if len(candidates) > 0 {
-		byID := termsCondition(source.traceIDField, candidates)
-		if spans, err = source.read(&byID, "", ""); err != nil {
+	if len(ids) > 0 {
+		if spans, err = s.spans(ids, from, until); err != nil {
 			return SearchResult{}, err
 		}
-	}
-	services := spanServices(slices.Concat(window, spans))
-	kept := map[string]bool{}
-	for _, id := range candidates {
-		kept[id] = true
-	}
-	if others := slices.DeleteFunc(ids, func(id string) bool { return kept[id] }); len(others) > 0 {
-		unseen := source.unseenServices(others, services)
-		rest, err := source.read(&unseen, "", "")
-		if err != nil {
-			return SearchResult{}, err
-		}
-		maps.Copy(services, spanServices(rest))
 	}
 	result, err := Search(spans, r)
 	if err != nil {
 		return result, err
 	}
-	result.Services = slices.AppendSeq([]string{}, maps.Keys(services))
+	names := map[string]bool{}
+	for _, service := range services {
+		names[service.Value] = true
+	}
+	for _, span := range spans {
+		names[span.Service] = true
+	}
+	result.Services = slices.AppendSeq([]string{}, maps.Keys(names))
 	slices.Sort(result.Services)
+	if len(ids) < total {
+		result.Truncated = &Truncation{SpanLimit: maxSearchSpans, CheckedTraces: len(ids), CandidateTraces: total}
+	}
 	return result, nil
 }
 
-// unseenServices is the spans of the traces ids whose service is none of
-// known: all the services of those traces add. Without a keyword service field
-// it is every span of them.
-func (s openSearchSource) unseenServices(ids []string, known map[string]bool) esdsl.Condition {
-	condition := esdsl.Condition{Op: esdsl.OpBool, Conditions: []esdsl.Condition{termsCondition(s.traceIDField, ids)}}
-	if field, ok := keywordField(s.definition, "service"); ok {
-		seen := termsCondition(field, slices.Sorted(maps.Keys(known)))
-		seen.Occur = esdsl.OccurMustNot
-		condition.Conditions = append(condition.Conditions, seen)
+// newest is the traces of found, latest first, whose spans fit in one search;
+// the first is always among them.
+func (s profileSource) newest(found []query.FilterOption, from, until string) ([]string, error) {
+	if len(found) == 0 {
+		return nil, nil
 	}
-	return condition
+	// A trace has at least the spans that met the search, so no more than this
+	// many can fit, and only their whole sizes are asked for.
+	candidates, spans := []string{}, 0
+	for _, trace := range found {
+		spans += int(trace.Count)
+		if len(candidates) > 0 && spans > maxSearchSpans {
+			break
+		}
+		candidates = append(candidates, trace.Value)
+	}
+	byID := termsCondition(s.traceIDField, candidates)
+	whole, _, err := s.values(spanLookup{
+		column: traceColumn, from: from, until: until, limit: len(candidates), wholeTraces: true,
+		FilterValueScope: query.FilterValueScope{Latest: true, Where: &byID},
+	})
+	if err != nil {
+		return nil, err
+	}
+	sizes := map[string]int{}
+	for _, trace := range whole {
+		sizes[trace.Value] = int(trace.Count)
+	}
+	ids, spans := []string{}, 0
+	for _, id := range candidates {
+		spans += sizes[id]
+		if len(ids) > 0 && spans > maxSearchSpans {
+			break
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
-func spanServices(spans []Span) map[string]bool {
-	services := map[string]bool{}
-	for _, span := range spans {
-		services[span.Service] = true
+// spans is every span of the traces ids that starts between from and until; an
+// empty bound leaves that side open.
+func (s profileSource) spans(ids []string, from, until string) ([]Span, error) {
+	byID := termsCondition(s.traceIDField, ids)
+	read := s.read
+	read.Options = maps.Clone(read.Options)
+	search := *read.Options["search"].(*esdsl.Search)
+	search.Query = &byID
+	read.Options["search"], read.From, read.To = &search, from, until
+	return readOpenSearch(s.ctx, read)
+}
+
+// around is r's window widened by slack on both sides.
+func (r Request) around(slack time.Duration) (string, string, error) {
+	from, err := time.Parse(time.RFC3339Nano, r.From)
+	if err != nil {
+		return "", "", fmt.Errorf("from: %w", err)
 	}
-	return services
+	until, err := time.Parse(time.RFC3339Nano, r.Until)
+	if err != nil {
+		return "", "", fmt.Errorf("until: %w", err)
+	}
+	return from.Add(-slack).Format(time.RFC3339Nano), until.Add(slack).Format(time.RFC3339Nano), nil
 }
 
 func readOpenSearch(ctx dbcontext.Context, request providers.OpenTelemetryRead) ([]Span, error) {
@@ -187,6 +165,11 @@ func readOpenSearch(ctx dbcontext.Context, request providers.OpenTelemetryRead) 
 	})
 	if readErr != nil {
 		return nil, readErr
+	}
+	// A read that ctx ends stops without an error, as a follow does, but the
+	// spans it got to are not all of them.
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("read spans: %w", context.Cause(ctx))
 	}
 	return spans, err
 }
