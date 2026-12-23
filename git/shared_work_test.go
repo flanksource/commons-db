@@ -16,7 +16,7 @@ import (
 )
 
 var _ = Describe("a fetch its caller stops waiting for", func() {
-	It("finishes, so the retry reads the commit without fetching again", func(ctx SpecContext) {
+	DescribeTable("is run again by the retry only when it was stopped", func(ctx SpecContext, background bool, restarts int) {
 		fixture := newBareRepo("slow")
 		remote := newHTTPRemote(fixture.Root, false)
 		clean := newRepository(remote.URL(fixture), git.Auth{Username: remote.User, Password: remote.Password})
@@ -41,7 +41,11 @@ var _ = Describe("a fetch its caller stops waiting for", func() {
 		history := func(ctx context.Context) ([]git.Commit, error) {
 			return cache.History(ctx, repo, fixture.Main, git.HistoryOptions{})
 		}
-		request, leave := context.WithCancel(ctx)
+		reading := context.Context(ctx)
+		if background {
+			reading = git.WithBackgroundFetch(ctx)
+		}
+		request, leave := context.WithCancel(reading)
 		abandoned := make(chan error, 1)
 		go func() {
 			_, err := history(request)
@@ -49,13 +53,16 @@ var _ = Describe("a fetch its caller stops waiting for", func() {
 		}()
 		Eventually(started).WithContext(ctx).Should(Receive())
 		leave()
-		Eventually(abandoned).WithContext(ctx).Should(Receive(MatchError(context.Canceled)))
+		Eventually(abandoned).WithContext(ctx).Should(Receive(HaveOccurred()))
 		unblock()
 
-		commits, err := history(ctx)
+		commits, err := history(reading)
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(commits).To(HaveLen(2))
-		Expect(requests.Load()).To(BeEquivalentTo(one), "the retry fetched again")
-	}, SpecTimeout(30*time.Second))
+		Expect(requests.Load()).To(BeEquivalentTo(one + restarts))
+	},
+		Entry("by default it stops with the caller", SpecTimeout(30*time.Second), false, 1),
+		Entry("WithBackgroundFetch it finishes", SpecTimeout(30*time.Second), true, 0),
+	)
 })
