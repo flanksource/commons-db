@@ -125,14 +125,14 @@ func Normalize(d map[string]any, o Options) (Span, error) {
 			return s, fmt.Errorf("resource: %w", err)
 		}
 	}
-	s.Service = text(pick(d, o.ServiceField, "service", "service_name", "serviceName", "process.serviceName", "resource.attributes.service.name"))
+	s.Service = text(pick(d, o.ServiceField, "service.name", "service", "service_name", "serviceName", "process.serviceName", "resource.attributes.service.name"))
 	if s.Service == "" {
 		s.Service = text(s.Resource["service.name"])
 	}
 	if s.Service != "" {
 		s.Resource["service.name"] = s.Service
 	}
-	s.Operation = text(pick(d, o.OperationField, "operation", "operation_name", "operationName", "name"))
+	s.Operation = text(pick(d, o.OperationField, "span.name", "operation", "operation_name", "operationName", "name"))
 	s.Kind = text(pick(d, "kind", "span.kind", "tag.span@kind"))
 	s.Scope = text(pick(d, "scope.name", "instrumentationScope.name"))
 	if s.Scope == "" {
@@ -167,7 +167,7 @@ func (s Span) Row() map[string]any {
 }
 
 func duration(d map[string]any, format string, start time.Time) (float64, error) {
-	v, key := first(d, "duration_ms", "durationMs", "durationNano", "duration_nano", "durationNanos", "duration")
+	v, key := first(d, "duration_ms", "durationMs", "durationNano", "duration_nano", "durationNanos", "durationInNanos", "span.duration.us", "duration")
 	if v == nil {
 		end, endKey := first(d, "endTimeUnixNano", "endTimeMillis")
 		if end == nil {
@@ -193,6 +193,8 @@ func duration(d map[string]any, format string, start time.Time) (float64, error)
 	switch key {
 	case "duration_ms", "durationMs":
 		return n, nil
+	case "span.duration.us":
+		return n / 1000, nil
 	case "duration":
 		switch format {
 		case "jaeger":

@@ -121,6 +121,50 @@ func TestInspectorCarriesNamedFieldMappingFormat(t *testing.T) {
 	}
 }
 
+// A field name is part of the mapping request's URL path, and Kubernetes
+// annotations put a slash in one.
+func TestInspectorReadsFormatOfFieldNamesUnsafeInAPath(t *testing.T) {
+	const slashed, percent = "annotations.kubectl_kubernetes_io/restartedAt", "used%"
+	for _, prefix := range []string{"", "/proxy"} {
+		t.Run("base path "+prefix, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case prefix + "/_cat/indices/logs-*":
+					_, _ = w.Write([]byte(`[{"index":"logs-1","creation.date":"1"}]`))
+				case prefix + "/logs-1/_field_caps":
+					_, _ = w.Write([]byte(`{"fields":{"` + slashed + `":{"date":{}},"` + percent + `":{"date":{}}}}`))
+				case prefix + "/logs-1/_mapping/field/annotations.kubectl_kubernetes_io*restartedAt,used*":
+					_, _ = w.Write([]byte(`{"logs-1":{"mappings":{
+						"` + slashed + `":{"full_name":"` + slashed + `","mapping":{"restartedAt":{"type":"date","format":"epoch_millis"}}},
+						"` + percent + `":{"full_name":"` + percent + `","mapping":{"` + percent + `":{"type":"date","format":"epoch_second"}}},
+						"used_at":{"full_name":"used_at","mapping":{"used_at":{"type":"date","format":"basic_date"}}}}}}`))
+				default:
+					http.Error(w, "no handler found for uri ["+r.URL.Path+"]", http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+			client, err := opensearch.NewClient(opensearch.Config{Addresses: []string{server.URL + prefix}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			inspector, err := New(client, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			catalog, err := inspector.Fields(context.Background(), FieldRequest{
+				Target: Target{Name: "logs-*", Kind: "pattern"}, Names: []string{slashed, percent}, IncludeFormats: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(catalog.Fields) != 2 || catalog.Fields[0].Format != "epoch_millis" || catalog.Fields[1].Format != "epoch_second" {
+				t.Fatalf("catalog = %#v", catalog)
+			}
+		})
+	}
+}
+
 // The mapping is the only thing that tells a nested tag list apart from a plain
 // array of objects: their leaves are reported identically, and a selection that
 // reads one as the other either matches nothing or matches the wrong documents.

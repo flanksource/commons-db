@@ -34,6 +34,15 @@ var _ = Describe("Normalize", func() {
 		Expect(s.Attributes).To(Equal(map[string]any{"system.unique.id": "3D985782-B5D4-473B-BE74-52A0B1C2D3E4", "response.status_code": float64(202), "scheme.id": "G0000012"}))
 		Expect(s.Resource).To(Equal(map[string]any{"host.name": "api-0", "service.name": "uat-zim-api"}))
 	})
+	DescribeTable("reads the duration of", func(row map[string]any, milliseconds float64) {
+		s, err := Normalize(row, Options{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(s.DurationMs).To(Equal(milliseconds))
+	},
+		Entry("a Data Prepper span", map[string]any{"traceId": "t", "spanId": "s", "startTime": "2026-11-02T10:00:00Z", "durationInNanos": 2500000}, 2.5),
+		Entry("an Elastic APM span", map[string]any{"trace": map[string]any{"id": "t"}, "@timestamp": "2026-11-02T10:00:00Z",
+			"span": map[string]any{"id": "s", "duration": map[string]any{"us": 2500}}}, 2.5),
+	)
 	DescribeTable("reads the instrumentation scope", func(extra map[string]any, scope string) {
 		row := map[string]any{"trace_id": "t", "span_id": "s", "timestamp": "2026-11-02T10:00:00Z", "duration_ms": 1.0}
 		for key, value := range extra {

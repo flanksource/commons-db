@@ -264,13 +264,16 @@ var _ = Describe("Bind parameter roles", func() {
 		Expect(err).To(MatchError(ContainSubstring(`timeField "observed" is mapped as "long" and requires timeFieldFormat`)))
 	})
 
-	It("rejects an epoch unit on a mapped date field", func() {
-		_, err := Compile(CompileRequest{
+	It("ignores an epoch unit on a mapped date field", func() {
+		compiled, err := Compile(CompileRequest{
 			Search:           Search{TimeField: "@timestamp", TimeFieldFormat: TimeFieldFormatEpochMillis},
-			Params:           []ParamBinding{{Name: "from", Role: RoleTimeFrom, Value: "2026-08-12"}},
+			Params:           []ParamBinding{{Name: "from", Role: RoleTimeFrom, Value: "now-2h"}},
 			TimeFieldMapping: &TimeFieldMapping{Type: "date"},
 		})
-		Expect(err).To(MatchError(ContainSubstring(`timeField "@timestamp" is mapped as "date" and must not set timeFieldFormat`)))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(compiled.Body["query"]).To(Equal(map[string]any{"bool": map[string]any{
+			"filter": []any{map[string]any{"range": map[string]any{"@timestamp": map[string]any{"gte": "now-2h"}}}},
+		}}))
 	})
 
 	It("folds time-from and time-to into a single range on the time field", func() {

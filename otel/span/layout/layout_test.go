@@ -12,6 +12,33 @@ import (
 
 func TestLayout(t *testing.T) { RegisterFailHandler(Fail); RunSpecs(t, "Canonical span layouts") }
 
+var _ = Describe("Known span stores", func() {
+	DescribeTable("reads the core fields of", func(fields map[string]string, want map[string]layout.Field) {
+		definition, err := layout.Discover(layout.Discovery{Fields: fields})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(definition.Fields).To(Equal(want))
+	},
+		Entry("Data Prepper", map[string]string{
+			"traceId": "keyword", "spanId": "keyword", "parentSpanId": "keyword", "startTime": "date",
+			"durationInNanos": "long", "serviceName": "keyword", "name": "keyword", "status": "object", "status.code": "integer",
+		}, map[string]layout.Field{
+			"trace_id": {Source: "traceId", Type: "keyword"}, "span_id": {Source: "spanId", Type: "keyword"},
+			"parent_id": {Source: "parentSpanId", Type: "keyword"}, "timestamp": {Source: "startTime", Type: "date"},
+			"duration_ms": {Source: "durationInNanos", Type: "long", Unit: "ns"}, "service": {Source: "serviceName", Type: "keyword"},
+			"operation": {Source: "name", Type: "keyword"},
+			"status":    {Source: "status.code", Type: "integer", Values: map[string]any{"unset": 0, "ok": 1, "error": 2}},
+		}),
+		Entry("Elastic APM", map[string]string{
+			"trace": "object", "trace.id": "keyword", "span": "object", "span.id": "keyword", "@timestamp": "date",
+			"span.duration.us": "long", "service": "object", "service.name": "keyword", "span.name": "keyword",
+		}, map[string]layout.Field{
+			"trace_id": {Source: "trace.id", Type: "keyword"}, "span_id": {Source: "span.id", Type: "keyword"},
+			"timestamp": {Source: "@timestamp", Type: "date"}, "duration_ms": {Source: "span.duration.us", Type: "long", Unit: "us"},
+			"service": {Source: "service.name", Type: "keyword"}, "operation": {Source: "span.name", Type: "keyword"},
+		}),
+	)
+})
+
 var _ = Describe("Portable span conditions", func() {
 	It("rejects source enum ordering that differs from canonical ordering", func() {
 		definition, err := layout.Discover(layout.Discovery{Fields: map[string]string{"traceID": "keyword", "spanID": "keyword", "startTimeMillis": "long", "duration": "long", "tag.error": "boolean"}})

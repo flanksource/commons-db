@@ -253,9 +253,8 @@ func EncodeTimeValue(value any, search Search, mapping *TimeFieldMapping) (any, 
 func validateTimeFieldMapping(search Search, mappedType string) error {
 	switch mappedType {
 	case "date", "date_nanos":
-		if search.TimeFieldFormat != "" {
-			return fmt.Errorf("timeField %q is mapped as %q and must not set timeFieldFormat", search.TimeField, mappedType)
-		}
+		// The mapping says how a date field stores instants, so a declared epoch
+		// unit has nothing to add and is ignored.
 	case "byte", "short", "integer", "long", "unsigned_long":
 		if search.TimeFieldFormat == "" {
 			return fmt.Errorf("timeField %q is mapped as %q and requires timeFieldFormat", search.TimeField, mappedType)
