@@ -138,6 +138,7 @@ var _ = Describe("a full-text index", func() {
 			Entry("the middle of a word", "olding", "GL.2"),
 			Entry("the middle of a word with that of a short one", "olding ax", "GL.2"),
 			Entry("no middle of a word when a short one is missing", "olding xq"),
+			Entry("the middle of a word repeated more often than words are searched for", strings.Repeat("olding ", 101), "GL.2"),
 			Entry("names and words together", "schemebilling invoice", "GL.1"),
 			Entry("an id before what else holds it", "gl.3", "GL.3"),
 			Entry("part of an id", "GL.", "GL.1", "GL.2", "GL.3", "GL.4"),
@@ -211,6 +212,19 @@ var _ = Describe("a full-text index", func() {
 			index := open(fulltext.Options{Embedder: embedder})
 			Expect(index.Sync(ctx, "dev", "rule", docs)).To(Succeed())
 			Eventually(func() []string { return ids(index, "lapse ox") }).Should(HaveLen(4))
+		})
+
+		It("keeps scopes and kinds apart whatever characters they hold", func() {
+			index := open(fulltext.Options{Embedder: embedder})
+			Expect(index.Sync(ctx, "a\x1fb", "c", docs[2:3])).To(Succeed())
+			Expect(index.Sync(ctx, "a", "b\x1fc", docs[1:2])).To(Succeed())
+			found := func(scope string, kind search.Kind) func() ([]search.Hit, error) {
+				return func() ([]search.Hit, error) {
+					return index.Search(ctx, fulltext.Query{Scope: scope, Kind: kind, Text: "terminated"})
+				}
+			}
+			Eventually(found("a\x1fb", "c")).Should(ConsistOf(HaveField("ID", "GL.3")))
+			Eventually(found("a", "b\x1fc")).Should(ConsistOf(HaveField("ID", "GL.2")))
 		})
 
 		It("ranks a record near in meaning before the ones sharing a word that says little", func() {
@@ -465,6 +479,28 @@ var _ = Describe("a full-text index", func() {
 			Expect(err).To(MatchError(ContainSubstring("same file")))
 		})
 
+		It("refuses one file named in two ways", func() {
+			folder, err := os.Getwd()
+			Expect(err).NotTo(HaveOccurred())
+			relative, err := filepath.Rel(folder, path)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = fulltext.Open(fulltext.Options{IndexPath: relative, VectorPath: path})
+			Expect(err).To(MatchError(ContainSubstring("same file")), "a relative path")
+
+			linked := filepath.Join(GinkgoT().TempDir(), "folder")
+			Expect(os.Symlink(GinkgoT().TempDir(), linked)).To(Succeed())
+			target, err := filepath.EvalSymlinks(linked)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = fulltext.Open(fulltext.Options{IndexPath: filepath.Join(linked, "new.db"), VectorPath: filepath.Join(target, "new.db")})
+			Expect(err).To(MatchError(ContainSubstring("same file")), "a new file in a linked folder")
+
+			saved(fulltext.Options{}, docs)
+			link := filepath.Join(GinkgoT().TempDir(), "vectors.db")
+			Expect(os.Symlink(path, link)).To(Succeed())
+			_, err = fulltext.Open(fulltext.Options{IndexPath: path, VectorPath: link})
+			Expect(err).To(MatchError(ContainSubstring("same file")), "a link")
+		})
+
 		It("drops the records of a source that has none any more", func() {
 			saved(fulltext.Options{}, docs)
 			none := fmt.Errorf("no specs are configured: %w", search.ErrUnsupported)
@@ -475,6 +511,25 @@ var _ = Describe("a full-text index", func() {
 			}
 			Eventually(run).Should(And(HaveField("Hits", BeEmpty()), HaveField("Sources", ConsistOf(HaveField("Skipped", ContainSubstring("no specs"))))))
 			Expect(ids(source.Index, "lapsing")).To(BeEmpty())
+		})
+
+		It("keeps the records of a source that has none any more when they cannot be dropped, saying why", func() {
+			saved(fulltext.Options{}, docs)
+			var cancel context.CancelFunc
+			source := fulltext.Source{Index: open(fulltext.Options{IndexPath: path}), SourceName: "specs", SourceKind: "rule", Scope: "dev", MaxAge: time.Hour, Wait: 10 * time.Second,
+				Load: func(context.Context) ([]fulltext.Doc, error) {
+					cancel()
+					return nil, search.ErrUnsupported
+				},
+				Detach: func(ctx context.Context) (context.Context, func(), error) {
+					ctx, cancel = context.WithCancel(context.WithoutCancel(ctx))
+					return ctx, cancel, nil
+				}}
+			run := func() search.Result {
+				return search.Search(ctx, []search.Source{source}, search.Options{Text: "premium"})
+			}
+			Eventually(func() string { return run().Sources[0].Warning }).Should(ContainSubstring("context canceled"))
+			Expect(run().Hits).To(HaveLen(2))
 		})
 
 		It("does not grow with the changes made to it", func() {
@@ -576,6 +631,29 @@ var _ = Describe("a full-text index", func() {
 			Eventually(func() string { return run().Sources[0].Warning }).Should(ContainSubstring("repository unreachable"))
 			Expect(run().Hits).To(HaveLen(2))
 			close(gate)
+		})
+
+		It("gives up when its search does, although another waits for the database", func() {
+			close(gate)
+			release, err := fulltext.HoldDatabase(source.Index)
+			Expect(err).NotTo(HaveOccurred())
+			search := func(ctx context.Context) chan error {
+				done := make(chan error, 1)
+				go func() {
+					_, err := source.Search(ctx, search.Query{Text: "premium"})
+					done <- err
+				}()
+				return done
+			}
+			waiting := search(ctx)
+			Consistently(waiting, "50ms").ShouldNot(Receive())
+			short, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+			defer cancel()
+			hurried := search(short)
+			Eventually(hurried).Should(Receive(MatchError(context.DeadlineExceeded)))
+			Expect(release()).To(Succeed())
+			Eventually(waiting).Should(Receive(BeNil()))
+			Expect(reads.Load()).To(Equal(int32(1)))
 		})
 
 		It("fails when its first read does, and skips a scope that has none", func() {

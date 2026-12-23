@@ -122,10 +122,17 @@ func (i *Index) named(ctx context.Context, q Query) ([]int64, error) {
 // for in the docs it finds.
 func (i *Index) containing(ctx context.Context, q Query, words []string) ([]int64, error) {
 	text := strings.TrimSpace(guids.ReplaceAllString(q.Text, " "))
-	parts := long(strings.Fields(text))
-	if len(parts) == 0 || len(parts) > maxWords {
+	seen := map[string]bool{}
+	parts := slices.DeleteFunc(long(strings.Fields(text)), func(part string) bool {
+		part = strings.ToLower(part) // the index of parts ignores case
+		repeated := seen[part]
+		seen[part] = true
+		return repeated
+	})
+	if len(parts) == 0 {
 		return nil, nil
 	}
+	parts = parts[:min(len(parts), maxWords)]
 	for at, part := range parts {
 		parts[at] = quoted(part)
 	}
