@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	gitcommand "github.com/flanksource/commons-db/git/internal/command"
@@ -19,6 +20,9 @@ type LocalCherryPickOptions struct {
 	Base       string
 	CherryPick []string
 	Mainline   int
+
+	// env is added to every git the picks run.
+	env []string
 }
 
 // LocalPushOptions pushes Commit (a full SHA) of the local repository at Dir
@@ -65,7 +69,7 @@ func pickLocal(ctx context.Context, options LocalCherryPickOptions, tip, sha str
 	if err != nil {
 		return "", err
 	}
-	tree, err := mergeTreeLocal(ctx, options.Dir, "--merge-base="+parent, tip, sha)
+	tree, err := mergeTreeLocal(ctx, options, "--merge-base="+parent, tip, sha)
 	if err != nil {
 		var conflict *CherryPickConflictError
 		if errors.As(err, &conflict) {
@@ -73,7 +77,7 @@ func pickLocal(ctx context.Context, options LocalCherryPickOptions, tip, sha str
 		}
 		return "", err
 	}
-	tipTree, err := runLocal(ctx, options.Dir, nil, "rev-parse", "--verify", "--end-of-options", tip+"^{tree}")
+	tipTree, err := runLocal(ctx, options.Dir, &localInput{env: options.env}, "rev-parse", "--verify", "--end-of-options", tip+"^{tree}")
 	if err != nil {
 		return "", err
 	}
@@ -88,7 +92,7 @@ func pickLocal(ctx context.Context, options LocalCherryPickOptions, tip, sha str
 	if len(fields) != 4 {
 		return "", fmt.Errorf("read commit %s: unexpected metadata %q", sha, meta)
 	}
-	author := []string{"GIT_AUTHOR_NAME=" + fields[0], "GIT_AUTHOR_EMAIL=" + fields[1], "GIT_AUTHOR_DATE=" + fields[2]}
+	author := append(slices.Clone(options.env), "GIT_AUTHOR_NAME="+fields[0], "GIT_AUTHOR_EMAIL="+fields[1], "GIT_AUTHOR_DATE="+fields[2])
 	return runLocal(ctx, options.Dir, &localInput{env: author, stdin: []byte(fields[3] + "\n")},
 		"commit-tree", "-p", tip, "-F", "-", "--end-of-options", tree)
 }
@@ -103,7 +107,7 @@ func pickParent(ctx context.Context, options LocalCherryPickOptions, sha string)
 	parents := strings.Fields(out)[1:]
 	switch {
 	case len(parents) == 0 && options.Mainline <= 1:
-		return runLocal(ctx, options.Dir, &localInput{stdin: []byte{}}, "hash-object", "-t", "tree", "--stdin")
+		return runLocal(ctx, options.Dir, &localInput{env: options.env, stdin: []byte{}}, "hash-object", "-t", "tree", "--stdin")
 	case len(parents) == 0:
 		return "", fmt.Errorf("cherry-pick %s is a root commit: mainline %d does not apply", sha, options.Mainline)
 	case len(parents) == 1 && options.Mainline <= 1:
@@ -118,11 +122,11 @@ func pickParent(ctx context.Context, options LocalCherryPickOptions, sha string)
 }
 
 // mergeTreeLocal writes the merged tree, or reports the conflicted paths.
-func mergeTreeLocal(ctx context.Context, dir string, args ...string) (string, error) {
+func mergeTreeLocal(ctx context.Context, options LocalCherryPickOptions, args ...string) (string, error) {
 	if err := requireGitFeature(ctx, gitMergeTreeNameOnly); err != nil {
 		return "", err
 	}
-	result, err := gitcommand.Run(ctx, gitcommand.Options{Directory: dir, Environment: localEnv(nil),
+	result, err := gitcommand.Run(ctx, gitcommand.Options{Directory: options.Dir, Environment: localEnv(options.env),
 		Args: append([]string{"merge-tree", "--write-tree", "--name-only", "--no-messages"}, args...)})
 	output := lines(strings.TrimRight(string(result.Output), "\n"))
 	var exit *exec.ExitError
