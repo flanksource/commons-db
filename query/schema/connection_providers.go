@@ -125,7 +125,7 @@ type GCPProvider struct {
 
 // AWSProvider models an AWS connection: static credentials plus the region and
 // optional role the SDK needs. Leaving the keys empty falls back to the ambient
-// credential chain.
+// credential chain, or to the named shared-config profile.
 type AWSProvider struct {
 	URL         types.EnvVar `json:"url"          clicky:"type=k8s-url-selector,title=Endpoint,source=value,order=2,desc=Overrides the region's AWS endpoint"`
 	InsecureTLS bool         `json:"insecure_tls" clicky:"title=Insecure TLS,order=3"`
@@ -133,6 +133,7 @@ type AWSProvider struct {
 	SecretKey   types.EnvVar `json:"password"     clicky:"type=k8s-secret-selector,title=Secret Access Key,format=password,source=secret,order=5"`
 	Region      string       `json:"region"       clicky:"property=region,title=Region,order=7"`
 	AssumeRole  string       `json:"assumeRole"   clicky:"property=assumeRole,title=Assume Role ARN,order=8"`
+	Profile     string       `json:"profile"      clicky:"property=profile,title=Profile,order=9,desc=Shared-config profile in ~/.aws/config used when no access key is set"`
 }
 
 // AzureProvider models an Azure service-principal connection.
@@ -179,6 +180,17 @@ type AzureDevopsProvider struct {
 	Password types.EnvVar `json:"password" clicky:"type=k8s-secret-selector,title=Personal Access Token,format=password,source=secret,required,order=5"`
 }
 
+type EmailProvider struct {
+	URL         string       `json:"url" clicky:"title=SMTP server URL,required,order=2,desc=Include the port as in smtp://mail.example.org:587"`
+	Username    types.EnvVar `json:"username" clicky:"type=k8s-secret-selector,title=SMTP username,source=value,order=4"`
+	Password    types.EnvVar `json:"password" clicky:"type=k8s-secret-selector,title=Password or access token,format=password,source=value,order=5"`
+	FromAddress string       `json:"fromAddress" clicky:"property=fromAddress,title=From address,format=email,required,order=1"`
+	FromName    string       `json:"fromName" clicky:"property=fromName,title=Sender name,order=2"`
+	Auth        string       `json:"auth" clicky:"property=auth,title=Authentication,order=3,desc=Defaults to Plain with credentials and None without them"`
+	Encryption  string       `json:"encryption" clicky:"property=encryption,title=Encryption,order=4,desc=Auto uses STARTTLS. Use ImplicitTLS for port 465."`
+	To          string       `json:"to" clicky:"property=to,title=Default recipients,order=5,desc=Comma-separated addresses for messages without recipients"`
+}
+
 // JiraProvider models a Jira site with one of two credentials: an API token
 // (username = account email, password = token) or an OAuth access token, in
 // which case the site may be left empty to be discovered from the token.
@@ -203,6 +215,7 @@ type S3Provider struct {
 // (HTTP-family, SQL, cert/cloud). Kept in sync with allConnectionTypes by the
 // drift-guard test.
 var tailoredProviders = map[string]any{
+	models.ConnectionTypeEmail:      EmailProvider{},
 	models.ConnectionTypeHTTP:       HTTPProvider{},
 	models.ConnectionTypeOpenSearch: OpenSearchProvider{},
 	// Elasticsearch is read by the same searcher as OpenSearch (logs/opensearch

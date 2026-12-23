@@ -36,7 +36,7 @@ var _ = Describe("renamed profile column exports", func() {
 		Expect(csvResponse.Code).To(Equal(200), csvResponse.Body.String())
 		records, err := csv.NewReader(strings.NewReader(csvResponse.Body.String())).ReadAll()
 		Expect(err).ToNot(HaveOccurred())
-		Expect(records).To(Equal([][]string{{"Requests", "Service"}, {"12.00", "payments"}}))
+		Expect(records).To(Equal([][]string{{"Requests", "Service"}, {"12", "payments"}}))
 
 		ndjsonResponse := get(handler, "/api/v1/profile/export?format=ndjson", "")
 		Expect(ndjsonResponse.Code).To(Equal(200), ndjsonResponse.Body.String())

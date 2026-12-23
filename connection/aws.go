@@ -19,8 +19,11 @@ type AWSConnection struct {
 	SecretKey      types.EnvVar `yaml:"secretKey,omitempty" json:"secretKey,omitempty"`
 	SessionToken   types.EnvVar `yaml:"sessionToken,omitempty" json:"sessionToken,omitempty"`
 	AssumeRole     string       `yaml:"assumeRole,omitempty" json:"assumeRole,omitempty"`
-	Region         string       `yaml:"region,omitempty" json:"region,omitempty"`
-	Endpoint       string       `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	// Profile names a shared-config profile (~/.aws/config and credentials).
+	// Reading it needs the connection/awssdk hook: see awssdk.Install.
+	Profile  string `yaml:"profile,omitempty" json:"profile,omitempty"`
+	Region   string `yaml:"region,omitempty" json:"region,omitempty"`
+	Endpoint string `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
 	// Skip TLS verify when connecting to aws
 	SkipTLSVerify bool `yaml:"skipTLSVerify,omitempty" json:"skipTLSVerify,omitempty"`
 }
@@ -35,7 +38,8 @@ func (t *AWSConnection) GetPassword() types.EnvVar {
 
 func (t *AWSConnection) GetProperties() map[string]string {
 	return map[string]string{
-		"region": t.Region,
+		"region":  t.Region,
+		"profile": t.Profile,
 	}
 }
 
@@ -55,6 +59,7 @@ func (t *AWSConnection) FromModel(connection models.Connection) {
 	if assumeRole, ok := connection.Properties["assumeRole"]; ok {
 		t.AssumeRole = assumeRole
 	}
+	t.Profile = connection.Properties["profile"]
 }
 
 func (t AWSConnection) ToModel() models.Connection {
@@ -67,6 +72,7 @@ func (t AWSConnection) ToModel() models.Connection {
 		Properties: types.JSONStringMap{
 			"region":     t.Region,
 			"assumeRole": t.AssumeRole,
+			"profile":    t.Profile,
 		},
 	}
 }
@@ -103,6 +109,10 @@ func (t *AWSConnection) Populate(ctx ConnectionContext) error {
 			if role, ok := connection.Properties["assumeRole"]; ok {
 				t.AssumeRole = role
 			}
+		}
+
+		if t.Profile == "" {
+			t.Profile = connection.Properties["profile"]
 		}
 	}
 

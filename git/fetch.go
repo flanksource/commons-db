@@ -84,8 +84,19 @@ func fetchRefs(ctx context.Context, paths mirrorPaths, repo *Repository, refs []
 	if len(refspecs) == 0 {
 		return shas, nil
 	}
-	described := Ref{Name: strings.Join(names, ", ")}
-	if _, err := fetch(ctx, fetchOptions{Dir: paths.git, Owner: repo, Repo: repo, Ref: described, Refspecs: refspecs, Flags: []string{"--atomic"}, Pool: paths.poolName()}); err != nil {
+	options := fetchOptions{Dir: paths.git, Owner: repo, Repo: repo, Ref: Ref{Name: strings.Join(names, ", ")}, Refspecs: refspecs,
+		Flags: []string{"--atomic"}, Pool: paths.poolName()}
+	if paths.pool != "" {
+		holds, err := paths.poolHoldsRepository(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if holds {
+			// --negotiation-tip does not limit the haves borrowed from an alternate.
+			options.Config = []configPair{{"core.alternateRefsPrefixes", paths.ownTips()}}
+		}
+	}
+	if _, err := fetch(ctx, options); err != nil {
 		return nil, err
 	}
 	if len(destinations) > 0 {

@@ -193,12 +193,14 @@ type browserInspection struct {
 
 func (h *connectionBrowserHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	base := h.prefix + "/connection/"
-	if !strings.HasPrefix(r.URL.Path, base) {
+	// The id is cut from the escaped path: a namespaced connection is addressed
+	// as namespace%2Fname, whose slash is part of the id and not a separator.
+	rest, matched := strings.CutPrefix(r.URL.EscapedPath(), base)
+	if !matched {
 		h.next.ServeHTTP(w, r)
 		return
 	}
-	rest := strings.TrimPrefix(r.URL.Path, base)
-	idPart, resource, ok := strings.Cut(rest, "/")
+	idPart, escapedResource, ok := strings.Cut(rest, "/")
 	if !ok || idPart == "" {
 		h.next.ServeHTTP(w, r)
 		return
@@ -206,6 +208,11 @@ func (h *connectionBrowserHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	id, err := url.PathUnescape(strings.Trim(idPart, "/"))
 	if err != nil {
 		http.Error(w, "invalid connection id", http.StatusBadRequest)
+		return
+	}
+	resource, err := url.PathUnescape(escapedResource)
+	if err != nil {
+		http.Error(w, "invalid connection resource", http.StatusBadRequest)
 		return
 	}
 	if strings.TrimSuffix(resource, "/") == "info" && r.Method == http.MethodGet {
@@ -337,7 +344,7 @@ func descriptorForConnection(connType string) (browserDescriptor, bool) {
 	case models.ConnectionTypeClickHouse:
 		d.Provider, d.Language, d.QueryLabel, d.DefaultQuery, d.Catalog = "clickhouse", "sql", "SQL", "SELECT 1", true
 	case models.ConnectionTypeSQLite:
-		d.Provider, d.Language, d.QueryLabel, d.DefaultQuery, d.Catalog = "sqlite", "sql", "SQL", "SELECT * FROM reconcile_rows LIMIT 100", true
+		d.Provider, d.Language, d.QueryLabel, d.DefaultQuery, d.Catalog = "sqlite", "sql", "SQL", "SELECT name, type FROM sqlite_master ORDER BY name", true
 	case models.ConnectionTypeHTTP:
 		d.Provider, d.Language, d.QueryLabel, d.DefaultQuery = "http", "text", "Relative request path", "/"
 		d.InitialOptions = map[string]any{"method": http.MethodGet}

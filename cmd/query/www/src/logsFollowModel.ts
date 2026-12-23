@@ -19,16 +19,6 @@ import type {
 /** Which of the two runs a rendered row came from. */
 export type FollowRun = "history" | "tail";
 
-// LOGS_SORT orders the table oldest first.
-//
-// It is not a preference. A log profile is walked forward by cursor, and the one
-// provider that can only ever be walked that way says why: the Kubernetes log API
-// resumes from a timestamp and nothing else, so `assertAscendingLogOrder` refuses
-// any other order outright. Rendering that data newest-first would put a
-// descending indicator over an ascending run — and would put a live tail at the
-// top, where nothing that has ever been tailed puts it.
-export const LOGS_SORT = { key: "timestamp", dir: "asc" } as const;
-
 /**
  * Rows the tail holds before it starts evicting.
  *

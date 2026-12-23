@@ -160,7 +160,7 @@ func readSQLPages(
 		}
 		batch, total, more := read.Rows, read.Total, read.HasMore
 		capped := remaining > 0 && len(batch) >= remaining && more
-		result := query.Page{Rows: batch, HasMore: more && !capped, Total: total, Truncated: capped}
+		result := query.Page{Columns: resultColumnNames(read.ColumnTypes), Rows: batch, HasMore: more && !capped, Total: total, Truncated: capped}
 		var keys []any
 		if result.HasMore && len(req.Order) > 0 {
 			keys, err = providerkit.OrderKeys(batch[len(batch)-1], req.Order)

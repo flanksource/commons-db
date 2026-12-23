@@ -49,10 +49,11 @@ type githubPull struct {
 		Login     string `json:"login"`
 		AvatarURL string `json:"avatar_url"`
 	} `json:"user"`
-	MergedAt       *string `json:"merged_at"`
-	Mergeable      *bool   `json:"mergeable"`
-	MergeableState string  `json:"mergeable_state"`
-	Draft          bool    `json:"draft"`
+	MergedAt       *string    `json:"merged_at"`
+	ClosedAt       *time.Time `json:"closed_at"`
+	Mergeable      *bool      `json:"mergeable"`
+	MergeableState string     `json:"mergeable_state"`
+	Draft          bool       `json:"draft"`
 	Head           struct {
 		Ref  string `json:"ref"`
 		SHA  string `json:"sha"`
@@ -247,6 +248,12 @@ func (p *githubProvider) ListPullRequests(ctx context.Context, repo RepoURL, opt
 	if options.Head != "" {
 		query.Set("head", repo.Owner+":"+options.Head)
 	}
+	if !options.ClosedSince.IsZero() {
+		// A pull request closed at or after ClosedSince was updated then too, so
+		// newest-updated-first paging can stop at the first one updated before.
+		query.Set("sort", "updated")
+		query.Set("direction", "desc")
+	}
 	return listPullRequestPages(options, func(page, perPage int) ([]PullRequest, int, error) {
 		query.Set("page", strconv.Itoa(page))
 		query.Set("per_page", strconv.Itoa(perPage))
@@ -259,7 +266,7 @@ func (p *githubProvider) ListPullRequests(ctx context.Context, repo RepoURL, opt
 			converted = append(converted, pull.toPullRequest())
 		}
 		return converted, len(pulls), nil
-	})
+	}, func(pull PullRequest) time.Time { return pull.UpdatedAt })
 }
 
 func (p *githubProvider) ClosePullRequest(ctx context.Context, repo RepoURL, number int) error {
@@ -285,6 +292,9 @@ func (pull githubPull) toPullRequest() PullRequest {
 	}
 	pr := PullRequest{Number: pull.Number, URL: pull.HTMLURL, State: state, Head: pull.Head.Ref, Base: pull.Base.Ref,
 		Title: pull.Title, Author: pull.User.Login, Body: pull.Body, CreatedAt: pull.CreatedAt, UpdatedAt: pull.UpdatedAt, HeadSHA: pull.Head.SHA}
+	if pull.ClosedAt != nil {
+		pr.ClosedAt = *pull.ClosedAt
+	}
 	if pull.Head.Repo != nil {
 		pr.HeadRepository = pull.Head.Repo.FullName
 	}

@@ -209,12 +209,15 @@ var _ = Describe("process_samples", func() {
 			HaveKeyWithValue("cpuPercent", BeNumerically(">", busy)),
 			HaveKeyWithValue("peakCpuPercent", BeNumerically(">", busy)),
 		))
-		samples.Stop("spec")
-		byTick := map[int64]any{}
-		for _, row := range env.Rows(tracingtest.Ended(samples)) {
-			byTick[row["tick"].(int64)] = row["cpuPercent"]
+		byTick := func() map[int64]any {
+			ticks := map[int64]any{}
+			for _, row := range env.Rows(samples.Snapshot()) {
+				ticks[row["tick"].(int64)] = row["cpuPercent"]
+			}
+			return ticks
 		}
-		Expect(byTick).To(HaveKeyWithValue(int64(1), BeNil()), "unknown at the first observation")
-		Expect(byTick).To(ContainElement(BeNumerically(">", busy)))
+		Eventually(byTick).WithTimeout(10*time.Second).Should(ContainElement(And(Not(BeNil()), BeNumerically(">", busy))),
+			"the two captures tick on their own, so the tree's rate says nothing about the samples'")
+		Expect(byTick()).To(HaveKeyWithValue(int64(1), BeNil()), "unknown at the first observation")
 	})
 })

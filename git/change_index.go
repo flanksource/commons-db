@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -19,7 +20,7 @@ import (
 func (c *Cache) applyInIndex(ctx context.Context, repo *Repository, base Ref, request ChangeRequest) (ChangeResult, error) {
 	var result ChangeResult
 	err := c.withRefs(ctx, repo, refReadOptions{Refs: []refOn{{repo, base.SHA}}}, func(mirror string, _ []string) error {
-		sha, err := commitInIndex(ctx, mirror, base.SHA, request)
+		sha, err := commitInIndex(ctx, indexTarget{Directory: mirror, Scratch: filepath.Dir(mirror)}, base.SHA, request)
 		if err != nil {
 			return err
 		}
@@ -33,17 +34,23 @@ func (c *Cache) applyInIndex(ctx context.Context, repo *Repository, base Ref, re
 // only the changed files.
 type indexScratch struct {
 	mirror, index, tree string
+	trustFileMode       bool
 }
 
 func (s indexScratch) run(ctx context.Context, stdin []byte, args ...string) (string, error) {
-	env := append(baseEnv(configPair{"core.fileMode", "false"}), "GIT_INDEX_FILE="+s.index)
+	env := append(baseEnv(configPair{"core.fileMode", strconv.FormatBool(s.trustFileMode)}), "GIT_INDEX_FILE="+s.index)
 	prefix := []string{"--git-dir=" + s.mirror, "--work-tree=" + s.tree, "--literal-pathspecs"}
 	return run(ctx, command{dir: s.tree, env: env, stdin: stdin, args: append(prefix, args...)})
 }
 
+// indexTarget is the repository a commit is written to, and an existing
+// directory outside any work tree to create its scratch index in.
+type indexTarget struct{ Directory, Scratch string }
+
 // commitInIndex writes the commit of request.Files on base and returns its
 // SHA, refusing a change that leaves base's tree as it was.
-func commitInIndex(ctx context.Context, mirror, base string, request ChangeRequest) (sha string, err error) {
+func commitInIndex(ctx context.Context, target indexTarget, base string, request ChangeRequest) (sha string, err error) {
+	mirror := target.Directory
 	if strings.TrimSpace(request.Message) == "" {
 		return "", errors.New("commit message is required")
 	}
@@ -51,7 +58,7 @@ func commitInIndex(ctx context.Context, mirror, base string, request ChangeReque
 	if err != nil {
 		return "", err
 	}
-	scratch, err := os.MkdirTemp(filepath.Dir(mirror), "index-")
+	scratch, err := os.MkdirTemp(target.Scratch, "index-")
 	if err != nil {
 		return "", fmt.Errorf("create scratch index: %w", err)
 	}
@@ -60,7 +67,11 @@ func commitInIndex(ctx context.Context, mirror, base string, request ChangeReque
 	if err := os.Mkdir(index.tree, 0o755); err != nil {
 		return "", fmt.Errorf("create scratch work tree: %w", err)
 	}
-	if _, err := index.run(ctx, nil, "read-tree", "--end-of-options", base); err != nil {
+	read := []string{"read-tree", "--empty"}
+	if base != "" {
+		read = []string{"read-tree", "--end-of-options", base}
+	}
+	if _, err := index.run(ctx, nil, read...); err != nil {
 		return "", err
 	}
 	if err := index.stage(ctx, request.Files); err != nil {
@@ -69,6 +80,10 @@ func commitInIndex(ctx context.Context, mirror, base string, request ChangeReque
 	tree, err := index.run(ctx, nil, "write-tree")
 	if err != nil {
 		return "", err
+	}
+	if base == "" {
+		return run(ctx, command{dir: mirror, env: append(baseEnv(), identity...), stdin: []byte(cleanupWhitespace(request.Message)),
+			args: []string{"commit-tree", "-F", "-", "--end-of-options", tree}})
 	}
 	baseTree, err := run(ctx, command{dir: mirror, args: []string{"rev-parse", "--verify", "--end-of-options", base + "^{tree}"}})
 	if err != nil {

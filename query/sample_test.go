@@ -240,3 +240,15 @@ func TestReadOnlySQLIgnoresQuotedKeywordsAndTrailingSemicolon(t *testing.T) {
 		}
 	}
 }
+
+func TestSampleKeepsTheSourceColumnOrder(t *testing.T) {
+	columns := orderColumns([]ColumnDef{{Name: "computed"}, {Name: "level"}, {Name: "message"}, {Name: "timestamp"}},
+		[]string{"timestamp", "level", "message"})
+	got := []string{}
+	for _, column := range columns {
+		got = append(got, column.Name)
+	}
+	if want := "timestamp,level,message,computed"; strings.Join(got, ",") != want {
+		t.Fatalf("columns = %v, want %s", got, want)
+	}
+}

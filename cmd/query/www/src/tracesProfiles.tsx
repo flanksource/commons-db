@@ -22,6 +22,7 @@ import {
 } from "./logsProfiles";
 import { useProfiles } from "./profilesQuery";
 import { useOpenTrace } from "./profileOpenTrace";
+import { useOpenTraceExport } from "./openTraceExport";
 import { traceViewHref } from "./profileTraceLink";
 
 export function useTraceSurfaces() {
@@ -101,11 +102,19 @@ function ProfileTraces({
       return { error: error instanceof Error ? error.message : String(error) };
     }
   }, [rows, context.pages, context.response, context.sort]);
+  const selectedTrace = params.get("trace") ?? undefined;
+  // The rows are spans, not the traces the listing groups them into, and an
+  // open trace exports its own spans rather than the page it was opened from.
+  const download = useMemo(
+    () => context.download && { ...context.download, rowNoun: "spans" },
+    [context.download],
+  );
   const menu = useClickyTableMenu({
     url: context.response?.requestUrl,
-    download: context.download,
+    download,
     pagination: context.pagination,
   });
+  const traceExport = useOpenTraceExport(context.response, selectedTrace, openTrace?.total, download);
   const href = (trace?: string, span?: string) =>
     traceViewHref({ pathname, search: window.location.search, trace, span });
   if (result.error)
@@ -113,6 +122,7 @@ function ProfileTraces({
   return (
     <>
     {menu.dialog}
+    {traceExport.dialog}
     <OtelTraceTable
       menuActions={[...hostMenuActions, ...menu.actions]}
       {...(result.sorting ?? {})}
@@ -126,7 +136,10 @@ function ProfileTraces({
       serverTiming={parseServerTiming(context.response?.responseHeaders?.["server-timing"])}
       traceHref={href}
       renderTraceTitle={(title) => (
-        <ExplorerNavPortal parentHref={href()}>{title}</ExplorerNavPortal>
+        <ExplorerNavPortal parentHref={href()}>
+          {title}
+          {traceExport.button}
+        </ExplorerNavPortal>
       )}
       onSelectTrace={(trace) => navigate(href(trace))}
       onSelectSpan={(span) =>

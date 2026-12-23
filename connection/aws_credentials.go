@@ -95,6 +95,9 @@ func (t *AWSConnection) baseCredentials(ctx gocontext.Context, region string) (A
 		}
 		return resolved, nil
 	}
+	if t.Profile != "" {
+		return AWSHookCredentials{}, fmt.Errorf("aws connection names profile %q, which the built-in chain cannot read: import github.com/flanksource/commons-db/connection/awssdk and call awssdk.Install()", t.Profile)
+	}
 	return AWSHookCredentials{Provider: builtInChain{awssigv4.DefaultChain(region)}}, nil
 }
 

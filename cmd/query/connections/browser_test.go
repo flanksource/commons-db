@@ -162,6 +162,24 @@ func TestConnectionBrowserDescriptorAndHTTPScoping(t *testing.T) {
 	}
 }
 
+func TestConnectionBrowserAddressesNamespacedConnections(t *testing.T) {
+	stored := &models.Connection{ID: uuid.New(), Name: "api", Namespace: "example", Type: models.ConnectionTypeHTTP, URL: "https://example.test"}
+	asked := []string{}
+	ctx := dbcontext.NewContext(context.Background()).WithConnectionResolver(func(_ dbcontext.Context, reference string) (*models.Connection, error) {
+		asked = append(asked, reference)
+		return stored, nil
+	})
+	handler := newConnectionBrowserHandler("/api/v1", ctx, http.NotFoundHandler())
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/connection/example%2Fapi/browser", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if len(asked) == 0 || asked[0] != "connection://example/api" {
+		t.Fatalf("resolved %q, want connection://example/api", asked)
+	}
+}
+
 func TestConnectionBrowserSeparatesMissingFromUnresolvableConnections(t *testing.T) {
 	gdb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -476,6 +494,9 @@ func TestCatalogNodesForSQLPreservesRelationKinds(t *testing.T) {
 	}
 	kinds := map[string]string{}
 	for _, relation := range nodes[0].Children {
+		if want := `SELECT * FROM "public"."` + relation.Label + `"`; relation.ProfileQuery != want {
+			t.Fatalf("profile query = %q, want the unlimited %q", relation.ProfileQuery, want)
+		}
 		kinds[relation.Label] = relation.Kind
 	}
 	if kinds["events"] != "table" || kinds["latest_events"] != "view" {

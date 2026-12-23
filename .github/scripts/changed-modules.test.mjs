@@ -3,7 +3,7 @@ import test from "node:test";
 import { selection } from "./changed-modules.mjs";
 
 test("only matching directories select optional jobs and tags", () => {
-  const core = ". recordstore tracing cmd/query";
+  const core = ". recordstore tracing cmd/query git/comments";
   for (const [files, formats, valkey] of [
     [["recordstore/parquetfile/test.go", "lease/redis.md"], [], false],
     [["lease/redis/redis.go"], [], true],

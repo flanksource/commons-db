@@ -350,11 +350,13 @@ func profileProviderSchema() Schema {
 				"enum":           providerTypes,
 				"x-enum-icons":   providerTypeIcons,
 				"x-enum-display": "combobox",
+				"x-clicky-order": 0,
 			},
 			"connection": connectionProp("", providerConnectionScope),
-			"options":    Schema{"type": "object", "title": "Options"},
+			"options":    Schema{"type": "object", "title": "Options", "x-clicky-order": 2},
 		},
 	}
+	provider["properties"].(Schema)["connection"].(Schema)["x-clicky-order"] = 1
 	for _, typ := range providerTypes {
 		provider["allOf"] = append(providerAllOf(provider), Schema{
 			"if": Schema{
@@ -370,6 +372,22 @@ func profileProviderSchema() Schema {
 // ProfileSource returns the externally referenced profile form schema. Each
 // provider branch points at its standalone component under profiles/.
 func ProfileSource() Schema {
+	source := profileSourceSchema()
+	for index, name := range profileFieldOrder {
+		source["properties"].(Schema)[name].(Schema)["x-clicky-order"] = index
+	}
+	return source
+}
+
+// profileFieldOrder is the order the form asks for a profile's fields: what it
+// is, what it reads and how it shows first, and the rarely set ones last.
+var profileFieldOrder = []string{
+	"profile", "namespace", "provider", "query", "queryFile", "render", "params", "columns", "order", "filters",
+	"processors", "imports", "aliases", "ignore", "spans", "trace", "series", "search", "replay", "reconcile", "output",
+	"labels", "icon",
+}
+
+func profileSourceSchema() Schema {
 	return Schema{
 		"$schema":  Draft,
 		"title":    "Profile",
@@ -387,16 +405,14 @@ func ProfileSource() Schema {
 				"x-clicky-lookup": profileRefLookup(true),
 			},
 			"icon": Schema{
-				"type":           "string",
-				"title":          "Icon",
-				"description":    "Overrides the glyph shown in the sidebar and pickers; blank uses the provider's own mark",
-				"x-clicky-order": 2,
+				"type":        "string",
+				"title":       "Icon",
+				"description": "Overrides the glyph shown in the sidebar and pickers; blank uses the provider's own mark",
 			},
 			"namespace": Schema{
 				"type":               "string",
 				"title":              "Namespace",
 				"x-clicky-component": "k8s-namespace-selector",
-				"x-clicky-order":     1,
 			},
 			"provider": profileProviderSchema(),
 			"query": Schema{

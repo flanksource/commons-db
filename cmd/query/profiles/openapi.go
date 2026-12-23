@@ -194,7 +194,7 @@ func addProfileToSpec(spec *rpc.OpenAPISpec, profile query.Profile) error {
 		Entity: entityName,
 		Title:  profile.Name,
 		Parent: profileSurfaceParent,
-		Path:   profileSurfacePath(profile.Name),
+		Path:   profileSurfacePath(profile),
 		Icon:   profileIcon(profile),
 	})
 

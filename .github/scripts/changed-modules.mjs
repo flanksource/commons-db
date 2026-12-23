@@ -10,7 +10,7 @@ export function selection(files) {
   const ignore = dirs => dirs.map(dir => "--ignore ./" + dir).join(" ");
   return {
     formats,
-    modules: [".", "recordstore", "tracing", "cmd/query", ...formats].join(" "),
+    modules: [".", "recordstore", "tracing", "cmd/query", "git/comments", ...formats].join(" "),
     valkey,
     testSparse: ["/*", ...optional.map(dir => "!/" + dir + "/")],
     testIgnore: valkey ? "" : ignore(["lease/redis"]),

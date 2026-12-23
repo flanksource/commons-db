@@ -253,6 +253,9 @@ func resolveColumnFilterBinding(profile Profile, column ColumnDef) (ColumnFilter
 		return ColumnFilterBinding{}, false, err
 	}
 	def := column.Filter
+	if searchesLogText(profile, column) {
+		kind = ColumnFilterKindText
+	}
 	array := def != nil && def.Array
 	// A path that picks an entry of a container nobody declared as nested cannot
 	// be pushed down at all — see resolveColumnNesting.
@@ -312,6 +315,20 @@ func resolveColumnFilterBinding(profile Profile, column ColumnDef) (ColumnFilter
 	}
 	return binding, true, nil
 }
+
+// searchesLogText reports whether a column is the message of a SQL-backed logs
+// profile that declares neither a filter kind nor a value list. A message is searched for a phrase, and
+// picking whole messages from a list finds only the line already known. Other
+// providers decide from their own mapping, where a substring may not compile.
+func searchesLogText(profile Profile, column ColumnDef) bool {
+	filter := column.Filter
+	declared := filter != nil && (filter.Kind != "" || filter.Array || len(filter.Options) > 0 ||
+		filter.Lookup != nil && *filter.Lookup || filter.Limit != nil)
+	return profile.Render == RenderLogs && column.Name == logMessageColumn && !declared &&
+		(column.Type == "" || column.Type == ColumnTypeString) && supportsSQLIdentifiers(profile.Provider.Type)
+}
+
+const logMessageColumn = "message"
 
 // resolvedColumnFilterKind is the kind a column filters by, or none when it
 // offers no filter at all.

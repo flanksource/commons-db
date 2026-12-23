@@ -7,13 +7,13 @@ require (
 	github.com/flanksource/captain v0.0.117
 	// Kept in lockstep with the root module's clicky pin (see ../../go.mod):
 	// a workspace build resolves one clicky for both modules.
-	github.com/flanksource/clicky v1.21.115-0.20261213115755-a97c8eaf54ad
+	github.com/flanksource/clicky v1.21.134
 	github.com/flanksource/clicky/aichat v1.21.101
 	github.com/flanksource/clicky/valkey v1.21.101
 	github.com/flanksource/commons v1.67.0
-	github.com/flanksource/commons-db v0.1.130
-	github.com/flanksource/commons-db/recordstore v0.1.130
-	github.com/flanksource/commons-db/tracing v0.1.130
+	github.com/flanksource/commons-db v0.1.142
+	github.com/flanksource/commons-db/recordstore v0.1.142
+	github.com/flanksource/commons-db/tracing v0.1.142
 	github.com/flanksource/deps v1.0.60
 	github.com/gofrs/flock v0.13.0
 	github.com/google/uuid v1.6.1-0.20241114170450-2d3c2a9cc518
@@ -29,6 +29,7 @@ require (
 	github.com/spf13/pflag v1.0.10
 	github.com/stretchr/testify v1.12.1
 	github.com/valkey-io/valkey-go v1.0.79
+	github.com/xuri/excelize/v2 v2.11.1
 	gocloud.dev v0.46.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/term v0.48.0
@@ -113,6 +114,7 @@ require (
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/coder/websocket v1.8.14 // indirect
+	github.com/creack/pty v1.1.24 // indirect
 	github.com/cyphar/filepath-securejoin v0.6.1 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/deckarep/golang-set/v2 v2.8.0 // indirect
@@ -132,7 +134,7 @@ require (
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/fergusstrange/embedded-postgres v1.34.0 // indirect
 	github.com/firebase/genkit/go v1.13.1 // indirect
-	github.com/flanksource/gomplate/v4 v4.0.13 // indirect
+	github.com/flanksource/gomplate/v4 v4.0.15 // indirect
 	github.com/flanksource/is-healthy v1.0.93 // indirect
 	github.com/flanksource/sandbox-runtime v1.0.2 // indirect
 	github.com/flanksource/sqlglot-go v1.7.15 // indirect
@@ -310,7 +312,6 @@ require (
 	github.com/xi2/xz v0.0.0-20171230120015-48954b6210f8 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	github.com/xuri/efp v0.0.3-0.20260924042702-217b81952dec // indirect
-	github.com/xuri/excelize/v2 v2.11.1 // indirect
 	github.com/xuri/nfp v0.0.2-0.20250530014748-2ddeb826f9a9 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yuin/goldmark v1.8.7 // indirect

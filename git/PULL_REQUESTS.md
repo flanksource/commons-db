@@ -37,6 +37,53 @@ Run the provider fixture tests with:
 go test ./git -ginkgo.focus='pull request listing metadata' -ginkgo.no-color
 ```
 
+## Pull request collection
+
+`git/pullrequests` keeps the pull requests of every repository it reads as a clicky L0 collection (`Prewarm{All}`), so a listing is answered from memory instead of a provider call. A scope is one repository: the caller names it and resolves it with `Options.Open` to a `*git.Repository` whose hosted `Provider` reads pull requests. A plain git remote is refused with `git.ErrPullRequestsUnsupported`.
+
+```go
+prs, err := pullrequests.New(ctx, pullrequests.Options{
+    Store: l2, // the cache.ChangeStore rows and tracking state live in
+    Open: func(ctx context.Context, scope string) (*git.Repository, error) {
+        return openRepository(ctx, scope)
+    },
+    OnError: func(err error) { logger.Errorf("pull requests: %v", err) },
+})
+if err != nil {
+    return err
+}
+defer prs.Close(ctx)
+page, err := prs.Scope("acme/rules").List(ctx, pullrequests.ListOptions{Base: "release/qa", State: git.PullRequestOpen, Limit: 20})
+```
+
+`Scope(scope)` is the scope's `Reader`:
+- `List` pages it newest first.
+- `Get(ctx, number)` returns the held row, or reads an unheld pull request from the provider once and keeps it from then on. A pull request the provider doesn't know is `collection.ErrNotFound`.
+- `Track` compares refs now.
+
+Each row also carries `Fork`: the head lives outside the repository, judged by the provider's own name for it, or the provider no longer knows the head repository.
+
+`Client(ctx, scope)` is the `Reader` plus the provider calls a cache cannot serve. They act on one pull request:
+- `Read` is an authoritative read that also refreshes L0, for decisions on the current head.
+- `Activity`, `Review`, `Labels`, `Checks` and `Metadata` read from the provider.
+- `SetStatus` and `Comment` write to the provider.
+
+A capability the provider lacks is an error, except review state outside Azure DevOps, which reads as none.
+
+`git/pullrequests/pullrequeststest` gives specs a collection and client over a local bare remote and an in-memory provider (`pullrequeststest.New(GinkgoT(), pullrequeststest.Options{})`). The provider records lists, gets, checks, statuses and comments, and a spec scripts the refs with `Commit`, `SetRef` and `DropRef`.
+
+The first read of a scope in any process lists every open pull request. It also lists up to `History` (default 50) closed and up to `History` merged pull requests closed within `HistoryWindow` (default 7 days). Later processes warm the rows from L2 without listing again.
+
+`ListPullRequestsOptions.ClosedSince` drives that window, and callers can use it too. It is valid only for closed or merged pull requests and keeps those whose `PullRequest.ClosedAt` is at or after it. Each provider lists newest change first and stops paging at the first pull request changed before it, rather than reading the whole history. GitHub uses `sort=updated`. GitLab uses `updated_after` with `order_by=updated_at`. Azure DevOps uses `searchCriteria.minTime` with `queryTimeRangeType=closed`.
+
+Changes are tracked from the pull request refs the remote advertises (`RemoteRefs.PullRequests`): GitHub `refs/pull/<n>/head` and `refs/pull/<n>/merge`, Azure DevOps `refs/pull/<n>/merge`, GitLab `refs/merge-requests/<n>/head`. Every `Interval` (default 1m), and whenever a caller calls `Track`, one ls-remote is compared with the ref signature each row was read at. Only these pull requests are re-read from the provider:
+
+- a held pull request whose head or merge ref moved, appeared or vanished. GitHub drops the merge ref when a pull request closes, merges or conflicts, and a push to the base recomputes it.
+- an unheld pull request numbered above the scope's high-water mark, which is a new one. Older unheld refs are history the scope does not keep: GitHub advertises a head ref for every pull request ever opened.
+- every open pull request once `OpenRefresh` (default 15m) has passed. Refs cannot show a title, label or reviewer change, nor a GitLab merge, which keeps the head ref.
+
+More than five re-reads are served by one list of the open pull requests. A pull request the provider answers 404 for is dropped. Unchanged rows are not rewritten, so listeners hear only real changes. Rows outlive their last write in L2 by 30 days.
+
 ## Publishing pull request checks
 
 Use the `git.PullRequestCheckWriter` capability of a hosted provider. Pass the base repository, PR number, and the full head SHA your service evaluated. Choose the check kind explicitly. Each call returns the provider ID of the written check.

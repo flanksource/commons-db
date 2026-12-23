@@ -332,7 +332,7 @@ func (p Profile) ColumnFilterBindings() ([]ColumnFilterBinding, error) {
 	}
 	bindings := make([]ColumnFilterBinding, 0, len(p.Columns))
 	for _, column := range p.Columns {
-		if p.HasTimeRangeParams() && column.Kind == ColumnKindTimestamp {
+		if p.timeRangeBounds(column) {
 			continue
 		}
 		binding, ok, err := resolveColumnFilterBinding(p, column)

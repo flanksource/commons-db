@@ -178,6 +178,14 @@ func withSQLFailure(err error, request SQLPageRequest, run sqlStatementRun, deta
 	return query.WithDiagnostics(err, failure)
 }
 
+func resultColumnNames(types []*sql.ColumnType) []string {
+	names := make([]string, len(types))
+	for index, column := range types {
+		names[index] = column.Name()
+	}
+	return names
+}
+
 func scanSQLPage(rows *sql.Rows, request SQLPageRequest) (result SQLPageResult, err error) {
 	result.ColumnTypes, err = rows.ColumnTypes()
 	if err != nil {

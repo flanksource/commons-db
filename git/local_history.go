@@ -70,6 +70,11 @@ func LocalBranches(ctx context.Context, directory string) ([]Ref, error) {
 	return branches, nil
 }
 
+// LocalOrigin is remote.origin.url of the repository holding directory, empty when it has none.
+func LocalOrigin(ctx context.Context, directory string) (string, error) {
+	return run(ctx, command{dir: directory, args: []string{"config", "--default", "", "--get", "remote.origin.url"}})
+}
+
 // LocalRevisionSet is a revision spec's expansion: the commits it includes and the ones it
 // excludes, in the order git rev-parse names them.
 type LocalRevisionSet struct {

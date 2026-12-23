@@ -58,6 +58,30 @@ var _ = Describe("awssdk adapter", func() {
 		Expect(session.Region()).To(Equal("ap-southeast-2"))
 	})
 
+	It("resolves the connection's own profile over AWS_PROFILE", func(ctx SpecContext) {
+		useProfile()
+		credentials, configFile := os.Getenv("AWS_SHARED_CREDENTIALS_FILE"), os.Getenv("AWS_CONFIG_FILE")
+		Expect(os.WriteFile(credentials, []byte("[example]\naws_access_key_id = profile-access\naws_secret_access_key = profile-secret\n[other]\naws_access_key_id = other-access\naws_secret_access_key = other-secret\n"), 0o600)).To(Succeed())
+		Expect(os.WriteFile(configFile, []byte("[profile example]\nregion = ap-southeast-2\n[profile other]\nregion = eu-west-1\n"), 0o600)).To(Succeed())
+		awssdk.Install()
+		DeferCleanup(func() { connection.RegisterAWSCredentialsHook(nil) })
+
+		session, err := (&connection.AWSConnection{Profile: "other"}).Client(context.New())
+		Expect(err).ToNot(HaveOccurred())
+		creds, err := session.Credentials().Retrieve(ctx)
+		Expect(err).ToNot(HaveOccurred())
+		Expect([]string{creds.AccessKeyID, session.Region()}).To(Equal([]string{"other-access", "eu-west-1"}))
+	})
+
+	It("fails loudly when the connection names a profile the shared config lacks", func() {
+		useProfile()
+		awssdk.Install()
+		DeferCleanup(func() { connection.RegisterAWSCredentialsHook(nil) })
+
+		_, err := (&connection.AWSConnection{Profile: "missing"}).Client(context.New())
+		Expect(err).To(MatchError(ContainSubstring("missing")))
+	})
+
 	It("returns an SDK config carrying the connection's static credentials and region", func(ctx SpecContext) {
 		useProfile()
 		conn := &connection.AWSConnection{

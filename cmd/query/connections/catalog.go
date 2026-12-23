@@ -16,12 +16,15 @@ type browserCatalog struct {
 }
 
 type browserCatalogNode struct {
-	ID       string               `json:"id"`
-	Label    string               `json:"label"`
-	Kind     string               `json:"kind"`
-	Query    string               `json:"query,omitempty"`
-	Options  map[string]any       `json:"options,omitempty"`
-	Children []browserCatalogNode `json:"children,omitempty"`
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Kind  string `json:"kind"`
+	Query string `json:"query,omitempty"`
+	// ProfileQuery is Query without its preview limit: what a profile saved over
+	// this relation runs, whose rows its own paging bounds.
+	ProfileQuery string               `json:"profileQuery,omitempty"`
+	Options      map[string]any       `json:"options,omitempty"`
+	Children     []browserCatalogNode `json:"children,omitempty"`
 }
 
 func (h *connectionBrowserHandler) serveCatalog(w http.ResponseWriter, r *http.Request, conn *models.Connection) {
@@ -97,7 +100,8 @@ func catalogNodesForSQL(connType string, inspected sqlinspect.Catalog) []browser
 			}
 			schemaNode.Children = append(schemaNode.Children, browserCatalogNode{
 				ID: schemaName + "." + tableName, Label: tableName, Kind: relation.kind, Query: queryText,
-				Children: relation.children,
+				ProfileQuery: "SELECT * FROM " + identifier,
+				Children:     relation.children,
 			})
 		}
 		nodes = append(nodes, schemaNode)

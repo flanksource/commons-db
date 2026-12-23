@@ -196,4 +196,99 @@ var _ = Describe("column filter kind", func() {
 		Entry("a leading exclusion", "!eu", `must not start with "!"`),
 		Entry("nothing at all", "  ", "must not be empty"),
 	)
+
+	Context("a logs profile", func() {
+		profile := func(change func(*Profile)) Profile {
+			p := Profile{
+				Name: "logs", Render: RenderLogs, Provider: ProviderConfig{Type: "postgres"},
+				Columns: []ColumnDef{{Name: "timestamp", Type: ColumnTypeDateTime}, {Name: "message", Type: ColumnTypeString}, {Name: "level"}},
+			}
+			if change != nil {
+				change(&p)
+			}
+			return p
+		}
+		kinds := func(p Profile) map[string]ColumnFilterKind {
+			bindings, err := p.ColumnFilterBindings()
+			Expect(err).ToNot(HaveOccurred())
+			out := map[string]ColumnFilterKind{}
+			for _, binding := range bindings {
+				out[binding.Column] = binding.Kind
+			}
+			return out
+		}
+
+		It("searches the message for a phrase", func() {
+			Expect(kinds(profile(nil))).To(Equal(map[string]ColumnFilterKind{
+				"timestamp": ColumnFilterKindTime, "message": ColumnFilterKindText, "level": ColumnFilterKindTerms,
+			}))
+		})
+		It("keeps a declared kind, another render mode and another provider as they were", func() {
+			Expect(kinds(profile(func(p *Profile) { p.Columns[1].Filter = &ColumnFilterDef{Kind: ColumnFilterKindMatch} }))["message"]).To(Equal(ColumnFilterKindMatch))
+			Expect(kinds(profile(func(p *Profile) { p.Render = "" }))["message"]).To(Equal(ColumnFilterKindTerms))
+			Expect(kinds(profile(func(p *Profile) { p.Provider.Type = "opensearch" }))["message"]).To(Equal(ColumnFilterKindTerms))
+		})
+		It("offers no second time filter on a log line's time when the params template their own bound", func() {
+			window := []ParamDef{
+				{Name: "from", Type: ParamTypeDateTime, Role: ParamRoleTimeFrom},
+				{Name: "to", Type: ParamTypeDateTime, Role: ParamRoleTimeTo},
+			}
+			Expect(kinds(profile(func(p *Profile) { p.Params = window }))).ToNot(HaveKey("timestamp"))
+			Expect(kinds(profile(func(p *Profile) { p.Params, p.Render = window, "" }))).To(HaveKey("timestamp"))
+			Expect(kinds(profile(func(p *Profile) {
+				p.Params, p.Columns[0].Filter = window, &ColumnFilterDef{Kind: ColumnFilterKindDate}
+			}))).To(HaveKeyWithValue("timestamp", ColumnFilterKindDate))
+		})
+		It("offers no second time filter on the column its time params bound", func() {
+			Expect(kinds(profile(func(p *Profile) {
+				p.Params = []ParamDef{
+					{Name: "from", Type: ParamTypeDateTime, Role: ParamRoleTimeFrom, Field: "timestamp"},
+					{Name: "to", Type: ParamTypeDateTime, Role: ParamRoleTimeTo, Field: "timestamp"},
+				}
+			}))).ToNot(HaveKey("timestamp"))
+		})
+	})
+})
+
+var _ = Describe("filters a logs profile infers around its own settings", func() {
+	logs := func(message ColumnDef, params ...ParamDef) Profile {
+		message.Name = logMessageColumn
+		return Profile{
+			Name: "Logs", Render: RenderLogs, Provider: ProviderConfig{Type: "postgres"}, Query: "SELECT 1", Params: params,
+			Columns: []ColumnDef{{Name: "timestamp", Type: ColumnTypeDateTime}, {Name: "ingested_at", Type: ColumnTypeDateTime}, message},
+		}
+	}
+	keys := func(profile Profile) map[string]ColumnFilterKind {
+		bindings, err := profile.ColumnFilterBindings()
+		Expect(err).NotTo(HaveOccurred())
+		out := map[string]ColumnFilterKind{}
+		for _, binding := range bindings {
+			out[binding.Column] = binding.Kind
+		}
+		return out
+	}
+	yes, limit := true, 5
+
+	DescribeTable("keeps a message that declares a value list a value list", func(filter *ColumnFilterDef, expected ColumnFilterKind) {
+		Expect(keys(logs(ColumnDef{Filter: filter}))[logMessageColumn]).To(Equal(expected))
+	},
+		Entry("no declaration", nil, ColumnFilterKindText),
+		Entry("options", &ColumnFilterDef{Options: []string{"started"}}, ColumnFilterKindTerms),
+		Entry("lookup", &ColumnFilterDef{Lookup: &yes}, ColumnFilterKindTerms),
+		Entry("limit", &ColumnFilterDef{Limit: &limit}, ColumnFilterKindTerms),
+	)
+
+	DescribeTable("offers a time filter on every column no window bounds", func(field string, roles []ParamRole, expected bool) {
+		var params []ParamDef
+		for _, role := range roles {
+			params = append(params, ParamDef{Name: string(role), Type: ParamTypeDateTime, Role: role, Field: field})
+		}
+		_, offered := keys(logs(ColumnDef{}, params...))["timestamp"]
+		Expect(offered).To(Equal(expected))
+	},
+		Entry("a templated window means the log time", "", []ParamRole{ParamRoleTimeFrom, ParamRoleTimeTo}, false),
+		Entry("a window on another column", "ingested_at", []ParamRole{ParamRoleTimeFrom, ParamRoleTimeTo}, true),
+		Entry("a window on the log time", "timestamp", []ParamRole{ParamRoleTimeFrom, ParamRoleTimeTo}, false),
+		Entry("a single edge leaves the other to the filter", "", []ParamRole{ParamRoleTimeFrom}, true),
+	)
 })

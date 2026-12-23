@@ -175,6 +175,11 @@ func withDateFormats(ctx context.Context, inspector *opensearchinspect.Inspector
 }
 
 func sqlBrowserInspection(connectionType string, catalog sqlinspect.Catalog) browserInspection {
+	// A SQLite connection is one file. Offering its schema as a database to
+	// select makes the console send a switch the connection refuses.
+	if connectionType == models.ConnectionTypeSQLite {
+		catalog.Database, catalog.Databases = "", nil
+	}
 	return browserInspection{
 		Kind: "sql", Driver: catalog.Driver, Dialect: sqlDialect(connectionType), Database: catalog.Database, Databases: catalog.Databases,
 		DefaultSchema: catalog.DefaultSchema, Capabilities: &catalog.Capabilities,

@@ -33,7 +33,7 @@ func (s Sample) PrettyFull() api.Textable {
 		"Waited":      durationReading(s.WaitMs),
 		"Transaction": api.Human(time.Duration(s.TransactionMs * float64(time.Millisecond))),
 		"CPU":         durationReading(s.CPUMs),
-		"Reads":       s.LogicalReads, "Physical reads": s.Reads, "Writes": s.Writes,
+		"Reads":       numberReading(s.LogicalReads), "Physical reads": numberReading(s.Reads), "Writes": numberReading(s.Writes),
 		"Memory": bytesReading(s.MemoryBytes), "Open transactions": s.OpenTransactions, "Query id": s.QueryID,
 	}))
 	if progress := s.SQLServerProgress.Detail(); progress != nil {
@@ -47,6 +47,13 @@ func durationReading(value *float64) api.Textable {
 		return clicky.Text("—", "muted")
 	}
 	return api.Human(time.Duration(*value * float64(time.Millisecond)))
+}
+
+func numberReading(value *int64) api.Textable {
+	if value == nil {
+		return clicky.Text("—", "muted")
+	}
+	return api.HumanNumber(*value)
 }
 
 func bytesReading(value *int64) api.Textable {

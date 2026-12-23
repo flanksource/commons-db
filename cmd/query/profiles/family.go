@@ -139,7 +139,7 @@ func (s *Service) profileSurface(p query.Profile) (entity.DynamicEntitySpec, err
 		Name:    SurfaceKey(p.Name),
 		Parent:  profileSurfaceParent,
 		Icon:    profileIcon(p),
-		Path:    profileSurfacePath(p.Name),
+		Path:    profileSurfacePath(p),
 		Title:   p.Name,
 		Filters: filters,
 		List: func(ctx context.Context, flags map[string]string, _ []string) (any, error) {

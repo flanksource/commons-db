@@ -3,11 +3,14 @@ import {
   Icon,
   LogsTable,
   Switch,
+  useClickyTableMenu,
   useLogTail,
+  type DataTableColumn,
   type ClickyDownloadOptions,
   type DataTableInfinite,
   type DataTableMenuAction,
   type DataTablePagination,
+  type LogsTableRow,
   type LogTailError,
   type OperationResultFilterConfig,
 } from "@flanksource/clicky-ui";
@@ -18,9 +21,9 @@ import {
   followGrouping,
   followRowId,
   followRunIndex,
-  LOGS_SORT,
   TAIL_MAX_ROWS,
 } from "./logsFollowModel";
+import type { LogsSorting } from "./logsColumns";
 import { useFollowScroll } from "./useFollowScroll";
 
 export interface LogsSurfaceProps {
@@ -34,6 +37,12 @@ export interface LogsSurfaceProps {
   params?: Record<string, unknown>;
   loading: boolean;
   columnFilterKeys: Record<string, string>;
+  /** The profile's own columns; unset keeps the canonical log columns. */
+  columns?: DataTableColumn<LogsTableRow>[] | undefined;
+  /** The list request behind the rows, which an export repeats. */
+  requestUrl?: string;
+  /** The server's sort. Without one no column offers to sort. */
+  sorting?: LogsSorting;
   filterConfig?: OperationResultFilterConfig;
   pagination?: DataTablePagination;
   download?: ClickyDownloadOptions;
@@ -94,16 +103,15 @@ function ScrollToLatestButton({ onClick }: { onClick: () => void }) {
   );
 }
 
+const ignoreSort = () => {};
+const unsortable = (column: DataTableColumn<LogsTableRow>) => ({ ...column, sortable: false });
+
 /** The table props that exist only when the surface was given the matching input. */
 function optionalTableProps({
   filterConfig,
   infinite,
   pagination,
-  download,
-}: Pick<
-  LogsSurfaceProps,
-  "filterConfig" | "infinite" | "pagination" | "download"
->): Partial<LogsTableProps> {
+}: Pick<LogsSurfaceProps, "filterConfig" | "infinite" | "pagination">): Partial<LogsTableProps> {
   return {
     ...(infinite ? { infinite } : {}),
     ...(filterConfig?.filters && filterConfig.filters.length > 0
@@ -112,7 +120,6 @@ function optionalTableProps({
     ...(filterConfig?.search ? { externalSearch: filterConfig.search } : {}),
     ...(filterConfig?.timeRange ? { externalTimeRange: filterConfig.timeRange } : {}),
     ...(pagination ? { pagination } : {}),
-    ...(download ? { download } : {}),
   };
 }
 
@@ -123,6 +130,9 @@ export function LogsSurface({
   params,
   loading,
   columnFilterKeys,
+  columns,
+  requestUrl,
+  sorting,
   filterConfig,
   pagination,
   download,
@@ -130,6 +140,7 @@ export function LogsSurface({
   menuActions,
 }: LogsSurfaceProps) {
   const [following, setFollowing] = useState(false);
+  const menu = useClickyTableMenu({ url: requestUrl, download, pagination });
 
   const tail = useLogTail({
     profile,
@@ -150,6 +161,7 @@ export function LogsSurface({
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2">
+      {menu.dialog}
       {tail.error && <FollowErrorNotice error={tail.error} />}
 
       <div className="relative flex min-h-0 flex-1 flex-col">
@@ -158,12 +170,15 @@ export function LogsSurface({
           loading={loading}
           autoFilter={false}
           fullscreenTitle="Logs"
-          defaultSort={LOGS_SORT}
-          // The rows came back in the order the profile declared, and only some of
+          // The rows came back in the order the server applied, and only some of
           // them are here. Re-sorting a partial walk in the browser would order the
           // pages fetched so far against each other and present the result as the
-          // order of the whole.
+          // order of the whole, so a header click asks the server instead. A tail
+          // is appended in arrival order, which no column sort describes.
           manualSort
+          sort={tailed ? null : (sorting?.sort ?? null)}
+          onSortChange={sorting?.onSortChange ?? ignoreSort}
+          {...(columns ? { columns: tailed || !sorting ? columns.map(unsortable) : columns } : {})}
           columnFilterKeys={columnFilterKeys}
           scrollContainerRef={scrollRef}
           getRowId={followRowId(runs)}
@@ -174,7 +189,7 @@ export function LogsSurface({
           showFullscreenControl
           cellFilters={filterConfig?.cellFilters}
           onCellFilterChange={filterConfig?.onCellFilterChange}
-          menuActions={menuActions}
+          menuActions={[...menuActions, ...menu.actions]}
           {...(tailed
             ? {
                 grouping: followGrouping(runs, {
@@ -197,7 +212,7 @@ export function LogsSurface({
                 },
               }
             : {})}
-          {...optionalTableProps({ filterConfig, infinite, pagination, download })}
+          {...optionalTableProps({ filterConfig, infinite, pagination })}
         />
 
         {following && !pinned && logs.length > 0 && (

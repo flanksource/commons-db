@@ -77,9 +77,14 @@ type Repository struct {
 	Archived      bool   `json:"archived,omitempty"`
 }
 
+// Ref is a branch or tag. Date, Author and Subject describe a branch's tip
+// when its provider reports them (git.BranchTipReader).
 type Ref struct {
-	Name string `json:"name"`
-	SHA  string `json:"sha"`
+	Name    string    `json:"name"`
+	SHA     string    `json:"sha"`
+	Date    time.Time `json:"date,omitzero"`
+	Author  string    `json:"author,omitempty"`
+	Subject string    `json:"subject,omitempty"`
 }
 
 type Refs struct {

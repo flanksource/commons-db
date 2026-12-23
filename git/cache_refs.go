@@ -73,14 +73,22 @@ func (m mirrorPaths) fetchCommit(ctx context.Context, o prepareOptions) error {
 // poolHoldsRepository reports whether the pool advertises a commit of this
 // mirror's repository.
 func (m mirrorPaths) poolHoldsRepository(ctx context.Context) (bool, error) {
-	tips, err := run(ctx, command{dir: m.pool, args: []string{"for-each-ref", "--count=1", "--format=%(refname)", poolTips + m.repoKey() + "/"}})
+	tips, err := run(ctx, command{dir: m.pool, args: []string{"for-each-ref", "--count=1", "--format=%(refname)", m.ownTips()}})
 	return tips != "", err
 }
 
+// ownTips is the ref namespace of the tips the pool advertises for this
+// mirror's repository. Once it holds any, a fetch offers only those as haves:
+// a server stops negotiating at the first have that reaches the wanted commit,
+// so a newer sibling commit the repository merged would hide its own history,
+// which the server would then send again.
+func (m mirrorPaths) ownTips() string { return poolTips + m.repoKey() + "/" }
+
 // fetchIntoPool fetches the commit with its complete history straight into
 // the organization pool, so the objects are stored once and the mirror never
-// holds a copy: the pool's refs of every repository it serves are the
-// negotiation's haves. The fetch lock serializes the first fetch of a
+// holds a copy. The negotiation's haves are the repository's own tips (see
+// ownTips), or the pool's refs of every repository it serves while it holds
+// none. The fetch lock serializes the first fetch of a
 // repository (the pool advertises nothing of it yet) against every other
 // fetch into the pool, so a concurrent first fetch of a related repository
 // waits and then negotiates against what this one brought; fetches of
@@ -111,7 +119,11 @@ func (m mirrorPaths) fetchIntoPool(ctx context.Context, o prepareOptions) (err e
 		return err
 	}
 	destination := poolRetained + m.repoKey() + "/" + sha
-	fetched, err := fetch(ctx, fetchOptions{Dir: m.pool, Owner: o.Repo, Repo: o.Repo, Ref: o.Ref.bySHA(),
+	var flags []string
+	if holds {
+		flags = []string{"--negotiation-tip=" + m.ownTips() + "*"}
+	}
+	fetched, err := fetch(ctx, fetchOptions{Dir: m.pool, Owner: o.Repo, Repo: o.Repo, Ref: o.Ref.bySHA(), Flags: flags,
 		Refspecs: []string{"+" + sha + ":" + destination}, Destination: destination, Pool: m.poolName()})
 	if err != nil {
 		return err

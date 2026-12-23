@@ -21,7 +21,20 @@ func buildEnv(exec Exec, resolvedEnv []string) ([]string, []string, error) {
 		passthrough,
 		envMapToSlice(dotenv),
 		resolvedEnv,
-	), append(environmentValues(passthrough), mapValues(dotenv)...), nil
+	), append(environmentValues(withoutAllowedHostEnv(passthrough)), mapValues(dotenv)...), nil
+}
+
+// withoutAllowedHostEnv drops the variables every command already receives
+// unredacted: naming HOME in PassthroughEnv must not make its value a secret.
+func withoutAllowedHostEnv(env []string) []string {
+	var result []string
+	for _, item := range env {
+		key, _, _ := strings.Cut(item, "=")
+		if _, allowed := allowedEnvVars[key]; !allowed {
+			result = append(result, item)
+		}
+	}
+	return result
 }
 
 func allowedHostEnv() []string {

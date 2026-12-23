@@ -382,6 +382,17 @@ func tailoredBranch(typ string, cfg any) Schema {
 
 	if len(propProps) > 0 && !isHTTPConnectionType(typ) {
 		properties := Schema{"type": "object", "title": "Properties", "properties": propProps}
+		if typ == models.ConnectionTypeEmail {
+			props["url"].(Schema)["pattern"] = `^smtp://(\[[0-9a-fA-F:]+\]|[^:/@?#\s]+):[1-9][0-9]{0,4}/?$`
+			properties["title"] = "Mail delivery"
+			properties["x-clicky-order"] = 6
+			properties["x-columns"] = 2
+			properties["x-column-min-width"] = "16rem"
+			propProps["auth"].(Schema)["enum"] = []string{"None", "Plain", "OAuth2"}
+			propProps["encryption"].(Schema)["enum"] = []string{"Auto", "ExplicitTLS", "ImplicitTLS", "None"}
+			propProps["encryption"].(Schema)["default"] = "Auto"
+			propProps["to"].(Schema)["x-col-span"] = "full"
+		}
 		if typ == models.ConnectionTypeClickHouse {
 			customizeClickHousePropertiesSchema(properties)
 		}

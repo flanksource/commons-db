@@ -2,12 +2,14 @@ import {
   Button,
   Icon,
   useOperations,
+  useRouter,
   type OperationsApiClient,
 } from "@flanksource/clicky-ui";
 import { UiMagicWand } from "@flanksource/clicky-ui/icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { ProfileWizard } from "@flanksource/clicky-ui/profiles";
+import { ProfileWizard, profileRoute } from "@flanksource/clicky-ui/profiles";
+import { PROFILES_QUERY_KEY } from "./profilesQuery";
 import {
   buildProfileInitialValue,
   findProfileCreateOperation,
@@ -29,6 +31,7 @@ export function BuildProfileButton({
   profileQuery,
 }: BuildProfileButtonProps) {
   const queryClient = useQueryClient();
+  const { navigate } = useRouter();
   const { operations, isLoading } = useOperations(client);
   const createAction = findProfileCreateOperation(operations);
   const [open, setOpen] = useState(false);
@@ -41,7 +44,6 @@ export function BuildProfileButton({
     <>
       <Button
         type="button"
-        variant="outline"
         size="sm"
         disabled={isLoading || !createAction}
         title={
@@ -52,7 +54,7 @@ export function BuildProfileButton({
         onClick={() => setOpen(true)}
       >
         <Icon icon={UiMagicWand} className="size-4" />
-        Build Profile
+        New Profile
       </Button>
 
       {open && createAction ? (
@@ -61,13 +63,16 @@ export function BuildProfileButton({
           action={createAction}
           initialValue={initialValue}
           onClose={() => setOpen(false)}
-          onSuccess={async () => {
+          onSuccess={async (name?: string) => {
             setOpen(false);
             await Promise.all([
               queryClient.invalidateQueries({ queryKey: ["openapi-spec"] }),
               queryClient.invalidateQueries({ queryKey: ["operation-list"] }),
               queryClient.invalidateQueries({ queryKey: ["logs-entity-names"] }),
+              queryClient.invalidateQueries({ queryKey: PROFILES_QUERY_KEY }),
             ]);
+            // Its surface exists only once the spec above has been read again.
+            if (name) navigate(profileRoute(name));
           }}
         />
       ) : null}
