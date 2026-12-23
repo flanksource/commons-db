@@ -23,6 +23,16 @@ func TestGit(t *testing.T) {
 	RunSpecs(t, "Git Suite")
 }
 
+// The package's first git command also runs `git version`, once per process.
+// Specs that count commands must not pay for it when the random order puts them
+// first.
+var _ = BeforeSuite(func(ctx SpecContext) {
+	repository := fixtureTempDir()
+	gitFixture(repository, "init", "-q")
+	_, err := git.LocalBranches(ctx, repository)
+	Expect(err).NotTo(HaveOccurred())
+})
+
 // fixtureAuthor is the identity every fixture commit is made with.
 var fixtureAuthor = []string{
 	"GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.org",
