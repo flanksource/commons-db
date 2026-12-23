@@ -120,9 +120,17 @@ func createMetricSnapshot(ctx context.Context, scope string, rows []query.Row, m
 		return "", err
 	}
 	defer db.Close()
+	// Series of one result can carry different labels (a PromQL `or` of
+	// differently aggregated branches), so the table holds every row's keys.
+	seen := map[string]bool{}
 	keys := []string{}
-	for k := range rows[0] {
-		keys = append(keys, k)
+	for _, row := range rows {
+		for k := range row {
+			if !seen[k] {
+				seen[k] = true
+				keys = append(keys, k)
+			}
+		}
 	}
 	sort.Strings(keys)
 	columns := make([]query.ColumnDef, len(keys))
