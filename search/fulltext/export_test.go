@@ -2,8 +2,18 @@ package fulltext
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// LoadSaved restores the file at path as Open does once its header has passed, after which the file may be replaced.
+func LoadSaved(path string) error {
+	db, err := memoryDatabase()
+	if err != nil {
+		return err
+	}
+	return errors.Join(loadSaved(context.Background(), db, path), db.Close())
+}
 
 // SetSaveDelay changes how long after a change an index is saved, until the returned func is called.
 func SetSaveDelay(delay time.Duration) (restore func()) {

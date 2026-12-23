@@ -458,11 +458,13 @@ var _ = Describe("a full-text index", func() {
 
 		It("starts empty from the file of another version of the index", func() {
 			saved(fulltext.Options{}, docs)
+			Expect(fulltext.LoadSaved(path)).To(Succeed())
 			raw, err := os.ReadFile(path)
 			Expect(err).NotTo(HaveOccurred())
 			raw[63]++ // the last byte of the user version in the header of an SQLite file
 			Expect(os.WriteFile(path, raw, 0o600)).To(Succeed())
 			Expect(ids(open(fulltext.Options{IndexPath: path}), "lapsing")).To(BeEmpty())
+			Expect(fulltext.LoadSaved(path)).To(MatchError(ContainSubstring("another version")), "one that replaced the file looked at")
 		})
 
 		It("forgets records not read for a month", func() {

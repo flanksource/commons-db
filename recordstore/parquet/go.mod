@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/apache/arrow-go/v18 v18.5.2
-	github.com/flanksource/commons-db v0.1.146
+	github.com/flanksource/commons-db v0.1.148
 	github.com/flanksource/commons-db/recordstore v0.1.128
 	github.com/onsi/ginkgo/v2 v2.33.1
 	github.com/onsi/gomega v1.44.0

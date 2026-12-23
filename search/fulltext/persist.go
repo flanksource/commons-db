@@ -214,6 +214,14 @@ func loadSaved(ctx context.Context, db *sql.DB, path string) error {
 	if err := copyDatabase(ctx, db, path, sqliteConn.NewRestore); err != nil {
 		return err
 	}
+	// The file may have been replaced since its header was read.
+	var version int32
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version != int32(indexVersion) {
+		return errors.New("it holds an index of another version")
+	}
 	var damage string
 	if err := db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&damage); err != nil {
 		return err
