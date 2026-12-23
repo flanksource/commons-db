@@ -44,6 +44,10 @@ type PathVisibility struct {
 // symlink) is visible: Git neither ignores nor traverses it. Outside a Git
 // checkout only the overrides apply.
 func CheckVisibility(ctx context.Context, options VisibilityOptions) ([]PathVisibility, error) {
+	rules, err := parseOverrides(options.Overrides, options.OverrideDirectory)
+	if err != nil {
+		return nil, err
+	}
 	result := make([]PathVisibility, len(options.Paths))
 	var checkedIndexes []int
 	input := ""
@@ -72,30 +76,62 @@ func CheckVisibility(ctx context.Context, options VisibilityOptions) ([]PathVisi
 		}
 	}
 	for index, path := range options.Paths {
-		overridePath := path.Path
-		if options.OverrideDirectory != "" && options.OverrideDirectory != "." {
-			if !fs.ValidPath(options.OverrideDirectory) {
-				return nil, fmt.Errorf("invalid override directory")
-			}
-			var inside bool
-			overridePath, inside = strings.CutPrefix(path.Path, options.OverrideDirectory+"/")
-			if !inside {
-				continue
-			}
-		}
-		for _, override := range options.Overrides {
-			if strings.ContainsAny(override, "\x00\r\n") {
-				return nil, fmt.Errorf("ignore overrides must contain one pattern per entry")
-			}
-			match := gitignore.ParsePattern(override, nil).Match(strings.Split(overridePath, "/"), path.Directory)
-			if match == gitignore.NoMatch {
-				continue
-			}
-			result[index].Visible = match == gitignore.Include
-			result[index].Rule = override
+		if visible, rule, matched := rules.match(path.Path, path.Directory); matched {
+			result[index].Visible, result[index].Rule = visible, rule
 		}
 	}
 	return result, nil
+}
+
+// overrideRules are ordered Git-style patterns applied after the native ignore
+// rules to the paths beneath directory: `pattern` hides, `!pattern` reveals and
+// the last match wins.
+type overrideRules struct {
+	directory string
+	patterns  []overridePattern
+	// reveals is whether any pattern can show a path the native rules hide.
+	reveals bool
+}
+
+type overridePattern struct {
+	text    string
+	pattern gitignore.Pattern
+}
+
+func parseOverrides(overrides []string, directory string) (overrideRules, error) {
+	if directory == "" {
+		directory = "."
+	}
+	if !fs.ValidPath(directory) {
+		return overrideRules{}, fmt.Errorf("invalid override directory")
+	}
+	rules := overrideRules{directory: directory}
+	for _, override := range overrides {
+		if strings.ContainsAny(override, "\x00\r\n") {
+			return overrideRules{}, fmt.Errorf("ignore overrides must contain one pattern per entry")
+		}
+		rules.patterns = append(rules.patterns, overridePattern{text: override, pattern: gitignore.ParsePattern(override, nil)})
+		rules.reveals = rules.reveals || strings.HasPrefix(override, "!")
+	}
+	return rules, nil
+}
+
+// match is what the overrides decide for path, relative to the checkout, and
+// the pattern that decided it; matched is false when none applies.
+func (rules overrideRules) match(path string, directory bool) (visible bool, rule string, matched bool) {
+	if rules.directory != "." {
+		var inside bool
+		if path, inside = strings.CutPrefix(path, rules.directory+"/"); !inside {
+			return false, "", false
+		}
+	}
+	parts := strings.Split(path, "/")
+	for _, override := range rules.patterns {
+		if result := override.pattern.Match(parts, directory); result != gitignore.NoMatch {
+			visible, rule, matched = result == gitignore.Include, override.text, true
+		}
+	}
+	return visible, rule, matched
 }
 
 // applyNativeVisibility runs `git check-ignore` over input (the NUL-separated
