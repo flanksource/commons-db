@@ -248,7 +248,8 @@ func (c *Cache) prepareReadRefs(ctx context.Context, repo *Repository, options r
 
 // lockReadRefs returns the commits under the shared mirror lock. Commits this
 // process already pinned cost no git process; any other commit is checked,
-// fetched when missing and pinned under the exclusive lock first.
+// fetched when missing and pinned under the exclusive lock first. That
+// fetch finishes even when the caller stops waiting (finishShared), so a retry finds it.
 func (c *Cache) lockReadRefs(ctx context.Context, repo *Repository, options refReadOptions) (string, []string, func() error, error) {
 	resolved, err := resolveReadRefs(ctx, options.Refs)
 	if err != nil {
@@ -288,7 +289,11 @@ func (c *Cache) lockResolvedRefs(ctx context.Context, repo *Repository, resolved
 	if err := lock.Unlock(); err != nil {
 		return "", nil, nil, err
 	}
-	if err := c.pinReadRefs(ctx, paths, repo, resolved); err != nil {
+	key, err := lookupKey(ctx, repo, "pin", append([]string{paths.git}, shas...))
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if err := finishShared(ctx, key, func(ctx context.Context) error { return c.pinReadRefs(ctx, paths, repo, resolved) }); err != nil {
 		return "", nil, nil, err
 	}
 	if lock, err = acquire(ctx, paths.lock, "mirror lock", sharedLock); err != nil {
