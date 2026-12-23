@@ -313,8 +313,8 @@ github.com/firebase/genkit/go v1.13.1 h1:6fgQ0ogxG+SIgtYQD/yf8T0+39lacioB5voFdFY
 github.com/firebase/genkit/go v1.13.1/go.mod h1:nWewix7d2O+oikJ035XPmY4mrO2phXwmk6NekKmaDLU=
 github.com/flanksource/captain v0.0.117 h1:ByW5vitPcInF94NuGNGutHwb+fkSMmRHNwvnAXe+0XY=
 github.com/flanksource/captain v0.0.117/go.mod h1:jUhv1tm8ZJWg6SUQVoEq6hrRakwh4HbJLIznLELGYpg=
-github.com/flanksource/clicky v1.21.134 h1:h6c7z+Q0K/0TzV+n6yH1M/Tivxjno7gccdW8otW+rnY=
-github.com/flanksource/clicky v1.21.134/go.mod h1:N+lFfvyDu/slOe1QXMTCocLIUUjgg5ZlWe6KMfTqxb0=
+github.com/flanksource/clicky v1.21.136 h1:WAxAunXXGZUt22EXsVoURqxnf9k32jtwx1SYrHU0ckU=
+github.com/flanksource/clicky v1.21.136/go.mod h1:nYP4eBXEr0a3RGQzqLC8QZJHx3bU98Kk72qHjbFPquA=
 github.com/flanksource/clicky/aichat v1.21.101 h1:WYEAn10YSmBuK815j4IEjqV8zAYW7/+/X6xw8jJFW18=
 github.com/flanksource/clicky/aichat v1.21.101/go.mod h1:kUsvSN8d7CxkXb8nH6ddTdcFxla0tdDcdhKopt3JXyY=
 github.com/flanksource/clicky/valkey v1.21.101 h1:VSZ2PnR4yO5yWPq+S2t6IkoYYIEVoimTi7R/uJCCzYU=
