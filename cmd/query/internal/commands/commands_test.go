@@ -18,8 +18,14 @@ func TestCommands(t *testing.T) {
 	// Connections are read from $XDG_CONFIG_HOME/flanksource/connections, so the
 	// developer's own connections would otherwise become profiles in every tree.
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// The embedded cluster's data dir defaults under $XDG_DATA_HOME, which must not be the developer's real one.
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Query commands")
+}
+
+func embeddedDataDir() string {
+	return filepath.Join(os.Getenv("XDG_DATA_HOME"), "flanksource", "query", "postgres")
 }
 
 const kubernetesConnection = `apiVersion: mission-control.flanksource.com/v1
@@ -54,7 +60,7 @@ var _ = Describe("New", Ordered, func() {
 		// --db and --data-dir are persistent so `serve` and every sub-command name
 		// the same store; serve must not shadow --data-dir with its own copy.
 		Expect(root.PersistentFlags().Lookup("db").DefValue).To(Equal("embedded"))
-		Expect(root.PersistentFlags().Lookup("data-dir").DefValue).To(Equal(filepath.Join(configDir, "postgres")))
+		Expect(root.PersistentFlags().Lookup("data-dir").DefValue).To(Equal(embeddedDataDir()))
 		serve, _, err := root.Find([]string{"serve"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(serve.Flags().Lookup("data-dir")).To(BeNil())
@@ -76,9 +82,9 @@ var _ = Describe("New", Ordered, func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(root).NotTo(BeNil())
 
-			// The embedded cluster lives at <config-dir>/postgres. Its absence is
+			// The embedded cluster lives at embeddedDataDir(). Its absence is
 			// what proves a metadata-only invocation never opened the database.
-			Expect(filepath.Join(configDir, "postgres")).NotTo(BeAnExistingFile())
+			Expect(embeddedDataDir()).NotTo(BeAnExistingFile())
 			// Nor does it write anything else: the profiles dir waits for a profile.
 			Expect(profilesDir).NotTo(BeAnExistingFile())
 		},
@@ -132,7 +138,7 @@ var _ = Describe("New", Ordered, func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(root).NotTo(BeNil())
-		Expect(filepath.Join(configDir, "postgres")).NotTo(BeAnExistingFile())
+		Expect(embeddedDataDir()).NotTo(BeAnExistingFile())
 	})
 
 	DescribeTable("prints the injected build information without initializing application state",
