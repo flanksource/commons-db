@@ -578,26 +578,25 @@ var _ = Describe("a full-text index", func() {
 			source   fulltext.Source
 			gate     chan struct{}
 			failure  atomic.Pointer[error]
-			reads    atomic.Int32
-			released atomic.Int32
+			reads    *atomic.Int32
+			released *atomic.Int32
 		)
 		BeforeEach(func() {
-			held := make(chan struct{}, 10)
-			gate = held
+			// A read can outlive its spec, so it keeps to that spec's gate and counts.
+			held, counted, freed := make(chan struct{}, 10), new(atomic.Int32), new(atomic.Int32)
+			gate, reads, released = held, counted, freed
 			failure.Store(nil)
-			reads.Store(0)
-			released.Store(0)
 			source = fulltext.Source{Index: open(fulltext.Options{}), SourceName: "specs", SourceKind: "rule", Scope: "dev", MaxAge: time.Hour, Wait: 10 * time.Second,
 				Load: func(ctx context.Context) ([]fulltext.Doc, error) {
 					<-held
-					reads.Add(1)
+					counted.Add(1)
 					if err := failure.Load(); err != nil {
 						return nil, *err
 					}
 					return docs, ctx.Err()
 				},
 				Detach: func(ctx context.Context) (context.Context, func(), error) {
-					return context.WithoutCancel(ctx), func() { released.Add(1) }, nil
+					return context.WithoutCancel(ctx), func() { freed.Add(1) }, nil
 				}}
 		})
 		run := func() search.Result {
