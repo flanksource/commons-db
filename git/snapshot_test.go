@@ -2,8 +2,10 @@ package git_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/flanksource/commons-db/git"
@@ -86,6 +88,25 @@ var _ = Describe("monthly snapshot refs", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(gitFixture(mirrorOf(cache, repo), "show", sha+":"+path)).To(Equal(content))
 	}, Entry("index", "index"), Entry("index.lock", "index.lock"))
+
+	It("deletes more files than one command line can name", func(ctx SpecContext) {
+		donor, _, remote := organizationFixtures()
+		repo := newRepository(remote.URL(donor), git.Auth{Username: remote.User, Password: remote.Password})
+		cache := &git.Cache{Root: fixtureTempDir()}
+		folder := strings.Repeat("a", 200) + "/" + strings.Repeat("b", 200) + "/" + strings.Repeat("c", 200)
+		var added, deleted []git.FileChange
+		for i := range 4000 {
+			path := fmt.Sprintf("%s/%d", folder, i)
+			added = append(added, git.FileChange{Path: path, Content: []byte("rule")})
+			deleted = append(deleted, git.FileChange{Path: path, Delete: true})
+		}
+		base, err := cache.Snapshot(ctx, git.SnapshotOptions{Repository: repo, Base: donor.Main, Namespace: "oipa", Files: added})
+		Expect(err).NotTo(HaveOccurred())
+		sha, err := cache.Snapshot(ctx, git.SnapshotOptions{Repository: repo, Base: base, Namespace: "oipa", Files: deleted})
+		Expect(err).NotTo(HaveOccurred())
+		mirror := mirrorOf(cache, repo)
+		Expect(gitFixture(mirror, "rev-parse", sha+"^{tree}")).To(Equal(gitFixture(mirror, "rev-parse", donor.Main+"^{tree}")))
+	})
 
 	It("snapshots folder and file changes with a relative cache root", func(ctx SpecContext) {
 		donor, _, remote := organizationFixtures()
