@@ -11,6 +11,7 @@ import (
 
 	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/types"
+	"github.com/flanksource/commons/http/middlewares/awssigv4"
 	"github.com/flanksource/commons/logger"
 	"github.com/samber/lo"
 
@@ -256,6 +257,22 @@ func setupAWSConnection(ctx context.Context, conn *AWSConnection, cmd *osExec.Cm
 		return nil, fmt.Errorf("failed to hydrate aws connection: %w", err)
 	}
 
+	// The CLI reads only the static keys written below, so a connection that
+	// resolves its keys (a profile, SSO, AssumeRole) is resolved first; the
+	// resolved values replace the connection's, which keeps them redacted.
+	resolved, err := conn.credentials(ctx)
+	if err == nil {
+		var keys awssigv4.Credentials
+		if keys, err = resolved.Provider.Retrieve(ctx); err == nil {
+			conn.AccessKey = types.EnvVar{ValueStatic: keys.AccessKeyID}
+			conn.SecretKey = types.EnvVar{ValueStatic: keys.SecretAccessKey}
+			conn.SessionToken = types.EnvVar{ValueStatic: keys.SessionToken}
+			conn.Region = resolved.Region
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("aws connection %q: %w", conn.ConnectionName, err)
+	}
 	output.Sources = append(output.Sources, fmt.Sprintf("awsConnection: %s", conn.ConnectionName))
 	configPath, err := saveConfig(cmd.Dir, awsConfigTemplate, conn)
 	if err != nil {

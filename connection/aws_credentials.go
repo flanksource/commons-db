@@ -48,17 +48,28 @@ const builtInChainSources = "connection static access key (absent), environment 
 // hook, else the built-in chain of environment, web identity (IRSA), container credentials (ECS/EKS) and IMDSv2.
 // AssumeRole, when configured, is layered on top of the base.
 func (t *AWSConnection) resolveCredentials(ctx gocontext.Context) (AWSHookCredentials, error) {
+	resolved, err := t.credentials(ctx)
+	if err == nil && resolved.Region == "" {
+		err = fmt.Errorf("aws connection has no region: set region on the connection or AWS_REGION")
+	}
+	return resolved, err
+}
+
+// credentials is resolveCredentials without requiring a region, which only
+// AssumeRole needs up front: a CLI the credentials are written for can still
+// be given its region on its command line.
+func (t *AWSConnection) credentials(ctx gocontext.Context) (AWSHookCredentials, error) {
 	region := firstNonEmptyString(t.Region, os.Getenv("AWS_REGION"), os.Getenv("AWS_DEFAULT_REGION"))
 	base, err := t.baseCredentials(ctx, region)
 	if err != nil {
 		return AWSHookCredentials{}, err
 	}
 	region = firstNonEmptyString(region, base.Region)
-	if region == "" {
-		return AWSHookCredentials{}, fmt.Errorf("aws connection has no region: set region on the connection or AWS_REGION")
-	}
 	provider := base.Provider
 	if t.AssumeRole != "" {
+		if region == "" {
+			return AWSHookCredentials{}, fmt.Errorf("aws connection assumes role %s but has no region: set region on the connection or AWS_REGION", t.AssumeRole)
+		}
 		provider = awssigv4.NewAssumeRoleProvider(t.assumeRoleOptions(region, provider))
 	}
 	return AWSHookCredentials{Provider: awssigv4.NewCredentialsCache(provider), Region: region}, nil
