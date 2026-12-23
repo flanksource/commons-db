@@ -108,6 +108,16 @@ jobs:
       - name: Start PostgreSQL 16 from GHCR
         run: bash .github/scripts/start-postgres.sh
 
+      # cmd/query also tests the embedded server, which COMMONS_DB_URL does not replace.
+      - name: Cache embedded PostgreSQL
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.embedded-postgres-go/*.txz
+          key: embedded-postgres-${{ runner.os }}-${{ hashFiles('.github/scripts/fetch-embedded-postgres.sh') }}
+
+      - name: Fetch embedded PostgreSQL
+        run: bash .github/scripts/fetch-embedded-postgres.sh
+
       - name: Log in to Docker Hub
         if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
