@@ -24,21 +24,21 @@ var _ = Describe("fast embedded PostgreSQL settings", func() {
 		}))
 	})
 
-	It("defaults a fresh data directory to PostgreSQL 16", func() {
+	It("defaults a fresh data directory to PostgreSQL 17", func() {
 		version, err := detectPGVersion(GinkgoT().TempDir())
 
 		Expect(err).NotTo(HaveOccurred())
-		Expect(version).To(Equal(embeddedpostgres.V16))
+		Expect(version).To(Equal(embeddedpostgres.V17))
 	})
 
 	It("uses the major version recorded by a persistent cluster", func() {
 		dataPath := GinkgoT().TempDir()
-		Expect(os.WriteFile(filepath.Join(dataPath, "PG_VERSION"), []byte("17\n"), 0o600)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(dataPath, "PG_VERSION"), []byte("16\n"), 0o600)).To(Succeed())
 
 		version, err := detectPGVersion(dataPath)
 
 		Expect(err).NotTo(HaveOccurred())
-		Expect(version).To(Equal(embeddedpostgres.V17))
+		Expect(version).To(Equal(embeddedpostgres.V16))
 	})
 
 	It("restricts the PostgreSQL data directory without changing its root", func() {
