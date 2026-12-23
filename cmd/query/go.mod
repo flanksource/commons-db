@@ -7,7 +7,7 @@ require (
 	github.com/flanksource/captain v0.0.117
 	// Kept in lockstep with the root module's clicky pin (see ../../go.mod):
 	// a workspace build resolves one clicky for both modules.
-	github.com/flanksource/clicky v1.21.130
+	github.com/flanksource/clicky v1.21.134
 	github.com/flanksource/clicky/aichat v1.21.101
 	github.com/flanksource/clicky/valkey v1.21.101
 	github.com/flanksource/commons v1.65.0
@@ -114,6 +114,7 @@ require (
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/coder/websocket v1.8.14 // indirect
+	github.com/creack/pty v1.1.24 // indirect
 	github.com/cyphar/filepath-securejoin v0.6.1 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/deckarep/golang-set/v2 v2.8.0 // indirect
@@ -133,7 +134,7 @@ require (
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/fergusstrange/embedded-postgres v1.34.0 // indirect
 	github.com/firebase/genkit/go v1.13.1 // indirect
-	github.com/flanksource/gomplate/v4 v4.0.13 // indirect
+	github.com/flanksource/gomplate/v4 v4.0.15 // indirect
 	github.com/flanksource/is-healthy v1.0.93 // indirect
 	github.com/flanksource/sandbox-runtime v1.0.2 // indirect
 	github.com/flanksource/sqlglot-go v1.7.15 // indirect
