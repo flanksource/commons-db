@@ -14,11 +14,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/flanksource/clicky/cache/collection/textindex"
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
+	_ "modernc.org/sqlite"     // registers the "sqlite" driver
+	_ "modernc.org/sqlite/vec" // adds sqlite-vec's vec0 tables to it
 
 	"github.com/flanksource/commons-db/search"
 )
@@ -30,12 +33,17 @@ type Doc struct {
 }
 
 type Options struct {
+	// IndexPath is a file, created with its folder, that the index is saved to shortly after it changes and on Close, and
+	// loaded from by Open, so that a new process has something to search before it has read its docs. It holds their text.
+	// The index searched is always the one in memory: processes sharing the file do not see each other's changes, and the
+	// last to save keeps its own. Empty saves nothing.
+	IndexPath string
 	// VectorPath is a file, created with its folder, that keeps the vectors for the next process; several processes
-	// may share it. Empty keeps them in memory, where the docs always are.
+	// may share it. Empty keeps them in memory only.
 	VectorPath string
 	// Embedder adds a ranking by meaning; nil ranks by words alone.
 	Embedder Embedder
-	// OnError is told of a failure no search returns.
+	// OnError is told of a failure nothing returns.
 	OnError func(error)
 }
 
@@ -48,58 +56,102 @@ type Index struct {
 	mu     sync.Mutex
 	loads  map[string]*load
 	vector vectors
+	saver  saver
 }
 
+// schema holds each doc under one id: words by their stems, parts by every three characters of its id, title and body as
+// written, and spelled by its whole words, which terms lists. placed counts its vectors in near (see place), which are
+// those of the model in placing. reads says when the docs of a scope and kind were last read, in Unix seconds.
 const schema = `
 CREATE TABLE docs (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, hash TEXT NOT NULL,
-	text_hash TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, hit TEXT NOT NULL, UNIQUE (scope, kind, key));
+	text_hash TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, hit TEXT NOT NULL, placed INTEGER NOT NULL DEFAULT 0, UNIQUE (scope, kind, key));
+CREATE INDEX docs_text ON docs (text_hash);
+CREATE INDEX docs_unplaced ON docs (text_hash) WHERE placed = 0;
 CREATE VIRTUAL TABLE words USING fts5(title, body, content='', contentless_delete=1, tokenize='porter unicode61 remove_diacritics 2');
-CREATE TABLE IF NOT EXISTS kept.vectors (model TEXT NOT NULL, text_hash TEXT NOT NULL, part INTEGER NOT NULL, vector BLOB NOT NULL,
+CREATE VIRTUAL TABLE parts USING fts5(name, body, content='', contentless_delete=1, tokenize='trigram');
+CREATE VIRTUAL TABLE spelled USING fts5(text, content='', contentless_delete=1, detail=none, tokenize='unicode61 remove_diacritics 2');
+CREATE VIRTUAL TABLE terms USING fts5vocab(spelled, 'row');
+CREATE TABLE reads (scope TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (scope, kind)) WITHOUT ROWID;
+CREATE TABLE placing (id INTEGER PRIMARY KEY CHECK (id = 1), model TEXT NOT NULL);`
+
+const vectorSchema = `CREATE TABLE IF NOT EXISTS kept.vectors (model TEXT NOT NULL, text_hash TEXT NOT NULL, part INTEGER NOT NULL, vector BLOB NOT NULL,
 	used INTEGER NOT NULL, PRIMARY KEY (model, text_hash, part)) WITHOUT ROWID;`
 
 func Open(options Options) (*Index, error) {
-	db, err := openDatabase(options.VectorPath)
-	if err != nil {
+	if options.IndexPath != "" && filepath.Clean(options.IndexPath) == filepath.Clean(options.VectorPath) {
+		return nil, fmt.Errorf("open full-text index: %s is the same file for the index and its vectors", options.IndexPath)
+	}
+	index := &Index{options: options, loads: map[string]*load{}}
+	if err := index.openDatabase(context.Background()); err != nil {
 		return nil, fmt.Errorf("open full-text index: %w", err)
 	}
-	index := &Index{db: db, options: options, loads: map[string]*load{}}
+	index.startSaving()
 	if options.Embedder != nil {
 		index.startEmbedding()
 	}
 	return index, nil
 }
 
-func openDatabase(vectorPath string) (*sql.DB, error) {
-	if vectorPath != "" {
-		if err := os.MkdirAll(filepath.Dir(vectorPath), 0o700); err != nil {
-			return nil, err
+func (i *Index) openDatabase(ctx context.Context) error {
+	db, err := i.openSaved(ctx)
+	if err != nil {
+		// What the file held is read again from where it came.
+		i.report(fmt.Errorf("start with an empty full-text index, as %s cannot be loaded: %w", i.options.IndexPath, err))
+	}
+	if db == nil {
+		if db, err = memoryDatabase(); err != nil {
+			return err
+		}
+		if _, err := db.ExecContext(ctx, fmt.Sprintf("%s\nPRAGMA user_version = %d", schema, int32(indexVersion))); err != nil {
+			return errors.Join(err, db.Close())
 		}
 	}
+	if err := attachVectors(ctx, db, i.options.VectorPath); err != nil {
+		return errors.Join(fmt.Errorf("vectors in %q: %w", i.options.VectorPath, err), db.Close())
+	}
+	if err := db.QueryRowContext(ctx, "SELECT COALESCE(MAX(model), '') FROM placing").Scan(&i.vector.model); err != nil {
+		return errors.Join(err, db.Close())
+	}
+	i.db = db
+	return nil
+}
+
+func memoryDatabase() (*sql.DB, error) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // each connection would be a database of its own
+	return db, nil
+}
+
+func attachVectors(ctx context.Context, db *sql.DB, path string) error {
+	if path != "" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+	}
 	for _, statement := range []struct {
 		text string
 		args []any
 	}{
 		{text: "PRAGMA busy_timeout = 10000"},
-		{text: "ATTACH DATABASE ? AS kept", args: []any{cmp.Or(vectorPath, ":memory:")}},
+		{text: "ATTACH DATABASE ? AS kept", args: []any{cmp.Or(path, ":memory:")}},
 		{text: "PRAGMA kept.journal_mode = WAL"},
 		{text: "PRAGMA kept.synchronous = NORMAL"},
-		{text: schema},
+		{text: vectorSchema},
 	} {
-		if _, err := db.Exec(statement.text, statement.args...); err != nil {
-			return nil, errors.Join(fmt.Errorf("vectors in %q: %w", vectorPath, err), db.Close())
+		if _, err := db.ExecContext(ctx, statement.text, statement.args...); err != nil {
+			return err
 		}
 	}
-	return db, nil
+	return nil
 }
 
+// Close saves the index, when it is saved at all and has changed, and closes it.
 func (i *Index) Close() error {
 	i.stopEmbedding()
-	return i.db.Close()
+	return errors.Join(i.stopSaving(), i.db.Close())
 }
 
 // Sync makes docs the ones scope holds of kind, writing only what changed.
@@ -110,40 +162,54 @@ func (i *Index) Sync(ctx context.Context, scope string, kind search.Kind, docs [
 	if err != nil {
 		return fmt.Errorf("index %s: %w", kind, err)
 	}
-	if err := syncDocs(ctx, tx, scope, kind, docs); err != nil {
+	changed, err := syncDocs(ctx, tx, scope, kind, docs)
+	if err == nil {
+		_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO reads (scope, kind, at) VALUES (?, ?, ?)", scope, kind, time.Now().Unix())
+	}
+	if err != nil {
 		return fmt.Errorf("index %s: %w", kind, errors.Join(err, tx.Rollback()))
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("index %s: %w", kind, err)
 	}
 	i.wakeEmbedding()
+	i.saveSoon(changed)
 	return nil
 }
 
-func syncDocs(ctx context.Context, tx *sql.Tx, scope string, kind search.Kind, docs []Doc) error {
+func syncDocs(ctx context.Context, tx *sql.Tx, scope string, kind search.Kind, docs []Doc) (changed bool, err error) {
 	type row struct {
-		id   int64
-		hash string
+		id     int64
+		hash   string
+		placed int
 	}
 	held := map[string]row{}
-	rows, err := tx.QueryContext(ctx, "SELECT key, id, hash FROM docs WHERE scope = ? AND kind = ?", scope, kind)
+	rows, err := tx.QueryContext(ctx, "SELECT key, id, hash, placed FROM docs WHERE scope = ? AND kind = ?", scope, kind)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for rows.Next() {
 		var key string
 		var r row
-		if err := rows.Scan(&key, &r.id, &r.hash); err != nil {
-			return errors.Join(err, rows.Close())
+		if err := rows.Scan(&key, &r.id, &r.hash, &r.placed); err != nil {
+			return false, errors.Join(err, rows.Close())
 		}
 		held[key] = r
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
+		return false, err
 	}
 	remove := func(r row) error {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM words WHERE rowid = ?", r.id); err != nil {
-			return err
+		changed = true
+		for _, table := range []string{"words", "parts", "spelled"} {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE rowid = ?", r.id); err != nil {
+				return err
+			}
+		}
+		for part := range r.placed {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM near WHERE rowid = ?", r.id*maxParts+int64(part)); err != nil {
+				return err
+			}
 		}
 		_, err := tx.ExecContext(ctx, "DELETE FROM docs WHERE id = ?", r.id)
 		return err
@@ -152,12 +218,12 @@ func syncDocs(ctx context.Context, tx *sql.Tx, scope string, kind search.Kind, d
 	for _, doc := range docs {
 		key := doc.Hit.ID
 		if key == "" || seen[key] {
-			return fmt.Errorf("document id %q is empty or listed twice", key)
+			return false, fmt.Errorf("document id %q is empty or listed twice", key)
 		}
 		seen[key] = true
 		hit, err := json.Marshal(doc.Hit)
 		if err != nil {
-			return fmt.Errorf("document %s: %w", key, err)
+			return false, fmt.Errorf("document %s: %w", key, err)
 		}
 		title, body := prose(doc.Hit.Title), prose(doc.Body)
 		sum := digest(string(hit), doc.Body)
@@ -166,30 +232,40 @@ func syncDocs(ctx context.Context, tx *sql.Tx, scope string, kind search.Kind, d
 				continue
 			}
 			if err := remove(r); err != nil {
-				return err
+				return false, err
 			}
 		}
+		changed = true
 		result, err := tx.ExecContext(ctx, "INSERT INTO docs (scope, kind, key, hash, text_hash, title, body, hit) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
 			scope, kind, key, sum, digest(title, body), doc.Hit.Title, doc.Body, string(hit))
 		if err != nil {
-			return err
+			return false, err
 		}
 		id, err := result.LastInsertId()
 		if err != nil {
-			return err
+			return false, err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO words (rowid, title, body) VALUES (?, ?, ?)", id, title, body); err != nil {
-			return err
+		for _, insert := range []struct {
+			statement string
+			args      []any
+		}{
+			{"INSERT INTO words (rowid, title, body) VALUES (?, ?, ?)", []any{id, title, body}},
+			{"INSERT INTO parts (rowid, name, body) VALUES (?, ?, ?)", []any{id, key + " " + doc.Hit.Title, doc.Body}},
+			{"INSERT INTO spelled (rowid, text) VALUES (?, ?)", []any{id, title + " " + body}},
+		} {
+			if _, err := tx.ExecContext(ctx, insert.statement, insert.args...); err != nil {
+				return false, err
+			}
 		}
 	}
 	for key, r := range held {
 		if !seen[key] {
 			if err := remove(r); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
-	return nil
+	return changed, nil
 }
 
 func digest(parts ...string) string {
@@ -212,10 +288,11 @@ type Query struct {
 	Limit int
 }
 
-// Search returns the docs holding every word of the text, the last possibly unfinished, best first. When none does it
-// returns the ones nearest to it: holding any of its words, ranked by the rarest, and with an Embedder those near in
-// meaning. A text with a % is a pattern (textindex.Text). Hits come with a *search.Degraded error when the ranking by
-// meaning is not available.
+// Search returns the doc whose id the text is, then the docs holding every word of it, the last possibly unfinished, best
+// first, then those holding them only as parts of words. When there are none a word no doc holds is read as the ones it
+// may be a misspelling of. When none hold every word even so, it returns the ones nearest to the text: holding any of its
+// words, or of their corrections when none is held, ranked by the rarest, and with an Embedder those near in meaning. A text with a % is a pattern (textindex.Text).
+// Hits come with a *search.Degraded error when the ranking by meaning is not available.
 func (i *Index) Search(ctx context.Context, q Query) ([]search.Hit, error) {
 	if strings.ContainsRune(q.Text, textindex.Wildcard) {
 		return i.searchPattern(ctx, q)
@@ -224,26 +301,14 @@ func (i *Index) Search(ctx context.Context, q Query) ([]search.Hit, error) {
 	if len(words) == 0 {
 		return []search.Hit{}, nil
 	}
-	quoted := make([]string, len(words))
-	for at, word := range words {
-		quoted[at] = `"` + word + `"`
-	}
-	ids, err := i.match(ctx, q, strings.Join(quoted, " AND ")+"*")
+	ids, err := i.matchEvery(ctx, q, words)
 	if err != nil {
 		return nil, err
 	}
 	var degraded error
 	if len(ids) == 0 {
-		if ids, err = i.match(ctx, q, strings.Join(quoted, " OR ")); err != nil {
+		if ids, degraded, err = i.matchNearest(ctx, q, words); err != nil {
 			return nil, err
-		}
-		if i.options.Embedder != nil {
-			near, err := i.nearest(ctx, q)
-			if err != nil {
-				degraded = &search.Degraded{Err: err}
-			} else {
-				ids = fuse(ids, near)
-			}
 		}
 	}
 	if q.Limit > 0 && len(ids) > q.Limit {
@@ -256,64 +321,52 @@ func (i *Index) Search(ctx context.Context, q Query) ([]search.Hit, error) {
 	return hits, degraded
 }
 
-// maxWords bounds what a pasted text searches for.
-const maxWords = 100
-
-func queryWords(text string) []string {
-	var words []string
-	seen := map[string]bool{}
-	for word := range strings.FieldsSeq(prose(text)) {
-		if !seen[word] && len(words) < maxWords {
-			seen[word] = true
-			words = append(words, word)
-		}
+func (i *Index) matchEvery(ctx context.Context, q Query, words []string) ([]int64, error) {
+	groups := make([][]string, len(words))
+	for at, word := range words {
+		groups[at] = []string{word}
 	}
-	return words
-}
-
-// titleWeight is how much more a word in the title counts than one in the body.
-const titleWeight = 2.0
-
-func (i *Index) match(ctx context.Context, q Query, expression string) ([]int64, error) {
-	rows, err := i.db.QueryContext(ctx, `SELECT docs.id FROM words JOIN docs ON docs.id = words.rowid
-		WHERE words MATCH ? AND docs.scope = ? AND docs.kind = ? ORDER BY bm25(words, ?, 1.0), docs.key`, expression, q.Scope, q.Kind, titleWeight)
+	whole, err := i.match(ctx, q, everyWord(groups))
 	if err != nil {
-		return nil, fmt.Errorf("search the full-text index: %w", err)
+		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
+	named, parts, err := i.containing(ctx, q)
+	if err != nil {
+		return nil, err
+	}
 	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("read the full-text index: %w", err)
+	seen := map[int64]bool{}
+	for _, id := range slices.Concat(named, idsOf(whole), parts) {
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
 		}
-		ids = append(ids, id)
 	}
-	return ids, rows.Err()
+	return ids, nil
 }
 
-func (i *Index) searchPattern(ctx context.Context, q Query) ([]search.Hit, error) {
-	pattern := textindex.Parse(q.Text)
-	rows, err := i.db.QueryContext(ctx, "SELECT hit, body FROM docs WHERE scope = ? AND kind = ? ORDER BY key", q.Scope, q.Kind)
+func (i *Index) matchNearest(ctx context.Context, q Query, words []string) (ids []int64, degraded, err error) {
+	groups, corrected, err := i.corrected(ctx, words)
 	if err != nil {
-		return nil, fmt.Errorf("search the full-text index: %w", err)
+		return nil, nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	hits := []search.Hit{}
-	for rows.Next() && (q.Limit <= 0 || len(hits) < q.Limit) {
-		var raw, body string
-		var hit search.Hit
-		if err := rows.Scan(&raw, &body); err != nil {
-			return nil, fmt.Errorf("read the full-text index: %w", err)
-		}
-		if err := json.Unmarshal([]byte(raw), &hit); err != nil {
-			return nil, fmt.Errorf("read the full-text index: %w", err)
-		}
-		if pattern.Match(textindex.Doc{Fields: []textindex.Field{{Text: hit.ID}, {Text: hit.Title}, {Text: body}}}) {
-			hits = append(hits, hit)
+	if corrected {
+		if found, err := i.match(ctx, q, everyWord(groups)); err != nil || len(found) != 0 {
+			return idsOf(found), nil, err
 		}
 	}
-	return hits, rows.Err()
+	found, err := i.match(ctx, q, anyWord(words))
+	if err == nil && len(found) == 0 && corrected {
+		found, err = i.match(ctx, q, anyWord(slices.Concat(groups...)))
+	}
+	if err != nil || i.options.Embedder == nil {
+		return idsOf(found), nil, err
+	}
+	near, err := i.nearest(ctx, q)
+	if err != nil {
+		return idsOf(found), &search.Degraded{Err: err}, nil
+	}
+	return fuse(found, near), nil, nil
 }
 
 func (i *Index) hits(ctx context.Context, ids []int64) ([]search.Hit, error) {

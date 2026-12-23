@@ -2,6 +2,7 @@ package fulltext
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sync"
@@ -11,7 +12,8 @@ import (
 )
 
 // Source searches one scope's docs of a kind. Load reads them in the background when they are older than MaxAge, so a
-// search answers from the ones held; only while there are none does it wait, up to Wait.
+// search answers from the ones held, be it from the file of an earlier process, whose docs are always read again; only
+// while there are none does it wait, up to Wait.
 type Source struct {
 	Index      *Index
 	SourceName string
@@ -50,19 +52,28 @@ func (s Source) Search(ctx context.Context, query search.Query) ([]search.Hit, e
 // load is the reading of a scope's docs of a kind.
 type load struct {
 	mu      sync.Mutex
-	at      time.Time     // when they were last read
+	at      time.Time     // when they were last read, maybe by an earlier process
+	current bool          // whether this process read them
 	running chan struct{} // closed when the read in progress ends
 	failed  error         // why the last read failed
 }
 
-func (i *Index) loadOf(scope string, kind search.Kind) *load {
+func (i *Index) loadOf(ctx context.Context, scope string, kind search.Kind) (*load, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	key := scope + "\x00" + string(kind)
 	if i.loads[key] == nil {
-		i.loads[key] = &load{}
+		held := &load{}
+		var at int64
+		switch err := i.db.QueryRowContext(ctx, "SELECT at FROM reads WHERE scope = ? AND kind = ?", scope, kind).Scan(&at); {
+		case err == nil:
+			held.at = time.Unix(at, 0)
+		case !errors.Is(err, sql.ErrNoRows):
+			return nil, fmt.Errorf("read the full-text index: %w", err)
+		}
+		i.loads[key] = held
 	}
-	return i.loads[key]
+	return i.loads[key], nil
 }
 
 func (l *load) state() (at time.Time, failed error) {
@@ -74,10 +85,13 @@ func (l *load) state() (at time.Time, failed error) {
 // refresh starts a read of docs that are due. It says what a search is lacking when none were read yet or the last
 // read failed, and fails when the first did.
 func (s Source) refresh(ctx context.Context) (lacking, err error) {
-	l := s.Index.loadOf(s.Scope, s.SourceKind)
+	l, err := s.Index.loadOf(ctx, s.Scope, s.SourceKind)
+	if err != nil {
+		return nil, err
+	}
 	l.mu.Lock()
 	first := l.at.IsZero()
-	if l.running == nil && (first || time.Since(l.at) >= s.MaxAge) {
+	if l.running == nil && (!l.current || time.Since(l.at) >= s.MaxAge) {
 		if err := s.start(ctx, l); err != nil {
 			l.mu.Unlock()
 			return nil, err
@@ -122,13 +136,20 @@ func (s Source) start(ctx context.Context, l *load) error {
 	go func() {
 		defer release()
 		docs, err := s.Load(ctx)
-		if err == nil {
-			err = s.Index.Sync(ctx, s.Scope, s.SourceKind, docs)
+		none := errors.Is(err, search.ErrUnsupported) // so what was read when there were some is gone too
+		if none {
+			docs = nil
+		}
+		if err == nil || none {
+			err = errors.Join(err, s.Index.Sync(ctx, s.Scope, s.SourceKind, docs))
 		}
 		l.mu.Lock()
 		defer l.mu.Unlock()
+		if none {
+			l.at = time.Time{}
+		}
 		if l.failed = err; err == nil {
-			l.at = time.Now()
+			l.at, l.current = time.Now(), true
 		}
 		l.running = nil
 		close(running)
