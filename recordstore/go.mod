@@ -10,7 +10,7 @@ require (
 	// a workspace build resolves one clicky for every module.
 	github.com/flanksource/clicky v1.21.134
 	github.com/flanksource/clicky/valkey v1.21.101
-	github.com/flanksource/commons v1.65.0
+	github.com/flanksource/commons v1.67.0
 	github.com/flanksource/commons-db v0.1.143
 	github.com/gofrs/flock v0.13.0
 	github.com/google/uuid v1.6.1-0.20241114170450-2d3c2a9cc518

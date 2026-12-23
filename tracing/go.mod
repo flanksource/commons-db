@@ -7,7 +7,7 @@ require (
 	github.com/andybalholm/brotli v1.2.0
 	github.com/elazarl/goproxy v1.7.2
 	github.com/flanksource/clicky v1.21.134
-	github.com/flanksource/commons v1.65.0
+	github.com/flanksource/commons v1.67.0
 	github.com/flanksource/commons-db v0.1.143
 	github.com/flanksource/commons-db/recordstore v0.1.143
 	github.com/flanksource/sqlglot-go v1.7.15

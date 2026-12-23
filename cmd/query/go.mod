@@ -10,7 +10,7 @@ require (
 	github.com/flanksource/clicky v1.21.134
 	github.com/flanksource/clicky/aichat v1.21.101
 	github.com/flanksource/clicky/valkey v1.21.101
-	github.com/flanksource/commons v1.65.0
+	github.com/flanksource/commons v1.67.0
 	github.com/flanksource/commons-db v0.1.143
 	github.com/flanksource/commons-db/recordstore v0.1.143
 	github.com/flanksource/commons-db/tracing v0.1.143

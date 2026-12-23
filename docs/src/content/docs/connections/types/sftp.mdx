@@ -1,0 +1,64 @@
+---
+title: SFTP
+description: The sftp connection type, an SSH server with a password, and the filesystem it provides.
+sidebar:
+  label: SFTP
+  order: 15
+---
+
+An `sftp` connection holds an SSH host, a port and a user's password. `SFTPConnection.Filesystem` dials the server and returns an `fs.FilesystemRW` rooted at the user's working directory.
+
+## Fields
+
+| Field | YAML key | Meaning | Default |
+| --- | --- | --- | --- |
+| `ConnectionName` | `connection` | A stored record to fill the fields from | none |
+| `Host` | `host` | The server name or address, without a port | none |
+| `Port` | `port` | The SSH port | `22` |
+| `Username` | `username` | The login, a literal or a reference | none |
+| `Password` | `password` | The password | none |
+
+A stored record keeps the host in `url`, the credentials in `username` and `password`, and the port in `properties.port`. A Connection resource's `spec.sftp` has `host`, `username`, `password`, `port` and `path`.
+
+## Example
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: partner-drop
+  namespace: acme
+spec:
+  sftp:
+    host:
+      value: sftp.example.com
+    port: 22
+    username:
+      value: exporter
+    password:
+      valueFrom:
+        secretKeyRef:
+          name: partner-sftp
+          key: password
+    path: /outgoing
+```
+
+```go
+sftp := connection.SFTPConnection{ConnectionName: "connection://acme/partner-drop"}
+filesystem, err := sftp.Filesystem(ctx)
+if err != nil {
+	return err
+}
+defer filesystem.Close()
+files, err := filesystem.ReadDir("/outgoing")
+```
+
+## Authentication
+
+The login uses a password. The server's host key is checked against `SSH_KNOWN_HOSTS`, or `~/.ssh/known_hosts` when that is unset. A missing or unreadable file fails, and a host that is not in it fails the handshake.
+
+## Gotchas
+
+- **Password only.** `NewSFTPFS` offers no key authentication.
+- **Known hosts must exist.** Add the server to `known_hosts` first, for example with `ssh-keyscan`.
+- **`path` is stored, not applied.** The Connection resource keeps `spec.sftp.path` as `properties.path`, and `SFTPConnection` has no field that reads it. Give paths to the filesystem calls.

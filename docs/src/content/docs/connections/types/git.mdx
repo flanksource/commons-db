@@ -1,0 +1,120 @@
+---
+title: Git and git hosts
+description: The git connection type for a repository, and the github, gitlab and azure_devops connection types for hosted providers, including GitHub App installations.
+sidebar:
+  label: Git
+  order: 30
+---
+
+Four connection types reach Git. `git` is a repository: a URL with basic credentials or an SSH key. `github`, `gitlab` and `azure_devops` are hosted providers: a token against the provider's API, from which repositories are listed and pull requests read. The `git` package builds a client for each from a hydrated record with `git.FromConnection`.
+
+## Fields
+
+### The `git` type
+
+`connection.GitConnection` is the typed form for a repository.
+
+| Field | YAML key | Meaning | Default |
+| --- | --- | --- | --- |
+| `Connection` | `connection` | A stored record to fill empty fields from | none |
+| `URL` | `url` | The repository. A URL with no scheme gets `https://` | none |
+| `Path` | `path` | A local repository path, used when there is no URL | none |
+| `Username`, `Password` | `username`, `password` | Basic credentials, literals or references | none |
+| `Certificate` | `certificate` | An SSH private key | none |
+| `TLS` | `tls` | `ca`, `cert`, `key`, `insecureSkipVerify` and `handshakeTimeout` for HTTPS. `insecureSkipVerify` also skips SSH host key verification | none |
+| `Type` | `type` | A URL parsing hint such as `github` or `gitlab` | none |
+| `Branch` | `branch` | The ref to check out | the remote HEAD |
+| `Depth` | `depth` | The clone depth | `1` |
+| `Worktree` | `worktree` | A native git worktree for the checkout | none |
+| `Since` | `since` | A commit-ish whose merge-base diff against HEAD is added to the reported dirty files. Informational only | none |
+| `Destination` | `destination` | The directory to download into | a directory named by the SHA-256 of the URL |
+
+A `?ref=` or `?depth=` in the URL beats `branch` and `depth`. `GitConnection.Dirty` is deprecated and does nothing. Use `Worktree.Uncommitted`, `Worktree.Ignored` and `Since`.
+
+`GitWorktree` fields: `enabled`, `prefix`, `branch`, `existing` (check the branch out as it is, and it must already exist), `base`, `path`, `keep`, `uncommitted` (carry staged, unstaged and untracked changes into the worktree without changing the source) and `ignored` (copy gitignored content).
+
+### Stored records
+
+| Type | `url` | Credentials | Properties |
+| --- | --- | --- | --- |
+| `git` | The repository | `username` and `password`, and `certificate` as the SSH key | `ref`, `depth` |
+| `github` | The API base. Empty means `https://api.github.com` | `password` is a personal access token | `organization`, `authType`, `appID`, `installationID` |
+| `gitlab` | The instance URL, required | `password` is an access token | `group` |
+| `azure_devops` | The organization URL, required. A Connection resource's `organization` builds `https://dev.azure.com/<organization>` | `password` is a personal access token | `project` |
+
+## Examples
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: rules-repo
+  namespace: acme
+spec:
+  git:
+    url: https://git.example.com/acme/rules.git
+    ref: main
+    username:
+      value: ci
+    password:
+      valueFrom:
+        secretKeyRef:
+          name: git-credentials
+          key: token
+```
+
+```go
+repo := connection.GitConnection{Connection: "connection://acme/rules-repo"}
+if err := repo.HydrateConnection(ctx); err != nil {
+	return err
+}
+clone, err := repo.CloneOptions("/var/lib/acme/rules")
+```
+
+## Authentication
+
+| Type | How it authenticates |
+| --- | --- |
+| `git` | Username and password over HTTPS, or the `certificate` private key over SSH |
+| `github` with `authType` empty or `token` | `Authorization: Bearer <password>` on the API |
+| `github` with `authType: github-app` | An installation token minted from the app's private key |
+| `gitlab` | `Authorization: Bearer <password>` |
+| `azure_devops` | `Authorization: Basic base64(":" + password)` |
+
+### GitHub App installations
+
+Register the app, install it on the repository owner and grant it the repositories and operations the connection needs. Store the app's PEM private key in a Kubernetes Secret or another supported credential store.
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: rules-github
+  namespace: acme
+spec:
+  github:
+    app:
+      id: 12345
+      installationID: 67890
+      privateKey:
+        valueFrom:
+          secretKeyRef:
+            name: rules-github-app
+            key: private-key.pem
+```
+
+The connection signs a short-lived JWT with the private key and exchanges it for installation tokens. Verification, repository discovery and repository id lookup use a metadata-only token. Repository API calls and Git over HTTPS use tokens limited to the target repository. Cloning, fetching and listing refs request `Contents: Read-only`, and pushes and other repository API calls use the permissions the app was granted. Tokens are cached in memory by installation, repository id and permissions, and a token with five minutes or less remaining is replaced with one of the same scope. `appID` and `installationID` must be positive integers, and a key that is not a valid RSA PEM fails. A GitHub App cannot be combined with a separate token source.
+
+For GitHub Enterprise, set `url` to the API base.
+
+## Test
+
+`ProbeModel` verifies all four types through their provider: `ls-remote` for `git`, and the authenticated user or projects API for the hosts.
+
+## Gotchas
+
+- **Records win only where the caller is empty.** `GitConnection` keeps a username, password, certificate or URL it already has.
+- **Local paths skip normalization.** With no URL and a `path`, no scheme is added and no credentials are used.
+- **A token is required for hosts.** A `github`, `gitlab` or `azure_devops` connection without a password, and without an installation or token source, fails with `<type> access token is required`.
+- **The API base must be HTTPS.** A provider URL with another scheme, a query or a fragment is refused. The namespace a provider scopes to comes from `organization` for GitHub, `group` for GitLab and `project` for Azure DevOps.
+- **A defensive client refuses `insecure_tls`.** Creating one from a record with the setting fails.

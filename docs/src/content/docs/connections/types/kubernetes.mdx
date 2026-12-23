@@ -1,0 +1,151 @@
+---
+title: Kubernetes
+description: The kubernetes connection type, selecting a cluster by kubeconfig, context, EKS, GKE or CNRM, workload URLs, and authentication through the apiserver proxy.
+sidebar:
+  label: Kubernetes
+  order: 31
+---
+
+import Figure from '../../../../components/docs/Figure.astro';
+
+A `kubernetes` connection selects a cluster. It is used for cluster queries, logs and discovery, and, through its properties, to choose the cluster that other connections read `secret://`, `configmap://` and `helm://` references through. A connection URL can also name a workload in the cluster instead of an address.
+
+<Figure
+  name="connections-kubernetes"
+  width={1200}
+  caption="A kubeconfig source is taken from a named record, a file path, kubeconfig content or the ambient client. EKS, GKE and CNRM connections build their own client from a cloud API instead. All of them produce a kubernetes.Interface and a rest.Config."
+/>
+
+## Fields
+
+`connection.KubernetesConnection` embeds `KubeconfigConnection` and adds the cloud forms.
+
+| Field | YAML key | Meaning | Default |
+| --- | --- | --- | --- |
+| `ConnectionName` | `connection` | A stored record to take the kubeconfig and context from | none |
+| `Kubeconfig` | `kubeconfig` | Kubeconfig content, an EnvVar that may be a reference | none |
+| `Kubecontext` | `kubecontext` | A context name in the selected configuration | the configuration's current context |
+| `KubeconfigPath` | `kubeconfigPath` | A kubeconfig file on the server | standard client-go discovery |
+| `EKS` | `eks` | An [AWS](/connections/types/aws/) connection with `cluster`, the cluster name | none |
+| `GKE` | `gke` | A [Google Cloud](/connections/types/google-cloud/) connection with `projectID`, `zone` and `cluster` | none |
+| `CNRM` | `cnrm` | A `gke` connection plus `clusterResource` and `clusterResourceNamespace`, the Config Connector ContainerCluster to follow | none |
+
+### Stored records
+
+| Record field | Meaning |
+| --- | --- |
+| `certificate` | Kubeconfig content, or a reference to it. Optional: leave it empty for the ambient cluster |
+| `properties.kubeconfig` | A kubeconfig file path on the server running the application. Absolute, relative to the working directory or starting with `~/` |
+| `properties.kubecontext` | A context name in that configuration |
+| `properties.namespace` | Scopes every read through this connection to one namespace |
+| `properties.max_resources` | The most workloads one query reads. A positive integer, default `20`. Another value fails with `property max_resources must be a positive integer` |
+
+A Connection resource's `spec.kubernetes` has only `certificate`. Set the others under `spec.properties`.
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: staging
+  namespace: acme
+spec:
+  kubernetes:
+    certificate:
+      valueFrom:
+        secretKeyRef:
+          name: staging-kubeconfig
+          key: kubeconfig
+  properties:
+    namespace: shop
+    max_resources: "50"
+```
+
+## Selecting the cluster
+
+`KubeconfigConnection.Populate` uses the first source that applies.
+
+1. **A named record.** `certificate`, `properties.kubecontext` and `properties.kubeconfig` of the record replace the caller's.
+2. **A kubeconfig path.** The file is loaded, with `kubecontext` when set. A path together with kubeconfig content is rejected with `specify a kubeconfig file or certificate, not both`.
+3. **Kubeconfig content.** The EnvVar is resolved and loaded.
+4. **A context only.** The context of the default configuration.
+5. **Ambient.** With nothing selected, the application's default Kubernetes client: `$KUBECONFIG`, `~/.kube/config` or the in-cluster service account.
+
+An explicit file or context that does not exist fails and never selects a different cluster. No operation changes the source kubeconfig's current context. For a `kubernetes` connection, use either `properties.kubeconfig` or the `certificate` content, not both.
+
+The `Hash()` of a `KubernetesConnection` is a SHA-256 of its serialized form, safe to use in cache keys and metric labels because it never contains the kubeconfig. `CanExpire()` is true for the cloud forms and for a kubeconfig held in a reference, because their tokens expire.
+
+### EKS, GKE and CNRM
+
+Each form builds its own `rest.Config` through `KubernetesClient(ctx, freshToken)`.
+
+| Form | How it connects |
+| --- | --- |
+| `eks` | `DescribeCluster` returns the endpoint and CA. The bearer token is signed with the session's credentials and cached for 10 minutes |
+| `gke` | `GetCluster` returns the endpoint and CA. The bearer token is an OAuth access token for the service account |
+| `cnrm` | Connects to the GKE cluster, reads the `ContainerCluster` named by `clusterResource` in `clusterResourceNamespace` from `container.cnrm.cloud.google.com/v1beta1`, then connects to the cluster described by its `status.endpoint` and `spec.masterAuth.clusterCaCertificate` |
+
+`freshToken` bypasses the token cache. The credentials for each form come from the embedded AWS or Google Cloud connection.
+
+## Workload URLs
+
+A connection URL can name a workload instead of an address: `<strategy>://<name>[.<namespace>][:<port>][/path][?kind=&selector=&port=]`. Hydration expands it with the selected cluster. The application scheme (`postgres`, `http` and so on) comes from the connection type.
+
+| Strategy | Expands to | Backends |
+| --- | --- | --- |
+| `svc://` | `<name>.<namespace>.svc.cluster.local` | Any |
+| `ip://` | The Service ClusterIP | Any |
+| `host://` | The first Ingress host, with `https` when the Ingress terminates TLS for it | HTTP |
+| `proxy://` | An apiserver `services/proxy` or `pods/proxy` URL | HTTP |
+| `portforward://` | `localhost:<port>` through an SPDY port-forward | Any |
+
+`proxy://` and `portforward://` take `kind`: `service` (the default), `pod`, `deployment`, `statefulset`, `daemonset` or `replicaset`. For `proxy://`:
+
+- `kind=service` builds `/api/v1/namespaces/<ns>/services/<scheme>:<name>:<port>/proxy/<path>`. The apiserver resolves the Service and a named Service port.
+- `kind=pod` builds `/api/v1/namespaces/<ns>/pods/<scheme>:<name>:<port>/proxy/<path>`. The pod must be Ready.
+- A workload kind resolves to one Ready pod matched by the workload's `spec.selector`, the first by name, then proxies to that pod. Without a name, `selector=` selects the pods directly, as in `proxy://.shop:8080/?kind=deployment&selector=app%3Dorders`.
+- A named port goes in `?port=`, because a URL authority carries only numbers, as in `proxy://orders.shop/health?kind=statefulset&port=http`. It resolves against the container ports, or the Service ports for `kind=service`.
+- No Ready pod, an unknown kind or an unknown port name fails resolution, naming the workload and namespace.
+
+Query parameters other than `kind`, `selector` and `port` stay on the expanded URL.
+
+### Authentication through the apiserver proxy
+
+Requests to an expanded `proxy://` URL authenticate to the apiserver with the kubeconfig identity that resolved it: bearer token, basic, exec plugin or client certificate, plus its CA. `HTTPConnection.Transport()` and `CreateHTTPClient` apply this automatically.
+
+The apiserver deletes the `Authorization` header after it authenticates a request, before it proxies it to the Service or pod. A backend behind `proxy://` therefore never receives a basic, bearer or OAuth credential sent in `Authorization`. A connection with such credentials, or with TLS settings that would apply to the apiserver hop, fails with an error and does not drop them silently. To authenticate to the backend:
+
+- pass the credential as a query parameter, if the backend accepts one, for example `proxy://orders.shop:8080/api?kind=pod&token=...`;
+- have the backend read a header other than `Authorization`; or
+- use `svc://`, `host://` or `portforward://`, which keep the `Authorization` header end to end.
+
+### RBAC
+
+| Strategy | Permissions in the target namespace |
+| --- | --- |
+| `ip://` | `get` on services |
+| `host://` | `get` on ingresses (`networking.k8s.io`) |
+| `proxy://` with `kind=service` | `get` and `create` on `services/proxy` |
+| `proxy://` with `kind=pod` | `get` on pods, and `get` and `create` on `pods/proxy` |
+| `proxy://` with a workload kind | `get` on the kind (`apps`), `list` on pods, and `get` and `create` on `pods/proxy` |
+| `portforward://` | `get` and `list` on pods and on services or the workload kind, and `create` on `pods/portforward` |
+
+The apiserver checks a proxied request against the verb of its HTTP method. `GET` needs `get`, `POST` needs `create`, and `PUT`, `PATCH` and `DELETE` need `update`, `patch` and `delete` on `services/proxy` or `pods/proxy`.
+
+## The connection service
+
+The connection service in `cmd/query/connections` serves selection helpers for the connection form. `GET /api/v1/connections/contexts?kubeconfig=…` returns `{ "currentContext": "…", "contexts": ["…"] }`. The namespace, secret, secret preview and workload lookups, at `/api/v1/connections/namespaces`, `secrets`, `secrets/preview` and `workloads`, accept optional `kubeconfig` and `kubecontext` query parameters, which the form supplies from the current draft. Browsing for a kubeconfig file is available over localhost only. Remote users type a server path, and browsing lists file metadata and never uploads or returns file contents.
+
+## Running a command against the cluster
+
+`ExecConnections.Kubernetes` calls `Populate`, writes a kubeconfig for the resulting `rest.Config` into `.creds/` under the command's directory and sets `KUBECONFIG` for the command. See [Resolution and storage](/connections/resolution/#running-a-command-with-a-connections-credentials).
+
+## Used by
+
+The `k8s` profile provider runs against `kubernetes` connections. `properties.namespace` restricts its logs view to one namespace.
+
+## Gotchas
+
+- **Ambient is the default.** A `kubernetes` connection with no kubeconfig and no properties uses the application's own cluster access.
+- **Paths are server-side.** `properties.kubeconfig` is a path on the machine running the application, not on the browser's.
+- **Token expiry.** EKS and GKE tokens are cached for a shorter time than they live. Pass `freshToken` to force a new one.
+- **Cloud forms are called directly.** As written, `KubernetesConnection.Populate` returns the client from the kubeconfig sources, or the ambient client when none is named, before it reaches `eks`, `gke` or `cnrm`. To build a client from a cloud form, call its `KubernetesClient` method on the populated form.

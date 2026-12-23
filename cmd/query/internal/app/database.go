@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/flanksource/commons-db/db"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"gorm.io/gorm"
+
+	"github.com/flanksource/commons-db/db"
 )
 
 // DatabaseOptions is how every entry point — the CLI sub-commands and `serve` —
@@ -34,13 +35,18 @@ func (o DatabaseOptions) embedded() bool { return strings.TrimSpace(o.URL) == Em
 
 // ResolveDatabaseOptions resolves --db and --data-dir straight off the raw
 // arguments, for the same reason ResolveConfigDir does.
-func ResolveDatabaseOptions(args []string) DatabaseOptions {
-	return DatabaseOptions{
-		URL:                 ResolveDBURL(args),
-		DataDir:             ResolveDataDir(args),
-		KeepEmbeddedRunning: true,
-		ProfilesDir:         configProfilesDir(resolveConfigDir(args)),
+func ResolveDatabaseOptions(args []string) (DatabaseOptions, error) {
+	opts := DatabaseOptions{URL: ResolveDBURL(args), KeepEmbeddedRunning: true}
+	if !opts.embedded() {
+		return opts, nil
 	}
+	dir, err := ResolveDataDir(args)
+	if err != nil {
+		return DatabaseOptions{}, err
+	}
+	opts.DataDir = dir
+	opts.ProfilesDir = configProfilesDir(resolveConfigDir(args))
+	return opts, nil
 }
 
 type openedDatabase struct {

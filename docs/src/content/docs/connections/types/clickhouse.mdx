@@ -1,0 +1,63 @@
+---
+title: ClickHouse
+description: The clickhouse connection type, a URL opened with clickhouse-go, the query limits every connection applies and how HTTPS enables TLS.
+sidebar:
+  label: ClickHouse
+  order: 24
+---
+
+A `clickhouse` connection opens a ClickHouse server with `clickhouse-go` through `SQLConnection`. [SQL address building](/connections/types/sql/) covers the fields, how the address is built and how credentials are applied. This page covers what is specific to ClickHouse. Unlike the other types, `Client` returns the result of `clickhouse.OpenDB`, with settings that limit what a query may read.
+
+## Fields
+
+The fields are those of [SQL](/connections/types/sql/#fields), with `type: clickhouse`. ClickHouse has no typed field in a Connection resource. Declare it with the top-level fields.
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: events
+  namespace: acme
+spec:
+  type: clickhouse
+  url:
+    value: https://clickhouse.example.com:8443/events
+  username:
+    value: reader
+  password:
+    valueFrom:
+      secretKeyRef:
+        name: clickhouse-reader
+        key: password
+  properties:
+    max_execution_time: "30"
+    max_rows_to_read: "5000000"
+```
+
+## Query limits
+
+Every ClickHouse client sets these settings, from the connection's properties or the default. An invalid value fails the client with `invalid clickhouse connection property`.
+
+| Property | Default | Meaning | Valid values |
+| --- | --- | --- | --- |
+| `max_execution_time` | `10` | Server-side execution limit in seconds | A positive integer |
+| `max_rows_to_read` | `1000000` | Source rows a query may scan | A positive integer |
+| `max_bytes_to_read` | `268435456` | Uncompressed source bytes a query may scan | A positive integer |
+| `max_memory_usage` | `536870912` | Memory in bytes for one query | A positive integer |
+| `max_threads` | `4` | Worker threads for one query | A positive integer |
+| `read_overflow_mode` | `throw` | What happens when a row or byte read limit is exceeded | `throw` or `break` |
+| `timeout_overflow_mode` | `throw` | What happens when the execution time limit is exceeded | `throw` or `break` |
+
+## Authentication
+
+A stored username or password replaces the one in the URL's userinfo, and an empty one leaves the URL's value. A URL with the `https` scheme and no `secure` parameter gets `secure=true`. Over the HTTP protocol with TLS and no password, the client sends `X-ClickHouse-SSL-Certificate-Auth: off`.
+
+## Used by
+
+The `clickhouse` and `sql` profile providers run against `clickhouse` connections.
+
+## Gotchas
+
+- **Limits apply to every query.** A query that scans more than a million rows fails by default. Raise `max_rows_to_read` on the connection for larger scans, or set an overflow mode to `break` to return a partial result.
+- **`UseDatabase` rewrites the path.** It sets the URL's path to `/database`.
+- **A zero is invalid.** The limits must be positive, so `0` is not an unlimited setting.

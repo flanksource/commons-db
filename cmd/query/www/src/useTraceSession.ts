@@ -1,19 +1,18 @@
+import type { SessionInfo } from "@flanksource/clicky-ui";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   createTraceSession,
   errorMessage,
-  fetchTraceSnapshot,
+  fetchTraceSession,
+  extendTrace,
   isTerminalSession,
   stopSession,
   type TraceFilters,
-  type TraceRow,
-  type TraceSnapshot,
   type TraceState,
 } from "./connectionTraceApi";
 
 const POLL_INTERVAL_MS = 1_000;
-const NO_ROWS: TraceRow[] = [];
 
 type View = { state: TraceState; error: string };
 
@@ -21,12 +20,13 @@ type View = { state: TraceState; error: string };
 function traceView(
   phase: TraceState,
   actionError: string,
-  poll: { data?: TraceSnapshot; error: unknown; isError: boolean },
+  poll: { data?: SessionInfo; error: unknown; isError: boolean },
 ): View {
-  const session = poll.data?.session;
+  const session = poll.data;
   if (session && isTerminalSession(session)) {
     const failed =
-      session.error || ["failed", "error"].includes(session.state.toLowerCase());
+      session.error ||
+      ["failed", "error"].includes(session.state.toLowerCase());
     return failed
       ? { state: "error", error: session.error || `Trace ${session.state}` }
       : { state: "stopped", error: actionError };
@@ -41,26 +41,49 @@ function traceView(
 }
 
 /** Owns one SQL Server trace session and tears it down with its connection view. */
-export function useTraceSession(connectionID: string) {
+export function useTraceSession(
+  connectionID: string,
+  selected: string | undefined,
+  onSelect: (id: string | undefined) => void,
+) {
   const [phase, setPhase] = useState<TraceState>("idle");
-  const [sessionID, setSessionID] = useState<string>();
+  const [owned, setOwned] = useState<string>();
+  const sessionID = owned ?? selected;
   const [actionError, setActionError] = useState("");
   const sessionRef = useRef<string>();
   const startPending = useRef(false);
   const stopRequested = useRef(false);
   const mounted = useRef(true);
+  const stopping = useRef<{ id: string; request: Promise<void> }>();
+
+  // Stop can race with navigation or a pending Start completing.
+  const requestStop = useCallback((id: string) => {
+    if (stopping.current?.id === id) return stopping.current.request;
+    const request = stopSession(id).catch((error) => {
+      if (stopping.current?.id === id) stopping.current = undefined;
+      throw error;
+    });
+    stopping.current = { id, request };
+    return request;
+  }, []);
 
   const poll = useQuery({
-    queryKey: ["trace-session", sessionID],
-    enabled: Boolean(sessionID) && (phase === "running" || phase === "stopping"),
+    queryKey: ["trace-session", connectionID, sessionID],
+    enabled: Boolean(sessionID),
     queryFn: async () => {
-      const snapshot = await fetchTraceSnapshot(sessionID!);
-      if (isTerminalSession(snapshot.session)) sessionRef.current = undefined;
-      return snapshot;
+      const session = await fetchTraceSession(sessionID!);
+      if (
+        session.profile !== `connection-${connectionID}-sql-xevent` ||
+        session.id !== sessionID
+      )
+        throw new Error("This trace belongs to a different connection");
+      if (isTerminalSession(session) && sessionRef.current === session.id)
+        sessionRef.current = undefined;
+      return session;
     },
     refetchInterval: (query) =>
       query.state.status === "error" ||
-      (query.state.data && isTerminalSession(query.state.data.session))
+      (query.state.data && isTerminalSession(query.state.data))
         ? false
         : POLL_INTERVAL_MS,
     refetchIntervalInBackground: true,
@@ -72,22 +95,25 @@ export function useTraceSession(connectionID: string) {
 
   const stop = useCallback(async () => {
     stopRequested.current = true;
-    const active = sessionRef.current;
+    const active = sessionRef.current ?? sessionID;
     if (!active) {
       if (startPending.current) setPhase("stopping");
       return;
     }
     setPhase("stopping");
     try {
-      await stopSession(active);
-      if (mounted.current) setActionError("");
+      await requestStop(active);
+      if (mounted.current) {
+        setActionError("");
+        void poll.refetch();
+      }
     } catch (reason) {
       if (mounted.current) {
         setActionError(errorMessage(reason, "Failed to stop trace"));
         setPhase("error");
       }
     }
-  }, []);
+  }, [sessionID, poll.refetch, requestStop]);
 
   useEffect(() => {
     mounted.current = true;
@@ -96,10 +122,12 @@ export function useTraceSession(connectionID: string) {
       stopRequested.current = true;
       const active = sessionRef.current;
       if (active) {
-        void stopSession(active).catch(() => undefined);
+        void requestStop(active).catch((reason) =>
+          console.error("Could not stop connection trace", reason),
+        );
       }
     };
-  }, []);
+  }, [requestStop]);
 
   const start = async (filters: TraceFilters) => {
     if (startPending.current || sessionRef.current) return;
@@ -107,18 +135,22 @@ export function useTraceSession(connectionID: string) {
     stopRequested.current = false;
     setPhase("starting");
     setActionError("");
-    setSessionID(undefined);
+    setOwned(undefined);
+    onSelect(undefined);
     try {
       const created = await createTraceSession(connectionID, filters);
       sessionRef.current = created.id;
       if (!mounted.current) {
-        await stopSession(created.id).catch(() => undefined);
+        await requestStop(created.id).catch((reason) =>
+          console.error("Could not stop connection trace", reason),
+        );
         return;
       }
-      setSessionID(created.id);
+      setOwned(created.id);
+      onSelect(created.id);
       if (stopRequested.current) {
         setPhase("stopping");
-        await stopSession(created.id);
+        await requestStop(created.id);
       } else {
         setPhase("running");
       }
@@ -143,7 +175,23 @@ export function useTraceSession(connectionID: string) {
     state: view.state,
     error: view.error,
     sessionID,
-    rows: poll.data?.rows ?? NO_ROWS,
+    session: poll.data,
+    clear: () => {
+      setOwned(undefined);
+      onSelect(undefined);
+      setPhase("idle");
+      setActionError("");
+    },
+    extend: async (ms: number) => {
+      if (!sessionID) return;
+      try {
+        await extendTrace(sessionID, ms);
+        setActionError("");
+        void poll.refetch();
+      } catch (reason) {
+        setActionError(errorMessage(reason, "Failed to extend trace"));
+      }
+    },
     hasActiveSession: Boolean(sessionRef.current),
     start,
     stop,

@@ -6,10 +6,11 @@ import (
 	"io"
 	"strings"
 
+	"github.com/spf13/cobra"
+
 	"github.com/flanksource/clicky"
 	"github.com/flanksource/commons-db/cmd/query/internal/app"
 	"github.com/flanksource/commons-db/cmd/query/profiles"
-	"github.com/spf13/cobra"
 )
 
 type Options struct {
@@ -54,7 +55,11 @@ func newTree(options Options) (*cobra.Command, *httpCapture, error) {
 	root.PersistentFlags().String("profiles-dir", app.ResolveProfilesDir(options.Args), "Directory of profile YAML files")
 	root.PersistentFlags().String("db", app.ResolveDBURL(options.Args),
 		"PostgreSQL DSN, which also stores profiles; \"embedded\" uses the cluster the web app shares and keeps profiles in --profiles-dir; empty runs without a database")
-	root.PersistentFlags().String("data-dir", app.ResolveDataDir(options.Args), "Embedded postgres data directory (default: <config-dir>/postgres)")
+	database, err := app.ResolveDatabaseOptions(options.Args)
+	if err != nil {
+		return nil, nil, err
+	}
+	root.PersistentFlags().String("data-dir", database.DataDir, "Embedded postgres data directory (default: $XDG_DATA_HOME/flanksource/query/postgres)")
 	capture := bindCaptureFlags(root)
 	// Version reporting must remain available when profile configuration is invalid.
 	if requestsVersion(options.Args) {
@@ -70,7 +75,6 @@ func newTree(options Options) (*cobra.Command, *httpCapture, error) {
 		return root, capture, nil
 	}
 
-	database := app.ResolveDatabaseOptions(options.Args)
 	if requestsMetadataOnly(options.Args) {
 		database = app.DatabaseOptions{}
 	}

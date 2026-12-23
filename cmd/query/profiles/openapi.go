@@ -250,6 +250,7 @@ func addProfileToSpec(spec *rpc.OpenAPISpec, profile query.Profile) error {
 			Lookup:      profileFilterLookupMeta(filterName, binding.Key, path, binding.Multi, binding.Lookup),
 		})
 	}
+
 	if !roles[query.ParamRoleLimit] {
 		limits := profile.RowLimits()
 		parameters = append(parameters,
@@ -335,7 +336,7 @@ func addProfileToSpec(spec *rpc.OpenAPISpec, profile query.Profile) error {
 	if runs {
 		spec.Paths[path] = rpc.OpenAPIPath{"get": {
 			Summary:     "Run " + profile.Name,
-			Description: "Execute the stored query profile",
+			Description: "Execute the stored query profile. Use scope=all to download matching rows and optionally exportLimit to bound the result to a positive row count within the export ceiling.",
 			OperationID: "run-" + entityName,
 			Parameters:  parameters,
 			Responses: map[string]rpc.OpenAPIResponse{

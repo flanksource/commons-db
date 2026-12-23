@@ -60,14 +60,21 @@ func TestConfigAndProfilePathPrecedence(t *testing.T) {
 	}
 
 	t.Setenv(queryDataDirEnv, filepath.Join(root, "env-data"))
-	if got := resolveDataDir(filepath.Join(root, "config"), ""); got != filepath.Join(root, "env-data") {
+	if got, err := resolveDataDir(""); err != nil {
+		t.Fatal(err)
+	} else if got != filepath.Join(root, "env-data") {
 		t.Fatalf("env data = %q", got)
 	}
-	if got := resolveDataDir(filepath.Join(root, "config"), filepath.Join(root, "flag-data")); got != filepath.Join(root, "flag-data") {
+	if got, err := resolveDataDir(filepath.Join(root, "flag-data")); err != nil {
+		t.Fatal(err)
+	} else if got != filepath.Join(root, "flag-data") {
 		t.Fatalf("flag data = %q", got)
 	}
 	unsetEnv(t, queryDataDirEnv)
-	if got, want := resolveDataDir(filepath.Join(root, "config"), ""), filepath.Join(root, "config", "postgres"); got != want {
+	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
+	if got, err := resolveDataDir(""); err != nil {
+		t.Fatal(err)
+	} else if want := filepath.Join(root, "data", "flanksource", "query", "postgres"); got != want {
 		t.Fatalf("derived data = %q, want %q", got, want)
 	}
 }
@@ -101,15 +108,22 @@ func TestResolveDBURLPrecedence(t *testing.T) {
 func TestResolveDataDirFromArgs(t *testing.T) {
 	root := t.TempDir()
 	unsetEnv(t, queryDataDirEnv)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
 	t.Setenv(queryConfigDirEnv, filepath.Join(root, "env-config"))
 
-	if got, want := ResolveDataDir(nil), filepath.Join(root, "env-config", "postgres"); got != want {
+	if got, err := ResolveDataDir(nil); err != nil {
+		t.Fatal(err)
+	} else if want := filepath.Join(root, "data", "flanksource", "query", "postgres"); got != want {
 		t.Fatalf("derived data = %q, want %q", got, want)
 	}
-	if got, want := ResolveDataDir([]string{"--data-dir", filepath.Join(root, "flag-data")}), filepath.Join(root, "flag-data"); got != want {
+	if got, err := ResolveDataDir([]string{"--data-dir", filepath.Join(root, "flag-data")}); err != nil {
+		t.Fatal(err)
+	} else if want := filepath.Join(root, "flag-data"); got != want {
 		t.Fatalf("flag data = %q, want %q", got, want)
 	}
-	if got, want := ResolveDataDir([]string{"--config-dir", filepath.Join(root, "flag-config")}), filepath.Join(root, "flag-config", "postgres"); got != want {
-		t.Fatalf("data dir under --config-dir = %q, want %q", got, want)
+	if got, err := ResolveDataDir([]string{"--config-dir", filepath.Join(root, "flag-config")}); err != nil {
+		t.Fatal(err)
+	} else if want := filepath.Join(root, "data", "flanksource", "query", "postgres"); got != want {
+		t.Fatalf("data dir with separate --config-dir = %q, want %q", got, want)
 	}
 }

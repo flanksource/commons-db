@@ -1,5 +1,6 @@
 import {
   CacheBrowser,
+  useRouter,
   EntitySurface,
   type EntityDetailBodyRenderContext,
   type EntityDetailHeaderRenderContext,
@@ -30,12 +31,18 @@ export type ConnectionLogsView = {
 
 export function connectionDetailBodyRenderer(
   context: EntityDetailBodyRenderContext,
-  options: { renderProfileAction?: ConnectionProfileActionRenderer; logs: ConnectionLogsView },
+  options: {
+    renderProfileAction?: ConnectionProfileActionRenderer;
+    logs: ConnectionLogsView;
+  },
 ): ReactNode {
   if (context.surfaceKey !== "connection") return context.defaultView;
   const connectionName =
     typeof context.entity?.name === "string" ? context.entity.name : context.id;
-  const namespace = typeof context.entity?.namespace === "string" ? context.entity.namespace : undefined;
+  const namespace =
+    typeof context.entity?.namespace === "string"
+      ? context.entity.namespace
+      : undefined;
   return (
     <ConnectionBrowser
       key={context.id}
@@ -143,11 +150,21 @@ function ConnectionBrowserBody({
     Record<string, unknown>
   >({});
   const [selectedQuery, setSelectedQuery] = useState<string>();
-  const { activeTab, tabs, selectTab } = useConnectionTools(descriptor.provider);
+  const { activeTab, tabs, selectTab } = useConnectionTools(
+    descriptor.provider,
+  );
   const profileOptions = useMemo(
     () => connectionProfileTargetOptions(descriptor, selectedOptions),
     [descriptor, selectedOptions],
   );
+  const { pathname, navigate } = useRouter();
+  const [prefill, setPrefill] = useState<{ sql: string; database: string }>();
+  const traceHref = (session?: string) => {
+    const search = new URLSearchParams(window.location.search);
+    if (session) search.set("traceSession", session);
+    else search.delete("traceSession");
+    return `${pathname}?${search}`;
+  };
   const hasTraceTab = descriptor.provider === "sqlserver";
   const profileQuery = selectedQuery ?? descriptor.defaultQuery;
   const profileAction =
@@ -172,7 +189,10 @@ function ConnectionBrowserBody({
         />
       ) : null}
       {activeTab === "logs" ? (
-        <ConnectionLogs connection={{ name: connectionName, namespace }} {...logs} />
+        <ConnectionLogs
+          connection={{ name: connectionName, namespace }}
+          {...logs}
+        />
       ) : null}
       <div hidden={activeTab !== "browser"}>
         <ConnectionQueryBrowser
@@ -180,14 +200,31 @@ function ConnectionBrowserBody({
           baseUrl={baseUrl}
           descriptor={descriptor}
           onOptionsChange={setSelectedOptions}
+          prefill={prefill}
           onQueryChange={setSelectedQuery}
         />
       </div>
-      {activeTab === "traces" && <ConnectionOtel id={id} name={connectionName} />}
+      {activeTab === "traces" && (
+        <ConnectionOtel id={id} name={connectionName} />
+      )}
       {hasTraceTab ? (
         <div hidden={activeTab !== "trace"}>
           <ConnectionTrace
             id={id}
+            client={logs.client}
+            visible={activeTab === "trace"}
+            selected={
+              new URLSearchParams(window.location.search).get("traceSession") ??
+              undefined
+            }
+            href={traceHref}
+            onSelect={(session) =>
+              navigate(traceHref(session), { replace: true })
+            }
+            onEditor={(sql, database) => {
+              setPrefill({ sql, database });
+              selectTab("browser");
+            }}
             defaultDatabase={
               typeof descriptor.initialOptions?.database === "string"
                 ? descriptor.initialOptions.database
@@ -234,13 +271,19 @@ function ConnectionLogs({
   connection,
   client,
   resultRenderer,
-}: ConnectionLogsView & { connection: { name: string; namespace: string | undefined } }) {
+}: ConnectionLogsView & {
+  connection: { name: string; namespace: string | undefined };
+}) {
   const profiles = useProfiles();
   if (profiles.isPending) {
     return <div className="text-sm text-muted-foreground">Loading logs…</div>;
   }
   if (profiles.isError) {
-    return <div role="alert" className="text-sm text-destructive">{profiles.error.message}</div>;
+    return (
+      <div role="alert" className="text-sm text-destructive">
+        {profiles.error.message}
+      </div>
+    );
   }
   const surfaceKey = connectionLogsSurface(profiles.data, connection);
   if (!surfaceKey) {
@@ -250,7 +293,13 @@ function ConnectionLogs({
       </div>
     );
   }
-  return <EntitySurface client={client} surfaceKey={surfaceKey} resultRenderer={resultRenderer} />;
+  return (
+    <EntitySurface
+      client={client}
+      surfaceKey={surfaceKey}
+      resultRenderer={resultRenderer}
+    />
+  );
 }
 
 export function connectionDetailHeaderRenderer(

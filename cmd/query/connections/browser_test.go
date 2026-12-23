@@ -212,6 +212,13 @@ func TestConnectionBrowserSeparatesMissingFromUnresolvableConnections(t *testing
 		return recorder
 	}
 
+	sqlServer := models.Connection{ID: uuid.New(), Name: "warehouse", Namespace: "example", Type: models.ConnectionTypeSQLServer, Password: "secret://search-credentials/password"}
+	if err := gdb.Create(&sqlServer).Error; err != nil {
+		t.Fatal(err)
+	}
+	if response := browse(sqlServer.ID.String()); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"provider":"sqlserver"`) {
+		t.Fatalf("recorded traces must be reachable without live credentials: %d %s", response.Code, response.Body.String())
+	}
 	got := map[string]any{}
 	for name, id := range map[string]string{"missing": uuid.NewString(), "unresolvable": stored.ID.String()} {
 		recorder := browse(id)

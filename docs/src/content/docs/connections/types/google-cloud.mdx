@@ -1,0 +1,68 @@
+---
+title: Google Cloud
+description: The google_cloud connection type, a service account key and project, the OAuth token source it builds and the client options it gives Google Cloud clients.
+sidebar:
+  label: Google Cloud
+  order: 12
+---
+
+A `google_cloud` connection holds a service account's JSON key, a default project and an optional endpoint. `GCPConnection` turns the key into an OAuth token source for a set of scopes. [GCS](/connections/types/gcs/), [KMS](/connections/types/kms/) and the GKE and CNRM forms of [Kubernetes](/connections/types/kubernetes/) embed it.
+
+## Fields
+
+| Field | YAML key | Meaning | Default |
+| --- | --- | --- | --- |
+| `ConnectionName` | `connection` | A stored record to fill the fields from | none |
+| `Endpoint` | `endpoint` | An API endpoint override, for an emulator | the Google endpoint |
+| `Credentials` | `credentials` | The service account JSON, a literal or a reference | none |
+| `SkipTLSVerify` | `skipTLSVerify` | Skips TLS verification | `false` |
+| `Project` | `project` | The default project for queries on this connection | none |
+
+A stored record keeps the service account JSON in `certificate`, the endpoint in `url` and the project in `properties.project`. In a Connection resource the same fields are `spec.gcp.certificate`, `endpoint` and `project`.
+
+## Example
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: prod-gcp
+  namespace: acme
+spec:
+  gcp:
+    project: acme-prod
+    certificate:
+      valueFrom:
+        secretKeyRef:
+          name: gcp-service-account
+          key: key.json
+```
+
+```go
+conn := connection.GCPConnection{ConnectionName: "connection://acme/prod-gcp"}
+if err := conn.HydrateConnection(ctx); err != nil {
+	return err
+}
+token, err := conn.Token(ctx, false, gcp.ScopeCloudPlatform)
+```
+
+## Authentication
+
+| Method | Behaviour |
+| --- | --- |
+| `TokenSource(ctx, scopes...)` | An `oauth2.TokenSource` for the service account key. It fails with `gcp connection "…" has no credentials` when there is no key |
+| `Token(ctx, freshToken, scopes...)` | One token for the scopes. A token is cached until five minutes before it expires, and `freshToken` bypasses the cache |
+| `ClientOptions(ctx, credentials, scopes...)` | The `cloud/gcp` client options: endpoint, TLS setting and a token source for `credentials`. With empty credentials the requests are unauthenticated |
+
+The connection has no ambient chain. A caller that wants application default credentials asks for them explicitly through `gcp.DefaultTokenSource` in `github.com/flanksource/commons-db/cloud/gcp`.
+
+## Used by
+
+The `bigquery` and `gcpcloudlogging` profile providers run against `google_cloud` connections.
+
+## Gotchas
+
+- **Unauthenticated by design.** `ClientOptions` returns unauthenticated options for empty credentials, which is what emulators expect. A real endpoint then answers with an authorization error and not a configuration error.
+- **The project comes with the connection.** Every Google Cloud client is scoped to a project, so `HydrateConnection` copies the record's `project` property when the caller set none.
+- **Credentials are `certificate` in a record.** A record that stores the key in `password` is not read.
+- **CLI login.** For a command that needs `gcloud`, `ExecConnections.GCP` writes the key to a file, activates the service account into an isolated config directory and sets `GOOGLE_APPLICATION_CREDENTIALS`.

@@ -91,7 +91,7 @@ function fetchBundle(pin) {
   try {
     const { packageManager } = JSON.parse(readFileSync(join(webDir, 'package.json'), 'utf8'));
     writeFileSync(join(temporary, 'package.json'), JSON.stringify({ private: true, packageManager, dependencies: { [packageName]: pin.version } }));
-    writeFileSync(join(temporary, 'pnpm-workspace.yaml'), `minimumReleaseAgeExclude:\n  - '${packageName}'\n`);
+    writeFileSync(join(temporary, 'pnpm-workspace.yaml'), `minimumReleaseAgeExclude:\n  - '@flanksource/*'\n`);
     run(pnpm, ['install', '--lockfile-only', '--ignore-scripts', ...registryArgs], temporary, registryEnv('pnpm'));
     // This isolated project has exactly one pinned dependency. pnpm checks this
     // locked tarball integrity when materializing the install.

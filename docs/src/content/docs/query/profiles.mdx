@@ -1,0 +1,171 @@
+---
+title: Specs and profiles
+description: The query.Profile spec — provider, query, parameters, templates, columns, aliases, row filters and limits — and the order in which the engine applies them.
+sidebar:
+  label: Specs and profiles
+  order: 2
+---
+
+import Figure from '../../../components/docs/Figure.astro';
+
+A `query.Profile` is a declarative, CEL-driven view over one provider. It is the same document whether you write it as YAML, store it in a profile store or build it in Go. `Profile.Validate` rejects an invalid profile before it executes: a bad column, a filter that cannot compile, a parameter that shadows a binding, an order with a misplaced unique column.
+
+```yaml
+profile: Kubernetes Pod Logs
+render: logs
+provider:
+  type: k8s
+  connection: connection://kubernetes
+limits:
+  pageSize: 500
+  maxPageSize: 500
+query: "kind={{.params.kind}} namespace={{.params.namespace}} name={{.params.name}}"
+processors:
+  - use: logs.dedupe
+params:
+  - name: namespace
+    type: string
+    required: true
+  - name: kind
+    type: enum
+    default: Deployment
+    options: [Pod, Deployment, StatefulSet, DaemonSet]
+  - name: name
+    type: string
+    required: true
+columns:
+  - name: timestamp
+    label: Time
+    type: datetime
+  - name: pod
+  - name: message
+```
+
+<Figure
+  name="query-pipeline"
+  width={1200}
+  caption="One execution of a profile. Parameters are resolved and rendered into the provider's request, and the provider's raw rows then pass through processors, aliases, row filters, columns and styles in that order."
+/>
+
+## Profile fields
+
+| YAML key | Meaning |
+| --- | --- |
+| `profile` | The profile's name. Cursors, errors and session records refer to it |
+| `imports` | Names of profiles merged left to right into this one before it runs. The stored profile is unchanged |
+| `namespace` | Scopes Kubernetes secret and configmap lookups and workload URLs used by inline connections. Empty uses the caller's namespace |
+| `icon` | An icon name the UI shows instead of the provider type's own mark |
+| `provider` | `type` (the registered kind), `connection` and `options`. See below |
+| `query` | The provider-native query: SQL, PromQL, LogQL, KQL, an HTTP path, a Kubernetes target selector. It may reference parameters |
+| `queryFile` | A file holding the query, relative to the profile's directory, for one too long to inline. Exclusive with `query` |
+| `search` | A structured search for `opensearch` and `opentelemetry`. Exclusive with `query` and `provider.options.search` |
+| `params` | The server-side parameters the profile accepts |
+| `columns` | The output columns, in display order. Empty uses the provider's raw row keys |
+| `labels` | Input label columns for the metric kinds, mapping a SQL column name to an upstream label or dimension |
+| `aliases` | Ordered CEL projections applied after processors. A later alias can read an earlier one |
+| `ignore` | Row fields removed after aliases are evaluated |
+| `filters` | Named row predicates evaluated after aliases. Hidden ones always apply |
+| `processors` | Post-query steps run in order on the raw rows. See [processors](/query/processors/) |
+| `context` | Named secondary queries whose result becomes a side object on the result |
+| `output` | The render targets: table, html, xlsx, json |
+| `render` | How a frontend presents the rows: `table` (default), `logs`, `traces`, `trace`, `top` or `timeseries` |
+| `spans` | Canonical span field mappings for `render: traces`. See [trace profiles](/query/traces/) |
+| `series` | Projects rows onto plottable series with `time`, `value`, `labels`, `metric`, `unit` and `label` |
+| `trace`, `top` | Declares the profile a live session. See [streaming](/query/streaming/) |
+| `limits` | `pageSize`, `maxPageSize` and `maxExportRows` |
+| `order` | The total order rows are returned in. See [filters, ordering and paging](/query/filters-paging/) |
+| `replay`, `reconcile` | How a result row is re-sent as an HTTP request, and the profile this one is habitually joined against |
+
+A profile cannot declare both `trace` and `top`. `render` defaults from the kind: `trace` and `top` profiles render as live views, and a profile with `series` renders as a timeseries.
+
+## Provider, connection and options
+
+`provider.type` is the registered kind. `provider.connection` is `connection://name` or a bare name, and the engine templates it with the resolved parameters before the provider runs. `provider.options` carries the provider's own settings. Every string in it, however deeply nested, is templated the same way, so `{{.params.x}}` works in any option. Each kind's page lists its options. A kind decodes `options` with a JSON round trip into its own struct, so option keys are the JSON names such as `logGroup` and `workspaceID`, and a key the kind does not know is ignored rather than rejected. A kind that implements `Validate` on its options struct also refuses invalid values before it reads anything.
+
+## Parameters
+
+A parameter is a server-side value validated and coerced against its declaration, then exposed as `params.<name>` to the query, the provider options and the connection.
+
+| YAML key | Meaning |
+| --- | --- |
+| `name` | The key. Referenced as `{{.params.<name>}}`, `$(.params.<name>)` or `{{index .params "<name>"}}` |
+| `label` | The human name for the filter bar. Defaults to `name` |
+| `type` | `string` (default), `number`, `boolean`, `date`, `datetime`, `duration`, `enum`, `identifier`, `list` or `labels` |
+| `role` | `filter` (default), `limit`, `offset`, `sort`, `order`, `time-from` or `time-to` |
+| `default` | Used when no value is supplied. A string default is rendered over the host's template values, and one that renders empty counts as no value |
+| `hidden` | The host sets the value through `default`. A supplied value is refused |
+| `options` | The allowed values. A value outside them is refused. For a `list`, leaving it empty asks the provider for distinct values |
+| `field` | The backend field a `list` selection or a time edge binds to. See [filters, ordering and paging](/query/filters-paging/) |
+| `required` | Execution fails when there is no value and no default |
+| `description` | The filter bar tooltip |
+| `template` | Rewrites the resolved value, replacing `{value}`, for example `{value}-api` |
+
+Coercion by type:
+
+- `date` and `datetime` accept absolute values and date math such as `now-1h`, and resolve to `2006-01-02` and RFC 3339 respectively. One paged walk resolves date math once, so a rolling window names the same rows on every page.
+- `duration` accepts forms such as `5s` and resolves to whole milliseconds. A value that is not a whole number of milliseconds is refused.
+- `number` and `boolean` parse strings. `enum` and `string` pass through, and `enum` is checked against `options`.
+- `identifier` names a SQL database, schema, table or column. It is quoted for the dialect and never bound as a value.
+- `list` and `labels` accept several values at once, comma-joined on the wire, with a leading `!` excluding a value. `params.<name>` holds the included values as a list.
+
+`role` assigns a parameter to a table control. `limit` and `offset` drive the pager, `sort` and `order` the column sort, and `time-from` and `time-to` form one date-range control. A parameter named like a native column filter key is refused, so it cannot shadow the binding.
+
+## Templates
+
+A query is rendered with the resolved parameters before the provider sees it. Every parameter a template references must have a value, because a missing key would otherwise reach the backend as `<no value>`.
+
+SQL kinds treat the references differently from the other kinds. They parse the statement and replace each direct, unquoted reference with a bound value, so write `WHERE name = {{.params.name}}` and never `'{{.params.name}}'`. A `list` parameter expands into separately bound values, and an `identifier` parameter is quoted for the dialect. SQL kinds support only direct references. For `clickhouse`, a `datetime` parameter without its own `template` is rendered as `2006-01-02 15:04:05.999999999` in UTC, since ClickHouse does not read RFC 3339.
+
+```yaml
+params:
+  - name: min_total
+    type: number
+    default: 100
+query: SELECT order_ref, total_cents FROM orders WHERE total_cents >= {{.params.min_total}}
+```
+
+## Columns
+
+A column declares one output field. With no `columns`, the provider's raw keys are the output.
+
+| YAML key | Meaning |
+| --- | --- |
+| `name` | The public row key and default header |
+| `source` | The provider row key copied into `name`. Cannot be combined with `cel` |
+| `label` | Overrides the header. Defaults to a prettified `name` |
+| `type` | `string`, `number`, `boolean`, `datetime`, `age`, `duration`, `bytes`, `status`, `health`, `uuid`, `key_value`, `key_values` or `json` |
+| `kind` | `timestamp` marks the column the date-range control uses. `tags` and `status` enable table behaviour beyond formatting |
+| `format` | A clicky format override. Unsupported values are refused |
+| `unit` | A display unit. Requires `type` `number`, `duration` or `bytes` |
+| `width` | A maximum display width in characters |
+| `cel` | A CEL expression computing the cell from the row. Cannot be combined with `source` or `jsonpath` |
+| `jsonpath` | A path rooted at the row, or at `source` when set. A `source` holding JSON text is parsed first. A path matching nothing yields null |
+| `filter` | Overrides how the column is filtered at the backend. See [filters, ordering and paging](/query/filters-paging/) |
+| `hidden` | Excludes the column from output but keeps it available to later CEL |
+| `computed` | The rows carry a value no backend field holds, so it is never filtered, sorted or looked up |
+| `style` | A CEL expression returning presentation classes. It affects rendering only, so an export carries the value without the styling |
+
+CEL expressions see the row as `row` and as `span`, and each row key is also a top-level variable. Because keys become variables, a key absent from a row is an undeclared reference, so the shipped profiles guard it: `has(row.severity) ? row.severity : "info"`.
+
+## Aliases and row filters
+
+`aliases` are ordered `name` and `cel` pairs evaluated after processors, and a later alias can read an earlier one. `ignore` then removes fields. `filters` are named row predicates evaluated after aliases and before columns:
+
+```yaml
+filters:
+  - name: health checks
+    hidden: true
+    exclude: true
+    fields:
+      path: '(row.message + "").contains("/healthz")'
+```
+
+A filter keeps the rows where every entry in `fields` is true, and `exclude: true` drops them instead. A hidden filter always applies. A filter that is not hidden is a quick filter for a UI to offer as a toggle, needs a `name`, and is never applied by the engine on its own. A predicate that errors or returns a non-boolean fails the execution instead of silently keeping or dropping the result.
+
+## Limits
+
+`limits` sets three caps, each defaulting when unset: `pageSize` (100) is the page returned when the caller names no size, `maxPageSize` (1000) is the largest page a caller may ask for, and `maxExportRows` (100,000) is where an all-row read stops. `Result.Truncated` reports that the ceiling or a source cap ended the read. These are not the query's own limit, which is a provider option such as `limit`.
+
+## Context queries
+
+`context` runs secondary queries after the main read and attaches each result to `Result.Context` under its name. Each entry has its own `provider` and `query` and sees the same parameters.

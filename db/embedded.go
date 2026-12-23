@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,12 +19,11 @@ import (
 
 // EmbeddedConfig configures StartEmbedded.
 type EmbeddedConfig struct {
-	// DataDir is the root for the data, runtime, and bin subdirectories.
+	// DataDir is the root for the data and runtime subdirectories.
 	// The caller owns this choice; StartEmbedded does not pick a default path.
 	DataDir string
 	// BinariesDir holds the extracted PostgreSQL binaries, one subdirectory per
-	// version. Defaults to DataDir/bin; set it to keep binaries on persistent
-	// disk when DataDir is RAM-backed.
+	// version. Defaults to $XDG_CACHE_HOME/embedded-postgres/bin.
 	BinariesDir string
 	// RAMDiskBytes is the size of the RAM-backed filesystem DataDir lives on,
 	// or zero when it is on disk. FastTesting caps WAL to a quarter of it.
@@ -61,19 +61,26 @@ func performanceDiagnosticStartParameters(enabled bool) map[string]string {
 	}
 }
 
+// PerformanceDiagnosticsError reports a running server that lacks a setting
+// PerformanceDiagnostics needs. Both settings only change with a restart or a
+// configuration reload, so callers can tell it from an incompatible server.
+type PerformanceDiagnosticsError struct {
+	Setting string
+}
+
+func (e *PerformanceDiagnosticsError) Error() string {
+	return fmt.Sprintf(
+		"PostgreSQL performance diagnostics require %s; update the server configuration and restart PostgreSQL",
+		e.Setting,
+	)
+}
+
 func validatePerformanceDiagnosticSettings(preloadedLibraries, trackIOTiming string) error {
-	foundStatementStats := false
-	for _, library := range strings.Split(preloadedLibraries, ",") {
-		if strings.TrimSpace(library) == "pg_stat_statements" {
-			foundStatementStats = true
-			break
-		}
-	}
-	if !foundStatementStats {
-		return errors.New("PostgreSQL performance diagnostics require shared_preload_libraries=pg_stat_statements; update the server configuration and restart PostgreSQL")
+	if !slices.Contains(splitPreloadLibraries(preloadedLibraries), statementStatsLibrary) {
+		return &PerformanceDiagnosticsError{Setting: "shared_preload_libraries=" + statementStatsLibrary}
 	}
 	if trackIOTiming != "on" {
-		return errors.New("PostgreSQL performance diagnostics require track_io_timing=on; update the server configuration and restart PostgreSQL")
+		return &PerformanceDiagnosticsError{Setting: "track_io_timing=on"}
 	}
 	return nil
 }

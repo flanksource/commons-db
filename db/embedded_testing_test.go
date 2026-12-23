@@ -13,17 +13,28 @@ var _ = Describe("fast embedded PostgreSQL settings", func() {
 	It("applies the documented embedded defaults", func() {
 		config := EmbeddedConfig{DataDir: "/srv/postgres"}
 
-		applyEmbeddedDefaults(&config)
+		applyEmbeddedDefaults(&config, "/srv/cache/embedded-postgres")
 
 		Expect(config).To(Equal(EmbeddedConfig{
 			DataDir:     "/srv/postgres",
-			BinariesDir: "/srv/postgres/bin",
+			BinariesDir: "/srv/cache/embedded-postgres/bin",
 			Database:    "postgres",
 			Username:    "postgres",
 			Password:    "postgres",
 		}))
 	})
 
+	It("shares versioned downloads without sharing cluster data", func() {
+		root := GinkgoT().TempDir()
+		GinkgoT().Setenv("XDG_CACHE_HOME", root)
+		for _, name := range []string{"one", "two"} {
+			runtime, err := newEmbeddedRuntime(EmbeddedConfig{DataDir: filepath.Join(root, name)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(runtime.cacheDir).To(Equal(filepath.Join(root, "embedded-postgres")))
+			Expect(runtime.config.BinariesDir).To(Equal(filepath.Join(root, "embedded-postgres", "bin")))
+			Expect(runtime.dataPath).To(Equal(filepath.Join(root, name, "data")))
+		}
+	})
 	It("defaults a fresh data directory to PostgreSQL 16", func() {
 		version, err := detectPGVersion(GinkgoT().TempDir())
 

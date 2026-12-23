@@ -1,0 +1,48 @@
+---
+title: SMB
+description: The smb connection type, a share on an SMB server with NTLM credentials, and the filesystem it provides.
+sidebar:
+  label: SMB
+  order: 16
+---
+
+An `smb` connection holds a server, a share and NTLM credentials. `SMBConnection.Filesystem` connects, mounts the share and returns an `fs.FilesystemRW` over it.
+
+## Fields
+
+| Field | YAML key | Meaning | Default |
+| --- | --- | --- | --- |
+| `ConnectionName` | `connection` | A stored record to fill the fields from | none |
+| `Domain` | `domain` | The server host name or address that is dialled | none |
+| `Port` | `port` | The SMB port | `445` |
+| `Share` | `share` | The share to mount | none |
+| `Username` | `username` | The login. Write `user@DOMAIN` to authenticate in a Windows domain | none |
+| `Password` | `password` | The password | none |
+
+The field called `domain` is the server that `Filesystem` dials, joined with the port. It is not the authentication domain. The authentication domain is the part of the username after an `@`.
+
+A stored record keeps the credentials in `username` and `password` and the port in `properties.port`. `Populate` reads the server from `properties.domain`, while `ToModel` and a Connection resource's `spec.smb.server` write it to `url`. A Connection resource's `spec.smb` has `server`, `username`, `password`, `port` and `share`.
+
+## Example
+
+```go
+smb := connection.SMBConnection{
+	ConnectionName: "connection://acme/file-server",
+	Share:          "reports",
+}
+filesystem, err := smb.Filesystem(ctx)
+if err != nil {
+	return err
+}
+defer filesystem.Close()
+```
+
+## Authentication
+
+The session authenticates with NTLM, using the username, the password and the domain taken from a `user@DOMAIN` username.
+
+## Gotchas
+
+- **`share` is not read from the record.** `Populate` reads the username, password, port and `domain` property from a record. Set `Share` on the connection you pass in.
+- **The record's server is `properties.domain`.** A Connection resource stores `spec.smb.server` in `url`, which `Populate` does not read. Set `Domain` on the connection yourself or add a `domain` property before calling `Filesystem`.
+- **Domain login.** Without `@DOMAIN` in the username the NTLM domain is empty.
