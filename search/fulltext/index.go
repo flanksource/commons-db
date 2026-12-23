@@ -298,15 +298,12 @@ func (i *Index) Search(ctx context.Context, q Query) ([]search.Hit, error) {
 		return i.searchPattern(ctx, q)
 	}
 	words := queryWords(q.Text)
-	if len(words) == 0 {
-		return []search.Hit{}, nil
-	}
 	ids, err := i.matchEvery(ctx, q, words)
 	if err != nil {
 		return nil, err
 	}
 	var degraded error
-	if len(ids) == 0 {
+	if len(ids) == 0 && len(words) != 0 {
 		if ids, degraded, err = i.matchNearest(ctx, q, words); err != nil {
 			return nil, err
 		}
@@ -322,6 +319,10 @@ func (i *Index) Search(ctx context.Context, q Query) ([]search.Hit, error) {
 }
 
 func (i *Index) matchEvery(ctx context.Context, q Query, words []string) ([]int64, error) {
+	named, err := i.named(ctx, q)
+	if err != nil || len(words) == 0 {
+		return named, err
+	}
 	groups := make([][]string, len(words))
 	for at, word := range words {
 		groups[at] = []string{word}
@@ -330,7 +331,7 @@ func (i *Index) matchEvery(ctx context.Context, q Query, words []string) ([]int6
 	if err != nil {
 		return nil, err
 	}
-	named, parts, err := i.containing(ctx, q)
+	parts, err := i.containing(ctx, q, words)
 	if err != nil {
 		return nil, err
 	}
