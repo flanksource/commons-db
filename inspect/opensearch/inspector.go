@@ -373,9 +373,13 @@ func (i *Inspector) fieldFormats(ctx context.Context, inspected string, names []
 	if len(names) == 0 {
 		return nil, fmt.Errorf("named fields are required to inspect OpenSearch mapping formats")
 	}
+	patterns := make([]string, len(names))
+	for n, name := range names {
+		patterns[n] = fieldPathPattern(name)
+	}
 	response, err := i.send(ctx, "field mapping", func() (*opensearchapi.Response, error) {
 		return i.client.Indices.GetFieldMapping(
-			names,
+			patterns,
 			i.client.Indices.GetFieldMapping.WithContext(ctx),
 			i.client.Indices.GetFieldMapping.WithIndex(inspected),
 			i.client.Indices.GetFieldMapping.WithIgnoreUnavailable(true),
@@ -424,6 +428,20 @@ func (i *Inspector) fieldFormats(ctx context.Context, inspected string, names []
 		}
 	}
 	return formats, nil
+}
+
+// fieldPathPattern names a field in a URL path, with a wildcard for each
+// character that would end or split the segment. Escaping is not an option: the
+// client writes names into the path as they are, and drops an escaped path when
+// the cluster address has a path of its own. A pattern can match other fields
+// too, so callers must look their field up by its full name.
+func fieldPathPattern(name string) string {
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune("/?#%,", r) {
+			return '*'
+		}
+		return r
+	}, name)
 }
 
 // containerTypes indexes the fields that hold other fields by how they are

@@ -42,12 +42,17 @@ var _ = Describe("EncodeTimeBound", func() {
 		Expect(err).To(MatchError(ContainSubstring("requires timeFieldFormat")))
 	})
 
-	It("refuses a date field that also declares an epoch unit", func() {
-		_, err := EncodeTimeBound(instant,
-			Search{TimeField: "@timestamp", TimeFieldFormat: TimeFieldFormatEpochMillis},
-			&TimeFieldMapping{Type: "date"})
-		Expect(err).To(MatchError(ContainSubstring("must not set timeFieldFormat")))
-	})
+	DescribeTable("encodes a date field from its mapping, whatever epoch unit the search declares",
+		func(mapping TimeFieldMapping, expected any) {
+			value, err := EncodeTimeBound(instant,
+				Search{TimeField: "@timestamp", TimeFieldFormat: TimeFieldFormatEpochMillis}, &mapping)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(value).To(Equal(expected))
+		},
+		Entry("date", TimeFieldMapping{Type: "date"}, "2026-04-19T11:30:15.5Z"),
+		Entry("date_nanos", TimeFieldMapping{Type: "date_nanos"}, "2026-04-19T11:30:15.5Z"),
+		Entry("date stored as epoch seconds", TimeFieldMapping{Type: "date", Format: "epoch_second"}, int64(1776598215)),
+	)
 
 	It("refuses a field whose mapping cannot hold an instant at all", func() {
 		_, err := EncodeTimeBound(instant, Search{TimeField: "@timestamp"}, &TimeFieldMapping{Type: "keyword"})
