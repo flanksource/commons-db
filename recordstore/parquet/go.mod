@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/apache/arrow-go/v18 v18.5.2
-	github.com/flanksource/commons-db v0.1.150
+	github.com/flanksource/commons-db v0.1.151
 	github.com/flanksource/commons-db/recordstore v0.1.150
 	github.com/onsi/ginkgo/v2 v2.33.1
 	github.com/onsi/gomega v1.44.0
@@ -69,7 +69,7 @@ require (
 	github.com/erikgeiser/coninput v0.0.0-20211004153227-1c3628e74d0f // indirect
 	github.com/exaring/otelpgx v0.11.1 // indirect
 	github.com/fergusstrange/embedded-postgres v1.34.0 // indirect
-	github.com/flanksource/clicky v1.21.136 // indirect
+	github.com/flanksource/clicky v1.21.139-0.20261224063640-2a2d4c80327b // indirect
 	github.com/flanksource/commons v1.65.0 // indirect
 	github.com/flanksource/gomplate/v4 v4.0.15 // indirect
 	github.com/flanksource/is-healthy v1.0.93 // indirect
