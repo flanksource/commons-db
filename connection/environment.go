@@ -66,7 +66,7 @@ func saveConfig(cwd string, configTemplate *textTemplate.Template, view any) (co
 	configPath = fmt.Sprintf("%s/credentials", dirPath)
 	logger.Tracef("Creating temporary credentials file")
 
-	file, err := os.Create(configPath)
+	file, err := os.OpenFile(configPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return configPath, fmt.Errorf("create credentials file: %w", pathErrorCause(err))
 	}

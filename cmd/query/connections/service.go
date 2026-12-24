@@ -14,6 +14,7 @@ import (
 	"github.com/flanksource/commons-db/cmd/query/localfiles"
 	"github.com/flanksource/commons-db/cmd/query/secretcatalog"
 	dbconnection "github.com/flanksource/commons-db/connection"
+	"github.com/flanksource/commons-db/connection/plugin"
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/observability"
@@ -54,9 +55,13 @@ type Options struct {
 	// service's, and an unset Kube that context's local Kubernetes client.
 	Secrets   *secretcatalog.Options
 	KEKStatus func(context.Context) KEKStatus
+	// Plugins add connection types from executables. Nil when the host has them
+	// off, as one serving several tenants must: a plugin resolves as the host.
+	Plugins *plugin.Registry
 }
 
 type Service struct {
+	plugins    *plugin.Registry
 	database   DatabaseProvider
 	context    ContextProvider
 	decodeBody BodyDecoder
@@ -88,6 +93,7 @@ func New(options Options) (*Service, error) {
 		database: options.Database, context: options.Context,
 		decodeBody: options.DecodeBody, profiles: options.Profiles, virtual: options.Virtual,
 		policy: options.Policy, secrets: options.Secrets, kekStatus: options.KEKStatus,
+		plugins: options.Plugins,
 		browser: newConnectionBrowserHandler("", options.Context(), http.NotFoundHandler()),
 	}, nil
 }
@@ -181,7 +187,11 @@ func (s *Service) List(options ListOptions) ([]*models.Connection, error) {
 			return nil, err
 		}
 	}
-	return s.withVirtual(stored, options)
+	listed, err := s.withVirtual(stored, options)
+	if err != nil {
+		return nil, err
+	}
+	return s.withPlugins(listed, options), nil
 }
 
 func (s *Service) Get(id string) (*models.Connection, error) {
@@ -366,6 +376,9 @@ func lookupConnection(ctx dbcontext.Context, provider VirtualConnectionProvider,
 }
 
 func (s *Service) findConnection(id string) (*models.Connection, error) {
+	if connection, err := s.pluginConnection(id); err != nil || connection != nil {
+		return connection, err
+	}
 	db, err := s.optionalStore()
 	if err != nil {
 		return nil, err

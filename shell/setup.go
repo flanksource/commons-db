@@ -6,6 +6,7 @@ import (
 	"os"
 	osExec "os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -415,6 +416,7 @@ func defaultCommandDir(exec Exec) (string, error) {
 func prepareEnvironment(ctx context.Context, exec *Exec) (*commandContext, func() error, error) {
 	result := commandContext{
 		extra: make(map[string]any),
+		envs:  slices.Clone(exec.PublicEnv),
 	}
 
 	for _, env := range exec.EnvVars {

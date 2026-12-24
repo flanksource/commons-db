@@ -98,6 +98,9 @@ func (s *Service) ResolveReference(reference string) (*models.Connection, error)
 		return s.Get(reference)
 	}
 	reference = strings.TrimPrefix(reference, "connection://")
+	if _, ok := s.plugins.Owns("connection://" + reference); ok {
+		return s.Get("connection://" + reference)
+	}
 	namespace, name, qualified := strings.Cut(reference, "/")
 	if !qualified {
 		name = namespace

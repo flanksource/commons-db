@@ -7,10 +7,14 @@ import (
 	"errors"
 	"io"
 	"iter"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/providers/internal/providerkit"
+	"github.com/flanksource/commons-db/types"
 )
 
 type stderrKey struct{}
@@ -37,6 +41,37 @@ func WithStderr(ctx context.Context, writer io.Writer) context.Context {
 func stderrFrom(ctx context.Context) io.Writer {
 	writer, _ := ctx.Value(stderrKey{}).(io.Writer)
 	return writer
+}
+
+type environmentKey struct{}
+
+// Environment is what a host sets for a command beside the profile's own
+// variables, which win.
+type Environment struct {
+	Vars map[string]string
+	// Sensitive are the credentials in Vars. A variable holding one is redacted
+	// like the profile's own; the command may print any other.
+	Sensitive []string
+}
+
+// WithEnvironment sets environment for the commands ctx runs.
+func WithEnvironment(ctx context.Context, environment Environment) context.Context {
+	return ctx.WithValue(environmentKey{}, environment)
+}
+
+// given adds the host's variables to the options.
+func (o *ExecOptions) given(ctx context.Context) {
+	environment, _ := ctx.Value(environmentKey{}).(Environment)
+	var secret []types.EnvVar
+	for _, name := range slices.Sorted(maps.Keys(environment.Vars)) {
+		value := environment.Vars[name]
+		if slices.ContainsFunc(environment.Sensitive, func(s string) bool { return s != "" && strings.Contains(value, s) }) {
+			secret = append(secret, types.EnvVar{Name: name, ValueStatic: value})
+			continue
+		}
+		o.public = append(o.public, name+"="+value)
+	}
+	o.Env = append(secret, o.Env...)
 }
 
 func (execProvider) PagesForRequest(ctx context.Context, req query.ProviderRequest, page query.PageRequest) (iter.Seq2[query.Page, error], bool) {

@@ -341,6 +341,41 @@ spec:
 		})
 	})
 
+	Describe("with variables of the host's", func() {
+		runGiven := func(given execprovider.Environment, options map[string]any) ([]query.Row, error) {
+			result, err := query.Execute(execprovider.WithEnvironment(context.New(), given), query.Profile{
+				Name: "exec-environment-test", Provider: query.ProviderConfig{Type: "exec", Options: options}})
+			if err != nil {
+				return nil, err
+			}
+			return result.Rows, nil
+		}
+		printing := map[string]any{"command": "sh", "args": []string{"-c", `printf '{"site":"%s"}' "$SITE"`}}
+
+		It("sets them, and lets the command print one that is no secret", func() {
+			rows, err := runGiven(execprovider.Environment{Vars: map[string]string{"SITE": "qa-example"}}, printing)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(rows).To(Equal([]query.Row{{"site": "qa-example"}}))
+		})
+
+		DescribeTable("refuses output holding a secret", func(value string) {
+			_, err := runGiven(execprovider.Environment{Vars: map[string]string{"SITE": value}, Sensitive: []string{"hunter2-example"}}, printing)
+			Expect(err).To(MatchError(And(ContainSubstring("redacted by the shell runner"), Not(ContainSubstring("hunter2")))))
+		},
+			Entry("that is the variable", "hunter2-example"),
+			Entry("that is part of it", "db://ada:hunter2-example@db.example"),
+		)
+
+		It("prefers them to the environment's, and the profile's to them", func() {
+			GinkgoT().Setenv("SITE", "from-the-environment")
+			rows, err := runGiven(execprovider.Environment{Vars: map[string]string{"SITE": "given", "OWN": "given"}}, map[string]any{
+				"command": "sh", "passthroughEnv": []string{"SITE"}, "env": []map[string]any{{"name": "OWN", "value": "the-profile"}},
+				"args": []string{"-c", `test "$SITE" = given && test "$OWN" = the-profile && printf '{"ok":true}'`}})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(rows).To(Equal([]query.Row{{"ok": true}}))
+		})
+	})
+
 	It("refuses invalid options before running anything", func() {
 		_, err := run(map[string]any{"command": "touch", "args": []string{"commons-db-exec-must-not-exist"}, "format": "yaml"})
 		Expect(err).To(MatchError(ContainSubstring("unsupported exec format")))
