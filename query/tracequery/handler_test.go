@@ -19,7 +19,10 @@ var _ = Describe("trace HTTP handler", func() {
 		request, err := ParseRequest(values)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(request).To(Equal(Request{MinSpans: 2, Services: Modes{"checkout": Include}}))
-		for _, query := range []string{"minSpans=oops", "unknown=value", "limit=1&limit=2", "services=invalid"} {
+		values, err = url.ParseQuery("and=" + url.QueryEscape(`[{"statuses":{"error":"include"},"minDuration":"1s"}]`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ParseRequest(values)).To(Equal(Request{And: []SpanFilter{{Statuses: Modes{"error": Include}, MinDuration: "1s"}}}))
+		for _, query := range []string{"and=%5B%7B%22service%22:1%7D%5D", "minSpans=oops", "unknown=value", "limit=1&limit=2", "services=invalid"} {
 			values, err := url.ParseQuery(query)
 			Expect(err).NotTo(HaveOccurred())
 			_, err = ParseRequest(values)
@@ -51,6 +54,11 @@ var _ = Describe("trace HTTP handler", func() {
 		var result SearchResult
 		Expect(json.Unmarshal(response.Body.Bytes(), &result)).To(Succeed())
 		Expect(result.Traces).To(HaveExactElements(And(HaveField("TraceID", "trace-a"), HaveField("SpanCount", 2), HaveField("Errors", 1))))
+
+		response = serve("/traces?__lookup=filters&__lookup_filter=operations&__lookup_q=CHI", http.Header{})
+		Expect(response.Code).To(Equal(http.StatusOK), response.Body.String())
+		Expect(response.Body.String()).To(MatchJSON(`{"filters":{"operations":{"multi":true,"options":{"child":{"kind":"text","plain":"child","text":"child"}},"counts":{"child":1},"total":1}},"refreshAfterMs":60000}`))
+		Expect(serve("/traces?__lookup=filters&__lookup_filter=nonsense", http.Header{}).Code).To(Equal(http.StatusBadRequest))
 
 		response = serve("/traces/trace-a", http.Header{})
 		Expect(response.Code).To(Equal(http.StatusOK), response.Body.String())

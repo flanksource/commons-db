@@ -1,6 +1,7 @@
 package tracequery
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,7 +27,8 @@ const handlerTimeout = 30 * time.Second
 // Handler serves service's traces of source relative to where it is mounted
 // (behind http.StripPrefix): GET / searches with the query parameters
 // ParseRequest reads, and GET /{traceId} opens one trace. An Accept of
-// application/schema+json returns the Request schema instead.
+// application/schema+json returns the Request schema instead, and clicky's
+// ?__lookup=filters&__lookup_filter=<name> the values that filter offers.
 func Handler(service Service, source string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -42,6 +44,11 @@ func Handler(service Service, source string) http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		lookup, isLookup, err := parseLookup(values)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		request, err := ParseRequest(values)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -51,7 +58,10 @@ func Handler(service Service, source string) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), handlerTimeout)
 		defer cancel()
 		var result any
-		if id := strings.Trim(r.URL.Path, "/"); id == "" {
+		id := strings.Trim(r.URL.Path, "/")
+		if id == "" && isLookup {
+			result, err = service.Lookup(ctx, request, lookup)
+		} else if id == "" {
 			result, err = service.Search(ctx, request)
 		} else {
 			result, err = service.Trace(ctx, request, id)
@@ -79,8 +89,25 @@ func Handler(service Service, source string) http.Handler {
 	})
 }
 
+// parseLookup takes the lookup parameters out of values: clicky's own, and
+// __group for the span filter the looked-up one belongs to.
+func parseLookup(values url.Values) (lookup Lookup, isLookup bool, err error) {
+	isLookup = values.Get("__lookup") == "filters"
+	lookup = Lookup{Filter: values.Get("__lookup_filter"), Query: values.Get("__lookup_q")}
+	if group := values.Get("__group"); group != "" {
+		if lookup.Group, err = strconv.Atoi(group); err != nil {
+			err = fmt.Errorf("__group: %w", err)
+		}
+	}
+	for _, name := range []string{"__lookup", "__lookup_filter", "__lookup_q", "__group"} {
+		values.Del(name)
+	}
+	return lookup, isLookup, err
+}
+
 // ParseRequest reads a Request from query parameters named by its JSON
-// fields, each given once: integers as numbers and Modes as a JSON object.
+// fields, each given once: integers as numbers, Modes as a JSON object and And as
+// a JSON array.
 func ParseRequest(values url.Values) (Request, error) {
 	schema := rpc.SchemaForStruct(Request{})
 	body := map[string]any{}
@@ -97,6 +124,10 @@ func ParseRequest(values url.Values) (Request, error) {
 			var modes map[string]string
 			err = json.Unmarshal([]byte(items[0]), &modes)
 			body[key] = modes
+		case "array":
+			var filters []map[string]any
+			err = json.Unmarshal([]byte(items[0]), &filters)
+			body[key] = filters
 		default:
 			body[key] = items[0]
 		}
@@ -109,7 +140,9 @@ func ParseRequest(values url.Values) (Request, error) {
 		return Request{}, err
 	}
 	var request Request
-	err = json.Unmarshal(data, &request)
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	err = decoder.Decode(&request)
 	return request, err
 }
 

@@ -47,15 +47,17 @@ var _ = Describe("OpenSearch trace browser integration", func() {
 			}
 			var body map[string]any
 			Expect(json.NewDecoder(r.Body).Decode(&body)).To(Succeed())
-			if aggs, ok := body["aggregations"].(map[string]any); ok {
-				value := "trace-example"
-				if aggs["__clicky_values"].(map[string]any)["terms"].(map[string]any)["field"] == "service_name" {
-					value = "checkout"
-				}
+			if _, ok := body["aggregations"]; ok {
 				Expect(json.NewEncoder(w).Encode(map[string]any{"aggregations": map[string]any{
-					"__clicky_values": map[string]any{"buckets": []any{map[string]any{"key": value, "doc_count": 2}}},
+					"__clicky_values": map[string]any{"buckets": []any{map[string]any{"key": "trace-example", "doc_count": 2}}},
 					"__clicky_total":  map[string]any{"value": 1},
 				}})).To(Succeed())
+				return
+			}
+			if body["collapse"] != nil {
+				Expect(json.NewEncoder(w).Encode(map[string]any{"hits": map[string]any{"hits": []any{
+					map[string]any{"_index": "otel-traces-example", "_id": "child", "sort": []any{at.UnixMilli(), "trace-example"}},
+				}}})).To(Succeed())
 				return
 			}
 			hits := []any{}

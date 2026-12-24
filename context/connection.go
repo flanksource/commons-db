@@ -2,6 +2,7 @@ package context
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -141,6 +142,16 @@ func (ctx Context) ConnectionCacheIdentity(connectionString string) (string, err
 		return "", fmt.Errorf("connection %q not found", connectionString)
 	}
 	return fmt.Sprintf("%s:connection:%s:%d", scope, connection.ID, connection.UpdatedAt.UnixNano()), nil
+}
+
+// ConnectionFingerprint identifies what a connection reaches and as whom,
+// without revealing its credentials.
+func ConnectionFingerprint(connection models.Connection) string {
+	encoded, err := json.Marshal([]any{connection.ID, connection.Type, connection.URL, connection.Username, connection.Password, connection.Certificate, connection.Properties, connection.InsecureTLS})
+	if err != nil {
+		panic(fmt.Sprintf("encode connection fingerprint: %v", err))
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
 // FindConnectionByURL retrieves a connection from the given connection string.

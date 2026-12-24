@@ -1,11 +1,13 @@
 package query
 
 import (
+	stdcontext "context"
 	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/flanksource/commons-db/connection"
 	"github.com/flanksource/commons-db/context"
@@ -108,6 +110,9 @@ type ParameterizedQuery struct {
 type FilterOption struct {
 	Value string
 	Count int64
+	// Newest is when the newest span holding Value started, set by a lookup
+	// with FilterValueScope.Newest.
+	Newest time.Time
 }
 
 type InspectionOptions struct {
@@ -139,9 +144,23 @@ type FilterValueScope struct {
 	// Latest orders the values by their newest span instead of by count, reads
 	// them past the cache, and fails a lookup the backend answered only in part.
 	Latest bool
+	// Newest pages through the values in Latest's order from this offset, without
+	// counting their spans or saying how many values there are.
+	Newest *int
+	// CountOnly asks how many values there are and returns none.
+	CountOnly bool
+	// Few says Where selects few spans, so their values are cheap to collect.
+	Few bool
 	// Where narrows the lookup by a condition on document fields, beside the
 	// profile's search and filters.
 	Where *esdsl.Condition
+	// CacheAs names, for the cache, what the time window and the conditions
+	// stand for: "the last 30m" is one question however its bounds move. The
+	// lookup is then cached for a time set by how long it takes.
+	CacheAs string
+	// Within is a condition beside Where that takes a request of its own to
+	// find, so it is only found when the values are not cached.
+	Within func(stdcontext.Context) (*esdsl.Condition, error) `json:"-"`
 }
 
 // ProviderRequest is the resolved input handed to a Provider by the engine.

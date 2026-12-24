@@ -211,16 +211,11 @@ func (h *HTTPConnection) Hydrate(ctx ConnectionContext, namespace string) (*HTTP
 }
 
 func (h HTTPConnection) Transport() netHTTP.RoundTripper {
-	rt := &httpConnectionRoundTripper{
-		HTTPConnection: h,
-		Base:           &netHTTP.Transport{},
-	}
-	return rt
+	return &httpConnectionRoundTripper{HTTPConnection: h}
 }
 
 type httpConnectionRoundTripper struct {
 	HTTPConnection
-	Base netHTTP.RoundTripper
 }
 
 func (rt *httpConnectionRoundTripper) RoundTrip(req *netHTTP.Request) (*netHTTP.Response, error) {
@@ -232,20 +227,9 @@ func (rt *httpConnectionRoundTripper) RoundTrip(req *netHTTP.Request) (*netHTTP.
 	if proxy != nil {
 		return conn.roundTripAPIServerProxy(proxy, req)
 	}
-	base := rt.Base
-	if !conn.TLS.IsEmpty() {
-		transport, ok := base.(*netHTTP.Transport)
-		if !ok {
-			return nil, fmt.Errorf("cannot configure TLS on transport %T", base)
-		}
-		tlsConfig, err := conn.TLS.TLSClientConfig()
-		if err != nil {
-			return nil, err
-		}
-		transport = transport.Clone()
-		transport.TLSClientConfig = tlsConfig
-		transport.TLSHandshakeTimeout = conn.TLS.HandshakeTimeout
-		base = transport
+	var base netHTTP.RoundTripper
+	if base, err = conn.TLS.pooledTransport(); err != nil {
+		return nil, err
 	}
 	if !conn.HTTPBasicAuth.IsEmpty() {
 		req.SetBasicAuth(conn.HTTPBasicAuth.GetUsername(), conn.HTTPBasicAuth.GetPassword())

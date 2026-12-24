@@ -310,7 +310,7 @@ func withBrowserConnection(ctx dbcontext.Context, conn *models.Connection) dbcon
 			return next(ctx, ref)
 		}
 		return nil, nil
-	})
+	}).WithConnectionCacheScope(ctx.ConnectionCacheScope() + "/" + dbcontext.ConnectionFingerprint(*conn))
 }
 
 // openSearchDirect reports whether a searcher is built straight from this

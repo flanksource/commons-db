@@ -22,22 +22,25 @@ func (DocumentFormat) JSONSchema() map[string]any {
 
 type Span = span.Span
 
+// Request searches for traces with a span that meets the services, operations,
+// statuses, attributes and durations here all at once, and one for each of And.
 type Request struct {
 	Source      string         `json:"source" clicky:"title=Source,required"`
 	Run         string         `json:"run,omitempty" clicky:"title=Run,desc=Optional recorded run ID"`
 	Index       string         `json:"index,omitempty" clicky:"title=Index,desc=OpenSearch index pattern (default otel-traces-*)"`
 	Format      DocumentFormat `json:"format,omitempty" clicky:"title=Document format"`
-	Services    Modes          `json:"services,omitempty" clicky:"title=Services,desc=Services a trace's spans run in: each included or excluded"`
-	Operations  Modes          `json:"operations,omitempty" clicky:"title=Root operations,desc=A trace's root operation: each included or excluded"`
-	Statuses    Modes          `json:"statuses,omitempty" clicky:"title=Statuses,desc=error (a span failed) or ok: each included or excluded"`
-	Attributes  Modes          `json:"attributes,omitempty" clicky:"title=Attributes,desc=Span or resource attributes of any span: key, key=value or key=prefix*, each included or excluded"`
+	Services    Modes          `json:"services,omitempty" clicky:"title=Services,desc=The span's service: each included or excluded"`
+	Operations  Modes          `json:"operations,omitempty" clicky:"title=Operations,desc=The span's operation: each included or excluded"`
+	Statuses    Modes          `json:"statuses,omitempty" clicky:"title=Statuses,desc=error or ok: each included or excluded"`
+	Attributes  Modes          `json:"attributes,omitempty" clicky:"title=Attributes,desc=Span or resource attributes: key, key=value or a value with * wildcards, each included or excluded"`
+	And         []SpanFilter   `json:"and,omitempty" clicky:"title=And another span,desc=More filters, each met by a span of the trace: the same one as the others or another"`
 	MinSpans    int            `json:"minSpans,omitempty" clicky:"title=Minimum spans,desc=Traces of at least this many spans"`
 	TraceID     string         `json:"traceId,omitempty" clicky:"title=Trace ID"`
 	Lookback    string         `json:"lookback,omitempty" clicky:"title=Lookback,desc=Duration such as 15m or 24h; used when From is empty"`
 	From        string         `json:"from,omitempty" clicky:"title=From,desc=Inclusive RFC3339 timestamp"`
 	Until       string         `json:"until,omitempty" clicky:"title=Until,desc=Exclusive RFC3339 timestamp"`
-	MinDuration string         `json:"minDuration,omitempty" clicky:"title=Minimum trace duration,desc=Duration such as 100ms or 2s"`
-	MaxDuration string         `json:"maxDuration,omitempty" clicky:"title=Maximum trace duration,desc=Duration such as 100ms or 2s"`
+	MinDuration string         `json:"minDuration,omitempty" clicky:"title=Minimum span duration,desc=Duration such as 100ms or 2s"`
+	MaxDuration string         `json:"maxDuration,omitempty" clicky:"title=Maximum span duration,desc=Duration such as 100ms or 2s"`
 	Limit       int            `json:"limit,omitempty" clicky:"title=Trace limit,desc=Maximum traces (1 to 1000); spans of a trace stay together"`
 	Offset      int            `json:"offset,omitempty" clicky:"title=Trace offset,desc=Matching traces to skip, newest first, before the limit applies"`
 }
@@ -68,42 +71,24 @@ type Summary struct {
 type SearchResult struct {
 	Traces []Summary `json:"traces"`
 	Total  int       `json:"total"`
-	// Services are those of the spans in the window and of the traces read.
-	Services []string `json:"services"`
-	// RootOperations count the traces in the window that pass every filter
-	// but the operation and span-count ones, by root operation.
-	RootOperations []OperationStats `json:"rootOperations"`
-	// Attributes suggest values of those traces' root spans, most frequent first.
-	Attributes []AttributeCount `json:"attributes"`
-	// Truncated is set when the search stopped at its span limit, so older
-	// candidate traces were never checked and the result may miss them.
+	// TotalIsMinimum is set when at least Total traces match, as the search
+	// stopped once its page was full.
+	TotalIsMinimum bool `json:"totalIsMinimum,omitempty"`
+	// Truncated is set when the search left out traces the page asked for.
 	Truncated *Truncation `json:"truncated,omitempty"`
 }
 
-// Truncation is how far a search got before its span limit.
+// Truncation is how far a search got.
 type Truncation struct {
-	// SpanLimit is the most spans loaded for one search.
+	// SpanLimit is the most spans read for one search, zero when it stopped
+	// before reading any.
 	SpanLimit int `json:"spanLimit"`
-	// CheckedTraces of CandidateTraces, newest first, had their spans checked.
+	// CheckedTraces of CandidateTraces, newest first, were read or checked. The
+	// two are equal when there are more candidates than could be counted.
 	CheckedTraces   int `json:"checkedTraces"`
 	CandidateTraces int `json:"candidateTraces"`
 }
 
-// OperationStats are the traces of one root operation.
-type OperationStats struct {
-	Operation string `json:"operation"`
-	Count     int    `json:"count"`
-	// SingleSpan is set when every one of them is a single span.
-	SingleSpan bool    `json:"singleSpan,omitempty"`
-	P50Ms      float64 `json:"p50Ms"`
-	P95Ms      float64 `json:"p95Ms"`
-}
-
-// AttributeCount is how many traces' root spans carry key=value.
-type AttributeCount struct {
-	Value string `json:"value"`
-	Count int    `json:"count"`
-}
 type Detail struct {
 	Summary        Summary  `json:"summary"`
 	Spans          []Span   `json:"spans"`
@@ -130,7 +115,7 @@ type Service struct {
 	// of reading every span: it returns the summary of every trace, whole across
 	// all of the host's stores, with a span starting in r's window (InWindow's
 	// meaning, not start/end overlap). Read is then called only with o.IDs, to
-	// check the any-span attribute filter against the traces that pass the rest.
+	// check the span filters.
 	Summaries func(ctx context.Context, r Request) ([]TraceSummary, error)
 }
 

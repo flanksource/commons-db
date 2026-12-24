@@ -1,8 +1,11 @@
 package providers
 
 import (
+	"cmp"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/logs/opensearch"
@@ -90,14 +93,17 @@ type openSearchValuesSource struct {
 	Index  string
 	Body   map[string]any
 	Latest string
+	// clock is the unit Latest is stored in.
+	clock layout.Field
 }
 
 // scope applies the document-field condition and newest-first order of a span
 // lookup, which its layout or options resolved.
 func (s *openSearchValuesSource) scope(lookup query.FilterValueSearch, options OpenTelemetryOptions) error {
-	if lookup.Latest {
+	if lookup.Latest || lookup.Newest != nil {
 		s.Latest = options.DateField
 		if options.Layout != nil {
+			s.clock = options.Layout.Fields["timestamp"]
 			var err error
 			if s.Latest, err = options.Layout.SourceField("timestamp"); err != nil {
 				return err
@@ -123,6 +129,14 @@ func lookupCanonicalFilterValues(ctx context.Context, searcher *opensearch.Searc
 	canonical := lookup.Binding.Field
 	if lookup.Binding.Nested != "" {
 		return nil, nil, fmt.Errorf("canonical value lookups resolve nested attributes from the span layout, not the column binding")
+	}
+	// "attributes" and "resource" stand for the names of the attributes a
+	// nested list holds.
+	for _, list := range resolved.Nested {
+		if canonical+"." == list.Prefix {
+			lookup.Binding.Field, lookup.Binding.Nested = list.Key, list.Path
+			return lookupOpenSearchFilterValues(ctx, searcher, source, lookup)
+		}
 	}
 	target, err := resolved.SourceTarget(canonical)
 	if err != nil {
@@ -168,13 +182,16 @@ func lookupCanonicalFilterValues(ctx context.Context, searcher *opensearch.Searc
 // the filter options a bound column offers.
 func lookupOpenSearchFilterValues(ctx context.Context, searcher *opensearch.Searcher, source openSearchValuesSource, lookup query.FilterValueSearch) ([]query.FilterOption, *query.Total, error) {
 	binding := lookup.Binding
+	if lookup.Newest != nil {
+		return newestOpenSearchFilterValues(ctx, searcher, source, lookup)
+	}
 	result, err := searcher.DistinctValues(ctx, opensearch.ValuesRequest{
 		Index:  source.Index,
 		Field:  binding.Field,
 		Search: lookup.Search,
 		Limit:  lookup.Limit,
 		Body:   source.Body,
-		Latest: source.Latest,
+		Latest: source.Latest, Few: lookup.Few, CountOnly: lookup.CountOnly,
 		// A nested field's values live in entries the parent document does not
 		// carry, so the lookup has to descend the same way the filter does — and
 		// pin the same entry, or it would offer the values of every other tag as
@@ -196,4 +213,47 @@ func lookupOpenSearchFilterValues(ctx context.Context, searcher *opensearch.Sear
 	// approximately past its precision threshold. Reporting it as inexact is
 	// what stops an estimate being rendered as a count.
 	return options, &query.Total{Value: int64(result.Total)}, nil
+}
+
+func newestOpenSearchFilterValues(ctx context.Context, searcher *opensearch.Searcher, source openSearchValuesSource, lookup query.FilterValueSearch) ([]query.FilterOption, *query.Total, error) {
+	if lookup.Binding.Nested != "" || lookup.Search != "" {
+		return nil, nil, fmt.Errorf("the newest values of %s cannot be searched or read from a nested field", lookup.Binding.Field)
+	}
+	result, err := searcher.NewestValues(ctx, opensearch.NewestRequest{
+		Index: source.Index, Field: lookup.Binding.Field, Latest: source.Latest, Body: source.Body,
+		Offset: *lookup.Newest, Size: lookup.Limit,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if result.Incomplete != "" {
+		return nil, nil, fmt.Errorf("the newest values of %s would be missing some: %s", lookup.Binding.Field, result.Incomplete)
+	}
+	options := make([]query.FilterOption, len(result.Values))
+	for index, value := range result.Values {
+		newest, err := epochTime(source.clock, value.Latest)
+		if err != nil {
+			return nil, nil, fmt.Errorf("the newest %s: %w", lookup.Binding.Field, err)
+		}
+		options[index] = query.FilterOption{Value: value.Value, Newest: newest}
+	}
+	return options, nil, nil
+}
+
+// epochTime reads the sort key of a time field: a date sorts as milliseconds
+// and date_nanos as nanoseconds, whatever its format, and a number as its unit.
+func epochTime(clock layout.Field, key any) (time.Time, error) {
+	number, err := strconv.ParseInt(fmt.Sprint(key), 10, 64)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("sort key %v of %s is not a time", key, clock.Source)
+	}
+	unit := cmp.Or(clock.Unit, "ms")
+	if clock.Type == "date_nanos" {
+		unit = "ns"
+	}
+	scale, ok := map[string]time.Duration{"s": time.Second, "ms": time.Millisecond, "us": time.Microsecond, "ns": 1}[unit]
+	if !ok {
+		return time.Time{}, fmt.Errorf("unknown time unit %q of %s", unit, clock.Source)
+	}
+	return time.Unix(0, number*int64(scale)).UTC(), nil
 }

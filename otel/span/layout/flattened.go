@@ -75,8 +75,8 @@ func (f Field) queryField() string {
 
 // AttributeCondition is op on attribute key of a span or of its resource, in
 // source fields: one clause per place the layout holds attributes.<key> or
-// resource.<key>, any of which may match. OpExists takes no values, OpTerm and
-// OpPrefix one, and OpTerms one or more. It fails when neither scope resolves,
+// resource.<key>, any of which may match. OpExists takes no values, OpTerm,
+// OpPrefix and OpWildcard one, and OpTerms one or more. It fails when neither scope resolves,
 // or when a value condition would land on a field that is not an exact keyword.
 func (d Definition) AttributeCondition(key string, op esdsl.Operator, values ...string) (esdsl.Condition, error) {
 	if err := attributeOperands(op, values); err != nil {
@@ -101,11 +101,11 @@ func (d Definition) AttributeCondition(key string, op esdsl.Operator, values ...
 }
 
 func attributeOperands(op esdsl.Operator, values []string) error {
-	want := map[esdsl.Operator]string{esdsl.OpExists: "no values", esdsl.OpTerm: "one value", esdsl.OpPrefix: "one value", esdsl.OpTerms: "values"}[op]
+	want := map[esdsl.Operator]string{esdsl.OpExists: "no values", esdsl.OpTerm: "one value", esdsl.OpPrefix: "one value", esdsl.OpWildcard: "one value", esdsl.OpTerms: "values"}[op]
 	switch {
 	case want == "":
 		return fmt.Errorf("operator %q has no attribute condition", op)
-	case op == esdsl.OpExists && len(values) > 0, (op == esdsl.OpTerm || op == esdsl.OpPrefix) && len(values) != 1, op == esdsl.OpTerms && len(values) == 0:
+	case op == esdsl.OpExists && len(values) > 0, (op == esdsl.OpTerm || op == esdsl.OpPrefix || op == esdsl.OpWildcard) && len(values) != 1, op == esdsl.OpTerms && len(values) == 0:
 		return fmt.Errorf("operator %q takes %s, not %d", op, want, len(values))
 	}
 	return nil

@@ -11,15 +11,7 @@ func addBrowserTracePaths(spec *rpc.OpenAPISpec) {
 	}
 	for suffix, response := range map[string]*rpc.OpenAPISchema{"": rpc.SchemaForStruct(tracequery.SearchResult{}), "/{traceId}": rpc.SchemaForStruct(tracequery.Detail{})} {
 		params := []rpc.OpenAPIParameter{{Name: "id", In: "path", Required: true, Schema: &rpc.OpenAPISchema{Type: "string"}}}
-		for name, schema := range rpc.SchemaForStruct(tracequery.Request{}).Properties {
-			if name == "source" || name == "run" {
-				continue
-			}
-			if schema.Type == "object" {
-				schema = &rpc.OpenAPISchema{Type: "string", Description: "JSON object mapping values to include or exclude"}
-			}
-			params = append(params, rpc.OpenAPIParameter{Name: name, In: "query", Schema: schema})
-		}
+		params = append(params, tracequery.QueryParameters(suffix == "", "source", "run")...)
 		if suffix != "" {
 			params = append(params, rpc.OpenAPIParameter{Name: "traceId", In: "path", Required: true, Schema: &rpc.OpenAPISchema{Type: "string"}})
 		}

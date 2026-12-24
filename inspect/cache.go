@@ -29,6 +29,23 @@ type CachePolicy struct {
 	FillTimeout     time.Duration
 	MaxEntries      int
 	MaxWeight       int
+	// Cost, when set, ties an entry's life to how long it took to load.
+	Cost *CostPolicy
+}
+
+// CostPolicy keeps a value for as long as it was expensive to load.
+type CostPolicy struct {
+	// Fresh times the last load is how long a value is fresh, within the
+	// policy's InitialFreshFor and MaximumFreshFor.
+	Fresh int
+	// Stale times that is how much longer it is served while it is loaded
+	// again, up to MaximumStaleFor. A reader after that waits for the load.
+	Stale           int
+	MaximumStaleFor time.Duration
+	// Timeout times the last load is how long the next may take, within
+	// MinimumTimeout and MaximumTimeout. The first is given FillTimeout.
+	Timeout                        int
+	MinimumTimeout, MaximumTimeout time.Duration
 }
 
 type CacheClass string
@@ -43,6 +60,15 @@ const (
 	CacheClassOpenSearchLatestIndex CacheClass = "opensearch-latest-index"
 	CacheClassCardinality           CacheClass = "column-cardinality"
 	CacheClassFilterValues          CacheClass = "filter-values"
+	// CacheClassTraceValues is what the filters of a trace search offer over a
+	// window that moves with the clock.
+	CacheClassTraceValues CacheClass = "trace-values"
+)
+
+// The bounds on how long the values a trace search's filters offer are fresh.
+const (
+	PropertyTraceValuesMinFresh = "trace.values.fresh.min"
+	PropertyTraceValuesMaxFresh = "trace.values.fresh.max"
 )
 
 // PropertyOpenSearchInspectTTL is how long a resolved newest index is trusted
@@ -87,6 +113,13 @@ func Policy(class CacheClass) CachePolicy {
 			Name: string(class), InitialFreshFor: 24 * time.Hour, MaximumFreshFor: 7 * 24 * time.Hour,
 			FillTimeout: DefaultFillTimeout, MaxEntries: 4_096, MaxWeight: 100_000,
 		}
+	case CacheClassTraceValues:
+		minimum := properties.Duration(30*time.Second, PropertyTraceValuesMinFresh)
+		return CachePolicy{
+			Name: string(class), InitialFreshFor: minimum, MaximumFreshFor: max(minimum, properties.Duration(30*time.Minute, PropertyTraceValuesMaxFresh)),
+			FillTimeout: 30 * time.Second, MaxEntries: 1_024, MaxWeight: 200_000,
+			Cost: &CostPolicy{Fresh: 60, Stale: 4, MaximumStaleFor: 2 * time.Hour, Timeout: 4, MinimumTimeout: 10 * time.Second, MaximumTimeout: time.Minute},
+		}
 	default:
 		panic("unknown inspection cache class " + class)
 	}
@@ -105,6 +138,8 @@ type CacheMetadata struct {
 	AgeMS              int64      `json:"ageMs"`
 	RetryAfterMS       int64      `json:"retryAfterMs,omitempty"`
 	UnchangedRefreshes int        `json:"unchangedRefreshes,omitempty"`
+	// LoadMS is how long the last load took, whether or not it succeeded.
+	LoadMS int64 `json:"loadMs,omitempty"`
 }
 
 type Result[T any] struct {
@@ -139,6 +174,7 @@ type memoEntry[T any] struct {
 	lastRefreshError   string
 	unchangedRefreshes int
 	failures           int
+	loadTook           time.Duration
 	weight             int
 	element            *list.Element
 }
@@ -290,9 +326,9 @@ func (m *Memo[T]) get(ctx context.Context, options GetOptions[T]) (Result[T], er
 
 	m.mu.Lock()
 	entry := m.entries[options.Key]
-	if entry != nil {
+	now := m.now()
+	if entry != nil && !entry.tooStale(m.policy, now) {
 		m.lru.MoveToFront(entry.element)
-		now := m.now()
 		if !now.Before(entry.freshUntil) && !now.Before(entry.nextAttemptAt) {
 			m.startLocked(ctx, flightKey{key: options.Key, generation: m.generations[options.Key]}, false, options.Load)
 		}
@@ -340,7 +376,7 @@ func (m *Memo[T]) runFill(
 	flight *memoFlight[T],
 	load func(context.Context) (T, error),
 ) {
-	ctx, cancel := context.WithTimeout(parent, m.policy.FillTimeout)
+	ctx, cancel := context.WithTimeout(parent, m.fillTimeout(identifier.key))
 	defer cancel()
 	started := m.now()
 	value, err := load(ctx)
@@ -359,6 +395,9 @@ func (m *Memo[T]) runFill(
 	delete(m.flights, identifier)
 	if err != nil {
 		m.recordFailureLocked(identifier, finished, err, flight.manual)
+		if entry := m.entries[identifier.key]; entry != nil {
+			entry.loadTook = finished.Sub(started)
+		}
 		if entry := m.entries[identifier.key]; entry != nil {
 			flight.result = m.resultLocked(identifier.key, entry, finished)
 		} else if !m.hasFlightLocked(identifier.key) {
@@ -387,7 +426,7 @@ func (m *Memo[T]) runFill(
 	entry := &memoEntry[T]{
 		value: value, fingerprint: fingerprint, loadedAt: finished,
 		freshUntil: finished.Add(freshFor), lastChangedAt: lastChangedAt,
-		lastAttemptAt: finished, unchangedRefreshes: unchangedRefreshes,
+		lastAttemptAt: finished, unchangedRefreshes: unchangedRefreshes, loadTook: finished.Sub(started),
 		weight: max(1, m.weight(value)),
 	}
 	m.storeLocked(identifier.key, entry)
@@ -440,8 +479,8 @@ func (m *Memo[T]) resultLocked(key string, entry *memoEntry[T], now time.Time) R
 		Refreshing: m.flights[flightKey{key: key, generation: m.generations[key]}] != nil,
 		LoadedAt:   entry.loadedAt, FreshUntil: entry.freshUntil,
 		LastChangedAt: entry.lastChangedAt, UnchangedRefreshes: entry.unchangedRefreshes,
-		LastRefreshError: entry.lastRefreshError,
-		AgeMS:            max(int64(0), now.Sub(entry.loadedAt).Milliseconds()),
+		LastRefreshError: entry.lastRefreshError, LoadMS: entry.loadTook.Milliseconds(),
+		AgeMS: max(int64(0), now.Sub(entry.loadedAt).Milliseconds()),
 	}
 	if !lastAttempt.IsZero() {
 		metadata.LastRefreshAttempt = &lastAttempt
@@ -510,7 +549,28 @@ func waitForFlight[T any](ctx context.Context, flight *memoFlight[T]) (Result[T]
 	}
 }
 
+// tooStale reports whether the entry is past being served while it reloads.
+func (e *memoEntry[T]) tooStale(policy CachePolicy, now time.Time) bool {
+	if policy.Cost == nil {
+		return false
+	}
+	return !now.Before(e.freshUntil.Add(min(e.freshUntil.Sub(e.loadedAt)*time.Duration(policy.Cost.Stale), policy.Cost.MaximumStaleFor)))
+}
+
+func (m *Memo[T]) fillTimeout(key string) time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entry, cost := m.entries[key], m.policy.Cost
+	if cost == nil || entry == nil {
+		return m.policy.FillTimeout
+	}
+	return min(max(entry.loadTook*time.Duration(cost.Timeout), cost.MinimumTimeout), cost.MaximumTimeout)
+}
+
 func adaptiveFreshFor(policy CachePolicy, elapsed time.Duration, unchangedRefreshes int) time.Duration {
+	if policy.Cost != nil {
+		return min(max(elapsed*time.Duration(policy.Cost.Fresh), policy.InitialFreshFor), policy.MaximumFreshFor)
+	}
 	costMultiplier := time.Duration(1)
 	if elapsed > 5*time.Second {
 		costMultiplier = 4

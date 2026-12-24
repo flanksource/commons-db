@@ -1,7 +1,6 @@
 package tracequery
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -25,17 +24,6 @@ func duration(value string) (float64, error) {
 }
 
 func (r Request) validate() error {
-	min, err := duration(r.MinDuration)
-	if err != nil {
-		return err
-	}
-	max, err := duration(r.MaxDuration)
-	if err != nil {
-		return err
-	}
-	if r.MaxDuration != "" && max < min {
-		return fmt.Errorf("maximum duration must be at least minimum duration")
-	}
 	if r.Limit < 0 || r.Limit > 1000 {
 		return fmt.Errorf("trace limit must be between 1 and 1000")
 	}
@@ -45,9 +33,13 @@ func (r Request) validate() error {
 	if r.Offset < 0 {
 		return fmt.Errorf("trace offset must not be negative")
 	}
-	anyValue := func(string) error { return nil }
-	if err := errors.Join(r.Services.validate("service", anyValue), r.Operations.validate("operation", anyValue), r.Statuses.validate("status", validStatus), r.Attributes.validate("attribute", validAttribute)); err != nil {
-		return err
+	if len(r.And) > maxExtraFilters {
+		return fmt.Errorf("a search takes at most %d more span filters", maxExtraFilters)
+	}
+	for _, filter := range append([]SpanFilter{r.own()}, r.And...) {
+		if err := filter.validate(); err != nil {
+			return err
+		}
 	}
 	if r.Format != "" && r.Format != "flat" && r.Format != "jaeger" {
 		return fmt.Errorf("format must be flat or jaeger")
@@ -99,24 +91,15 @@ func InWindow(span Span, r Request) bool {
 	return r.TraceID == "" || r.TraceID == span.TraceID
 }
 
-// passes reports whether a trace passes every filter but the root operation,
-// span-count and any-span attribute ones, which the root operation counts leave
-// out or need the trace's spans.
-func (r Request) passes(summary Summary, min, max float64) bool {
-	return summary.DurationMs >= min && (r.MaxDuration == "" || summary.DurationMs <= max) &&
-		r.Services.pass(func(service string) bool { return slices.Contains(summary.Services, service) }) &&
-		r.Statuses.pass(func(status string) bool { return (status == "error") == (summary.Errors > 0) })
-}
-
-// Search filters whole traces with a span in the window: by their duration,
-// services, status, any span's attributes, root operation and span count.
+// Search is the traces with a span in the window for each of r's filters, and
+// at least r.MinSpans spans.
 func Search(spans []Span, r Request) (SearchResult, error) {
 	if err := r.validate(); err != nil {
-		return emptyResult(), err
+		return SearchResult{Traces: []Summary{}}, err
 	}
 	grouped, err := groups(spans)
 	if err != nil {
-		return emptyResult(), err
+		return SearchResult{Traces: []Summary{}}, err
 	}
 	summaries := []TraceSummary{}
 	for _, trace := range grouped {
@@ -124,76 +107,16 @@ func Search(spans []Span, r Request) (SearchResult, error) {
 			summaries = append(summaries, MergeSummary(TraceSummary{}, trace...))
 		}
 	}
-	// The spans are already in memory, so the attribute filter checks them all.
-	return searchSummaries(summaries, r, func(ids []string) (map[string][]Span, error) {
-		result := map[string][]Span{}
-		for _, id := range ids {
-			result[id] = grouped[id]
-		}
-		return result, nil
-	}, 0)
+	// The spans are already in memory, so the filters check them all.
+	return searchSummaries(summaries, r, func(ids []string) (map[string][]Span, error) { return grouped, nil }, 0)
 }
 
-func emptyResult() SearchResult {
-	return SearchResult{Traces: []Summary{}, Services: []string{}, RootOperations: []OperationStats{}, Attributes: []AttributeCount{}}
-}
-
-// spanLoader returns the spans of the traces ids, keyed by trace ID.
-type spanLoader func(ids []string) (map[string][]Span, error)
-
-// searchSummaries is a search over the summaries of the traces with a span in
-// r's window, shared by the in-memory and the summary-backed search. It loads
-// spans only for the any-span attribute filter, at most spanLimit of them when
-// positive (see filterAttributes).
-func searchSummaries(summaries []TraceSummary, r Request, load spanLoader, spanLimit int) (SearchResult, error) {
-	result := emptyResult()
-	if err := r.validate(); err != nil {
-		return result, err
+// limit is the page size, 100 when the request names none.
+func (r Request) limit() int {
+	if r.Limit == 0 {
+		return 100
 	}
-	minMs, _ := duration(r.MinDuration)
-	maxMs, _ := duration(r.MaxDuration)
-	services := map[string]bool{}
-	candidates := []TraceSummary{}
-	for _, trace := range summaries {
-		for _, service := range trace.Services {
-			services[service] = true
-		}
-		if r.passes(trace.Summary(), minMs, maxMs) {
-			candidates = append(candidates, trace)
-		}
-	}
-	candidates, truncated, err := r.filterAttributes(candidates, load, spanLimit)
-	if err != nil {
-		return result, err
-	}
-	result.Truncated = truncated
-	facets := newFacets()
-	for _, trace := range candidates {
-		summary := trace.Summary()
-		facets.add(trace)
-		if summary.SpanCount >= r.MinSpans && r.Operations.pass(func(operation string) bool { return operation == summary.Operation }) {
-			result.Traces = append(result.Traces, summary)
-		}
-	}
-	result.RootOperations, result.Attributes = facets.operations(), facets.attributes()
-	slices.SortFunc(result.Traces, func(a, b Summary) int {
-		if cmp := b.StartedAt.Compare(a.StartedAt); cmp != 0 {
-			return cmp
-		}
-		return strings.Compare(a.TraceID, b.TraceID)
-	})
-	result.Total = len(result.Traces)
-	limit := r.Limit
-	if limit == 0 {
-		limit = 100
-	}
-	start := min(r.Offset, len(result.Traces))
-	result.Traces = result.Traces[start:min(start+limit, len(result.Traces))]
-	for key := range services {
-		result.Services = append(result.Services, key)
-	}
-	slices.Sort(result.Services)
-	return result, nil
+	return r.Limit
 }
 
 func Trace(spans []Span, id string) (Detail, error) {

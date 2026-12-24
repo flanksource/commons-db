@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -63,8 +64,10 @@ func openSearchTailOrder(req query.ProviderRequest, opts OpenSearchOptions) (que
 // openSearchTailSettings is what the options say about how to tail, already
 // parsed.
 type openSearchTailSettings struct {
-	poll time.Duration
-	lag  time.Duration
+	// batch is how many hits one request asks for; zero is openSearchTailBatch.
+	batch int
+	poll  time.Duration
+	lag   time.Duration
 	// untilCaughtUp ends the read at the first short poll, so it reads what
 	// the index holds and returns rather than waiting for more.
 	untilCaughtUp bool
@@ -185,7 +188,8 @@ func (w openSearchWalk) tail(
 	// profile as caught up and drain its backfill one interval at a time. It
 	// does not depend on the position, so building once answers it for the whole
 	// tail.
-	probe, err := w.build(openSearchPage{size: openSearchTailBatch})
+	batch := cmp.Or(settings.batch, openSearchTailBatch)
+	probe, err := w.build(openSearchPage{size: batch})
 	if err != nil {
 		return err
 	}
@@ -193,7 +197,7 @@ func (w openSearchWalk) tail(
 
 	after := req.Position.Keys
 	for {
-		hits, err := w.search(ctx, openSearchPage{size: openSearchTailBatch, after: after})
+		hits, err := w.search(ctx, openSearchPage{size: batch, after: after})
 		if err != nil {
 			// Stopping a tail is how every tail ends, and the read failure that
 			// cancellation raises is that stop rather than a fault. The error is
