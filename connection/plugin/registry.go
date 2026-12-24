@@ -1,0 +1,357 @@
+package plugin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/flanksource/commons-db/connection/crd"
+	dbcontext "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/models"
+)
+
+const (
+	defaultIdle    = 5 * time.Minute
+	defaultTimeout = time.Minute
+	// maxPages bounds a plugin whose list never ends.
+	maxPages = 1000
+)
+
+type Options struct {
+	// Binaries are the plugins to use, normally Discover(DefaultSearchPath()).
+	Binaries []Binary
+	// Host names this program to its plugins.
+	Host string
+	// Idle is how long an unused plugin keeps running; 0 is five minutes.
+	Idle time.Duration
+	// Timeout bounds each request; 0 is one minute.
+	Timeout time.Duration
+}
+
+// Registry is the connection types a host's plugins add. It starts a plugin
+// when it is first asked something of its type, and is safe for concurrent
+// use. A nil Registry has no plugins, as a host that turns them off does.
+type Registry struct {
+	binaries []Binary
+	clients  map[string]*client
+
+	mu     sync.Mutex
+	leases map[leaseKey]struct{}
+}
+
+type leaseKey struct{ typ, id string }
+
+func Open(options Options) *Registry {
+	if options.Idle == 0 {
+		options.Idle = defaultIdle
+	}
+	if options.Timeout == 0 {
+		options.Timeout = defaultTimeout
+	}
+	registry := &Registry{binaries: slices.Clone(options.Binaries), clients: map[string]*client{}, leases: map[leaseKey]struct{}{}}
+	for _, binary := range options.Binaries {
+		if binary.Problem == "" {
+			registry.clients[binary.Type] = newClient(binary, options)
+		}
+	}
+	return registry
+}
+
+// Binaries are the plugins found, including those with a Problem.
+func (r *Registry) Binaries() []Binary {
+	if r == nil {
+		return nil
+	}
+	return slices.Clone(r.binaries)
+}
+
+// Types are the connection types the plugins add.
+func (r *Registry) Types() []string {
+	if r == nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(r.clients))
+}
+
+// Owns reports whether reference is of a type a plugin adds.
+func (r *Registry) Owns(reference string) (Reference, bool) {
+	parsed, ok := ParseReference(reference)
+	return parsed, ok && slices.Contains(r.Types(), parsed.Type)
+}
+
+// Info is what the plugin for typ says of it.
+func (r *Registry) Info(ctx context.Context, typ string) (Info, error) {
+	client, err := r.client(typ)
+	if err != nil {
+		return Info{}, err
+	}
+	return client.describe(ctx)
+}
+
+// List is every connection of typ that request keeps.
+func (r *Registry) List(ctx context.Context, typ string, request ListRequest) ([]Entry, error) {
+	client, err := r.client(typ)
+	if err != nil {
+		return nil, err
+	}
+	var entries []Entry
+	for range maxPages {
+		var page ListResponse
+		if err := client.call(ctx, MethodList, request, &page); err != nil {
+			return nil, err
+		}
+		entries = append(entries, page.Items...)
+		if page.Next == "" {
+			return entries, nil
+		}
+		request.Cursor = page.Next
+	}
+	return nil, fmt.Errorf("%s: its list has more than %d pages", client.binary.Path, maxPages)
+}
+
+// Describe is the connection reference names, without its credentials.
+func (r *Registry) Describe(ctx context.Context, reference Reference) (Entry, error) {
+	var entry Entry
+	err := r.call(ctx, reference.Type, MethodDescribe, ReferenceRequest{Ref: reference.String()}, &entry)
+	return entry, err
+}
+
+// Resolve is the connection reference names, with its credentials. A lease on
+// it is released by Close.
+func (r *Registry) Resolve(ctx context.Context, reference Reference) (*models.Connection, error) {
+	var resolved Resolved
+	if err := r.call(ctx, reference.Type, MethodResolve, ReferenceRequest{Ref: reference.String()}, &resolved); err != nil {
+		return nil, err
+	}
+	r.track(reference.Type, resolved.Lease)
+	return model(reference, resolved)
+}
+
+// Request mints a short-lived credential. The caller releases its lease; one
+// it does not is released by Close.
+func (r *Registry) Request(ctx context.Context, request CredentialRequest) (*models.Connection, *Lease, error) {
+	reference, ok := ParseReference(request.Ref)
+	if !ok {
+		return nil, nil, fmt.Errorf("%q is not a connection://<type>/<name>[/<child>] reference", request.Ref)
+	}
+	if err := r.requires(ctx, reference.Type, CapabilityTemporary); err != nil {
+		return nil, nil, err
+	}
+	var resolved Resolved
+	if err := r.call(ctx, reference.Type, MethodRequest, request, &resolved); err != nil {
+		return nil, nil, err
+	}
+	if resolved.Lease == nil || resolved.Lease.ExpiresAt.IsZero() {
+		return nil, nil, fmt.Errorf("%s: its temporary credential for %s has no expiry", r.clients[reference.Type].binary.Path, reference)
+	}
+	r.track(reference.Type, resolved.Lease)
+	connection, err := model(reference, resolved)
+	return connection, resolved.Lease, err
+}
+
+// Inject is what a command needs to use the connection request names.
+func (r *Registry) Inject(ctx context.Context, request InjectRequest) (Injection, error) {
+	reference, ok := ParseReference(request.Ref)
+	if !ok {
+		return Injection{}, fmt.Errorf("%q is not a connection://<type>/<name>[/<child>] reference", request.Ref)
+	}
+	if err := r.requires(ctx, reference.Type, CapabilityInject); err != nil {
+		return Injection{}, err
+	}
+	var injection Injection
+	err := r.call(ctx, reference.Type, MethodInject, request, &injection)
+	return injection, err
+}
+
+// Renew extends a lease on a connection of typ.
+func (r *Registry) Renew(ctx context.Context, typ, id string) (Lease, error) {
+	var lease Lease
+	err := r.call(ctx, typ, MethodRenew, LeaseRequest{ID: id}, &lease)
+	return lease, err
+}
+
+// Release ends a lease on a connection of typ.
+func (r *Registry) Release(ctx context.Context, typ, id string) error {
+	if err := r.call(ctx, typ, MethodRelease, LeaseRequest{ID: id}, nil); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.leases, leaseKey{typ, id})
+	return nil
+}
+
+// Close releases every lease still held and stops the plugins.
+func (r *Registry) Close(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	leases := slices.Collect(maps.Keys(r.leases))
+	r.mu.Unlock()
+	var problems []error
+	for _, lease := range leases {
+		if err := r.Release(ctx, lease.typ, lease.id); err != nil {
+			problems = append(problems, fmt.Errorf("release %s lease: %w", lease.typ, err))
+		}
+	}
+	for _, client := range r.clients {
+		problems = append(problems, client.process.Close())
+	}
+	return errors.Join(problems...)
+}
+
+// Attach makes ctx resolve the plugins' references, passing every other one to
+// the resolver ctx already had. A reference both can answer is an error naming
+// the stored connection, rather than one hiding the other.
+func (r *Registry) Attach(ctx dbcontext.Context) dbcontext.Context {
+	if len(r.Types()) == 0 {
+		return ctx
+	}
+	next := ctx.ConnectionResolver()
+	return ctx.WithConnectionResolver(func(ctx dbcontext.Context, reference string) (*models.Connection, error) {
+		parsed, owned := r.Owns(reference)
+		if !owned {
+			if next == nil {
+				return nil, nil
+			}
+			return next(ctx, reference)
+		}
+		if next != nil {
+			stored, err := next(ctx, reference)
+			if err != nil {
+				return nil, err
+			}
+			if stored != nil && stores(stored, parsed) {
+				return nil, fmt.Errorf("%s names both a stored connection (%s) and one from %s: rename the stored connection", reference, stored.Source, r.clients[parsed.Type].binary.Path)
+			}
+		}
+		return r.Resolve(ctx, parsed)
+	})
+}
+
+// stores reports whether stored is itself named reference. A store also
+// answers connection://<ns>/<name> with a connection of no namespace, which
+// only shares the name.
+func stores(stored *models.Connection, reference Reference) bool {
+	if reference.Child == "" {
+		return stored.Namespace == reference.Type && stored.Name == reference.Name
+	}
+	return stored.Type == reference.Type && stored.Namespace == reference.Name && stored.Name == reference.Child
+}
+
+// Missing explains a reference nothing answers whose first part may be a type
+// no plugin was found for; nil when a plugin was.
+func (r *Registry) Missing(reference string) error {
+	parsed, ok := ParseReference(reference)
+	if !ok || slices.Contains(r.Types(), parsed.Type) {
+		return nil
+	}
+	for _, binary := range r.Binaries() {
+		if binary.Type == parsed.Type {
+			return fmt.Errorf("%s: %s", binary.Path, binary.Problem)
+		}
+	}
+	return fmt.Errorf("connection %s was not found: nothing is stored under that name, and there is no %s%s executable in %s or $PATH", reference, prefix, parsed.Type, DirVariable)
+}
+
+func (r *Registry) client(typ string) (*client, error) {
+	if r != nil {
+		if client, ok := r.clients[typ]; ok {
+			return client, nil
+		}
+	}
+	if err := r.Missing(Reference{Type: typ, Name: "*"}.String()); err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("no plugin adds connection type %q", typ)
+}
+
+func (r *Registry) call(ctx context.Context, typ, method string, params, result any) error {
+	client, err := r.client(typ)
+	if err != nil {
+		return err
+	}
+	return client.call(ctx, method, params, result)
+}
+
+func (r *Registry) requires(ctx context.Context, typ string, capability Capability) error {
+	info, err := r.Info(ctx, typ)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(info.Capabilities, capability) {
+		return Refuse(ReasonUnsupported, "%s connections do not support %q (they support: %s)", typ, capability, capabilities(info))
+	}
+	return nil
+}
+
+func capabilities(info Info) string {
+	if len(info.Capabilities) == 0 {
+		return "none"
+	}
+	names := make([]string, 0, len(info.Capabilities))
+	for _, capability := range info.Capabilities {
+		names = append(names, string(capability))
+	}
+	return strings.Join(names, ", ")
+}
+
+func (r *Registry) track(typ string, lease *Lease) {
+	if lease == nil || lease.ID == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.leases[leaseKey{typ, lease.ID}] = struct{}{}
+}
+
+// model is resolved as the rest of commons-db uses it. Its namespace and name
+// spell reference back, and its id, stable across runs, keeps what is cached
+// about one connection apart from another's.
+func model(reference Reference, resolved Resolved) (*models.Connection, error) {
+	connection, err := crd.ToModel(&crd.Connection{ObjectMeta: metav1.ObjectMeta{Name: reference.path(), Namespace: reference.Type}, Spec: resolved.Connection})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", reference, err)
+	}
+	identify(&connection, reference)
+	connection.UpdatedAt = resolved.UpdatedAt
+	if resolved.Lease != nil {
+		connection.ExpiresAt = &resolved.Lease.ExpiresAt
+	}
+	return &connection, nil
+}
+
+// Model is entry as a list of connections shows it.
+func (e Entry) Model() (*models.Connection, error) {
+	reference, ok := ParseReference(e.Ref)
+	if !ok {
+		return nil, fmt.Errorf("plugin connection %q has the reference %q, not connection://<type>/<name>", e.Name, e.Ref)
+	}
+	connection := &models.Connection{Name: reference.path(), Namespace: reference.Type, Type: e.Type, Properties: maps.Clone(e.Properties), UpdatedAt: e.UpdatedAt}
+	identify(connection, reference)
+	return connection, nil
+}
+
+// ReferenceOf is the reference of a connection a plugin answered; false for
+// any other connection.
+func ReferenceOf(connection *models.Connection) (Reference, bool) {
+	if !strings.HasPrefix(connection.Source, "plugin://") {
+		return Reference{}, false
+	}
+	return ParseReference(scheme + connection.Namespace + "/" + connection.Name)
+}
+
+func identify(connection *models.Connection, reference Reference) {
+	connection.ID = uuid.NewSHA1(uuid.NameSpaceURL, []byte(reference.String()))
+	connection.Source = "plugin://" + prefix + reference.Type
+	connection.Virtual, connection.ReadOnly = true, true
+}

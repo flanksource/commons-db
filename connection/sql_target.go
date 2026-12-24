@@ -47,31 +47,39 @@ func (t SQLTarget) String() string {
 //
 // NOTE: Must be run on a hydrated SQLConnection.
 func (s SQLConnection) Target() (SQLTarget, error) {
+	target, _, err := s.Login()
+	return target, err
+}
+
+// Login is Target and the password the driver logs in with.
+//
+// NOTE: Must be run on a hydrated SQLConnection.
+func (s SQLConnection) Login() (SQLTarget, string, error) {
 	dsn, err := s.connectionString()
 	if err != nil {
-		return SQLTarget{}, err
+		return SQLTarget{}, "", err
 	}
 	switch s.Type {
 	case "", models.ConnectionTypePostgres:
 		cfg, err := pgconn.ParseConfig(dsn)
 		if err != nil {
-			return SQLTarget{}, fmt.Errorf("invalid postgres connection string: %w", err)
+			return SQLTarget{}, "", fmt.Errorf("invalid postgres connection string: %w", err)
 		}
-		return SQLTarget{Host: cfg.Host, Port: strconv.Itoa(int(cfg.Port)), User: cfg.User, Database: cfg.Database}, nil
+		return SQLTarget{Host: cfg.Host, Port: strconv.Itoa(int(cfg.Port)), User: cfg.User, Database: cfg.Database}, cfg.Password, nil
 	case models.ConnectionTypeMySQL:
 		cfg, err := mysql.ParseDSN(dsn)
 		if err != nil {
-			return SQLTarget{}, fmt.Errorf("invalid mysql connection string: %w", err)
+			return SQLTarget{}, "", fmt.Errorf("invalid mysql connection string: %w", err)
 		}
 		host, port, err := net.SplitHostPort(cfg.Addr)
 		if err != nil {
 			host, port = cfg.Addr, ""
 		}
-		return SQLTarget{Host: host, Port: port, User: cfg.User, Database: cfg.DBName}, nil
+		return SQLTarget{Host: host, Port: port, User: cfg.User, Database: cfg.DBName}, cfg.Passwd, nil
 	case models.ConnectionTypeSQLServer:
 		cfg, err := msdsn.Parse(dsn)
 		if err != nil {
-			return SQLTarget{}, fmt.Errorf("invalid sqlserver connection string: %w", err)
+			return SQLTarget{}, "", fmt.Errorf("invalid sqlserver connection string: %w", err)
 		}
 		host := cfg.Host
 		if cfg.Instance != "" {
@@ -81,11 +89,11 @@ func (s SQLConnection) Target() (SQLTarget, error) {
 		if cfg.Port != 0 {
 			target.Port = strconv.FormatUint(cfg.Port, 10)
 		}
-		return target, nil
+		return target, cfg.Password, nil
 	case models.ConnectionTypeClickHouse:
 		options, err := clickhouse.ParseDSN(dsn)
 		if err != nil {
-			return SQLTarget{}, fmt.Errorf("invalid clickhouse connection string: %w", err)
+			return SQLTarget{}, "", fmt.Errorf("invalid clickhouse connection string: %w", err)
 		}
 		target := SQLTarget{Host: strings.Join(options.Addr, ","), User: options.Auth.Username, Database: options.Auth.Database}
 		if len(options.Addr) == 1 {
@@ -93,13 +101,13 @@ func (s SQLConnection) Target() (SQLTarget, error) {
 				target.Host, target.Port = host, port
 			}
 		}
-		return target, nil
+		return target, options.Auth.Password, nil
 	case models.ConnectionTypeSQLite:
 		path := strings.TrimPrefix(dsn, "file:")
 		if parsed, err := url.Parse(path); err == nil && parsed.Path != "" {
 			path = parsed.Path
 		}
-		return SQLTarget{Database: path}, nil
+		return SQLTarget{Database: path}, "", nil
 	}
-	return SQLTarget{}, fmt.Errorf("unsupported sql connection type: %s", s.Type)
+	return SQLTarget{}, "", fmt.Errorf("unsupported sql connection type: %s", s.Type)
 }

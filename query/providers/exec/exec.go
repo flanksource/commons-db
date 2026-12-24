@@ -109,6 +109,8 @@ type ExecOptions struct {
 	// (requestOptions): an aws one's credentials are written for the AWS CLI
 	// and SDKs, in place of any the host has.
 	connections connection.ExecConnections
+	// public are the host's variables that hold no credential (given).
+	public []string
 }
 
 // requestOptions decodes the request's options and the connection, if any, the
@@ -116,8 +118,12 @@ type ExecOptions struct {
 // only an aws connection.
 func requestOptions(ctx context.Context, req query.ProviderRequest) (ExecOptions, error) {
 	opts, err := providerkit.DecodeOptions[ExecOptions](req.Options)
-	if err != nil || req.Connection == "" {
+	if err != nil {
 		return opts, err
+	}
+	opts.given(ctx)
+	if req.Connection == "" {
+		return opts, nil
 	}
 	resolved, err := ctx.HydrateConnectionByURL(req.Connection)
 	if err != nil {
@@ -245,6 +251,7 @@ func runCommand(ctx context.Context, opts ExecOptions, stdout io.Writer) (string
 	result, err := shell.RunCmd(ctx.Wrap(runCtx), shell.Exec{
 		Connections:    opts.connections,
 		EnvVars:        opts.Env,
+		PublicEnv:      opts.public,
 		PassthroughEnv: opts.PassthroughEnv,
 		Chroot:         dir,
 		CaptureLimit:   captureLimit,

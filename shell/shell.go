@@ -65,9 +65,12 @@ type Exec struct {
 	Artifacts   []Artifact
 
 	EnvVars []types.EnvVar
-	DotEnv  []string
-	Chroot  string
-	BaseDir string
+	// PublicEnv are NAME=value variables that hold no credential, so that the
+	// output may show them. EnvVars win over them.
+	PublicEnv []string
+	DotEnv    []string
+	Chroot    string
+	BaseDir   string
 	// CredentialsDir is where connection credential files are written; empty
 	// writes them into the command's working directory.
 	CredentialsDir string

@@ -15,6 +15,7 @@ import (
 	"github.com/flanksource/clicky/extensions"
 	"github.com/flanksource/clicky/text"
 	"github.com/flanksource/commons-db/cmd/query/connections"
+	"github.com/flanksource/commons-db/connection/plugin"
 	"github.com/flanksource/commons-db/models"
 	queryschema "github.com/flanksource/commons-db/query/schema"
 	"github.com/spf13/cobra"
@@ -32,6 +33,8 @@ type Backend interface {
 type Options struct {
 	Open    func(context.Context, string) (Backend, func() error, error)
 	Sources []string
+	// Plugins, when set, are the plugins the plugins command lists.
+	Plugins func() *plugin.Registry
 }
 
 func New(options Options) *cobra.Command {
@@ -98,6 +101,9 @@ func New(options Options) *cobra.Command {
 			if err != nil {
 				return nil, err
 			}
+			if reference, ok := plugin.ReferenceOf(c); ok {
+				return nil, fromPlugin(reference)
+			}
 			before := body(*c)
 			before["properties"] = maps.Clone(c.Properties)
 			if err := editModel(cmd, f, c); err != nil {
@@ -138,6 +144,12 @@ func New(options Options) *cobra.Command {
 				if err != nil {
 					return nil, err
 				}
+				if reference, ok := plugin.ReferenceOf(c); ok {
+					if verb == "delete" {
+						return nil, fromPlugin(reference)
+					}
+					return s.Validate(cmd.Context(), connections.ValidateOptions{Reference: reference.String()})
+				}
 				if verb == "validate" {
 					return s.Validate(cmd.Context(), connections.ValidateOptions{Reference: c.ID.String()})
 				}
@@ -145,6 +157,9 @@ func New(options Options) *cobra.Command {
 			})
 		}
 		root.AddCommand(cmd)
+	}
+	if options.Plugins != nil {
+		root.AddCommand(newPluginsCommand(options.Plugins))
 	}
 	extensions.CobraExtensions(root).Interactive()
 	return root
