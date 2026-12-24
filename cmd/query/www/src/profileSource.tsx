@@ -1,8 +1,8 @@
 import { Icon, Select, useRouter } from "@flanksource/clicky-ui";
 import { UiDatabase } from "@flanksource/clicky-ui/icons";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useConnectionRows } from "./connectionRowsQuery";
-import { useProfileSource } from "./connectionSelection";
+import { linkedProfileSource, useProfileSource } from "./connectionSelection";
 import {
   compatibleConnectionOptions,
   findConnectionRow,
@@ -98,13 +98,19 @@ export function ProfileSourceSelect({
 /**
  * The profile's source connection, beside its title in the top bar: a picker of
  * compatible connections when the provider takes one, else a link to the stored
- * connection. The choice persists per profile and is sent as `__connection` on
- * its runs (see App's `surfaceLockedValues`).
+ * connection. The choice is kept in the URL and per profile, and is sent as
+ * `__connection` on its runs (see App's `surfaceLockedValues`).
  */
 export function ProfileSourceCrumb({ surfaceKey }: { surfaceKey: string }) {
   const profiles = useProfiles();
   const connections = useConnectionRows();
   const [source, setSource] = useProfileSource(surfaceKey);
+  const { pathname } = useRouter();
+  // A remembered choice is put in the URL, so copying the address always shares
+  // the connection on screen.
+  useEffect(() => {
+    if (source && !linkedProfileSource(surfaceKey, pathname)) setSource(source);
+  }, [source, setSource, surfaceKey, pathname]);
   const stored = profiles.data ? profileSourceReference(surfaceKey, profiles.data) : undefined;
   const types = useMemo(
     () => (profiles.data ? profileConnectionTypes(surfaceKey, profiles.data) : []),

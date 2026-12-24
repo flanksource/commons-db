@@ -1,4 +1,6 @@
+import { useRouter } from "@flanksource/clicky-ui";
 import { useCallback, useSyncExternalStore } from "react";
+import { CONNECTION_OVERRIDE_PARAM } from "./surfaceLockedValues";
 
 /**
  * Connection choices the reader makes, kept in localStorage so they outlive the
@@ -8,7 +10,7 @@ import { useCallback, useSyncExternalStore } from "react";
  *
  * - the global selection, which narrows the profiles the explorer lists;
  * - a per-profile source, the connection one profile runs against instead of the
- *   one it stores.
+ *   one it stores. The page's URL carries it too, and wins over what is kept here.
  */
 export const CONNECTION_SELECTION_STORAGE_KEY = "query:connection-selection";
 
@@ -77,12 +79,32 @@ export function useConnectionSelection(): readonly [string[], (next: string[]) =
   return usePersistedList(CONNECTION_SELECTION_STORAGE_KEY);
 }
 
+/** The source the URL names for profile, as `?__connection=` on that profile's own page. */
+export function linkedProfileSource(profile: string, pathname: string): string | undefined {
+  if (typeof window === "undefined" || pathname.split("/")[1] !== profile) return undefined;
+  return new URLSearchParams(window.location.search).get(CONNECTION_OVERRIDE_PARAM) || undefined;
+}
+
 /**
- * The connection one profile is run against, or undefined while it runs against
- * the one it stores. Setting undefined resets to the stored connection.
+ * The connection the open profile is run against, or undefined while it runs
+ * against the one it stores. A source in the URL wins, so a link runs against
+ * what its sender saw; without one, the reader's last choice for the profile
+ * applies. Setting it updates both; undefined resets to the stored connection.
  */
 export function useProfileSource(profile: string): readonly [string | undefined, (next: string | undefined) => void] {
+  const { pathname, navigate } = useRouter();
   const [list, setList] = usePersistedList(profileSourceStorageKey(profile));
-  const setSource = useCallback((next: string | undefined) => setList(next === undefined ? [] : [next]), [setList]);
-  return [list[0], setSource] as const;
+  const setSource = useCallback(
+    (next: string | undefined) => {
+      setList(next === undefined ? [] : [next]);
+      if (pathname.split("/")[1] !== profile) return;
+      const search = new URLSearchParams(window.location.search);
+      if (next === undefined) search.delete(CONNECTION_OVERRIDE_PARAM);
+      else search.set(CONNECTION_OVERRIDE_PARAM, next);
+      const query = search.toString();
+      navigate(`${pathname}${query ? `?${query}` : ""}${window.location.hash}`, { replace: true });
+    },
+    [setList, profile, pathname, navigate],
+  );
+  return [linkedProfileSource(profile, pathname) ?? list[0], setSource] as const;
 }
