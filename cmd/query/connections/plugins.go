@@ -7,6 +7,7 @@ import (
 
 	"github.com/flanksource/commons-db/connection/plugin"
 	"github.com/flanksource/commons-db/models"
+	"github.com/google/uuid"
 )
 
 // withPlugins adds the connections of the plugins whose types options lists; a
@@ -47,7 +48,35 @@ func (s *Service) pluginConnection(id string) (*models.Connection, error) {
 	if !ok {
 		return nil, nil
 	}
+	answered, err := resolveVirtualConnection(s.context(), s.virtual, id)
+	if err != nil {
+		return nil, err
+	}
+	db, err := s.optionalStore()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.plugins.Conflict(db, answered, reference); err != nil {
+		return nil, err
+	}
 	return s.plugins.Resolve(s.context(), reference)
+}
+
+// pluginConnectionByID is the plugin connection a list gave id to, nil when
+// there is none. Only asking every plugin can tell, so what is stored is looked
+// for first.
+func (s *Service) pluginConnectionByID(id string) (*models.Connection, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return nil, nil
+	}
+	for _, typ := range s.plugins.Types() {
+		for _, connection := range s.pluginConnections(typ) {
+			if reference, ok := plugin.ReferenceOf(connection); ok && connection.ID.String() == strings.ToLower(id) {
+				return s.plugins.Resolve(s.context(), reference)
+			}
+		}
+	}
+	return nil, nil
 }
 
 // Plugin is a program that adds a connection type.

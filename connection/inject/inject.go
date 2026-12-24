@@ -194,6 +194,15 @@ func pluginInjection(ctx dbcontext.Context, options Options, use Use) (*Result, 
 		}
 		result.Env[name] = value
 	}
+	for _, name := range injection.Sensitive {
+		value, ok := result.Env[name]
+		if !ok {
+			return result, fmt.Errorf("the plugin says %s holds a credential, and does not set it", name)
+		}
+		if value != "" {
+			result.Sensitive = append(result.Sensitive, value)
+		}
+	}
 	return result, nil
 }
 
@@ -266,8 +275,12 @@ func setup(ctx dbcontext.Context, options Options, raw *models.Connection, conne
 		return nil, err
 	}
 	result := &Result{Env: map[string]string{}, cleanups: []func() error{prepared.Cleanup}}
+	// One entry is dropped for each of BaseEnv, so a variable the connection sets
+	// to the value the host already has is still kept.
+	given := slices.Clone(options.BaseEnv)
 	for _, entry := range cmd.Env {
-		if slices.Contains(options.BaseEnv, entry) {
+		if at := slices.Index(given, entry); at >= 0 {
+			given = slices.Delete(given, at, at+1)
 			continue
 		}
 		name, value, _ := strings.Cut(entry, "=")

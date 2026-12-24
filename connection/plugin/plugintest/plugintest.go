@@ -34,10 +34,10 @@ func Check(ctx context.Context, options Options) error {
 	c.info(info)
 	entries, err := registry.List(ctx, c.typ, plugin.ListRequest{})
 	c.wrong(err)
-	c.entries(info, entries)
+	sound := c.entries(info, entries)
 	c.missing()
 	if options.Resolve == nil {
-		options.Resolve = references(entries)
+		options.Resolve = references(sound)
 	}
 	c.secrets(entries, slices.Concat(options.Secrets, c.resolve(options.Resolve, entries)))
 	c.wrong(registry.Close(ctx))
@@ -70,31 +70,40 @@ func (c *checker) info(info plugin.Info) {
 	}
 }
 
-func (c *checker) entries(info plugin.Info, entries []plugin.Entry) {
+// entries checks a list, and returns what of it is well formed.
+func (c *checker) entries(info plugin.Info, entries []plugin.Entry) []plugin.Entry {
+	var sound []plugin.Entry
+	// An entry is named by its position: a plugin that is wrong may have put a
+	// secret in any field of it.
 	seen := map[string]bool{}
-	for _, entry := range entries {
+	for i, entry := range entries {
 		reference, ok := plugin.ParseReference(entry.Ref)
 		if !ok || reference.Type != c.typ || reference.Child != "" || reference.Name != entry.Name || entry.Type != c.typ {
-			c.wrong(fmt.Errorf("list: entry %q of type %q has the reference %q, not connection://%s/%s", entry.Name, entry.Type, entry.Ref, c.typ, entry.Name))
+			c.wrong(fmt.Errorf("list: entry %d is not of type %s, or its reference is not connection://%s/ and its name", i, c.typ, c.typ))
 			continue
 		}
 		if seen[entry.Ref] {
-			c.wrong(fmt.Errorf("list: %s is listed twice", entry.Ref))
+			c.wrong(fmt.Errorf("list: entry %d has the reference of an earlier one", i))
 		}
 		seen[entry.Ref] = true
-		for _, child := range entry.Children {
+		kept := entry
+		kept.Children = nil
+		for j, child := range entry.Children {
 			if child.Ref != entry.Ref+"/"+child.Name || !slices.ContainsFunc(info.Children, func(t plugin.ChildType) bool { return t.Name == child.Name && t.Type == child.Type }) {
-				c.wrong(fmt.Errorf("list: child %+v of %s is not one initialize declares, or has another's reference", child, entry.Ref))
+				c.wrong(fmt.Errorf("list: child %d of entry %d is not one initialize declares, or has another's reference", j, i))
+				continue
 			}
+			kept.Children = append(kept.Children, child)
 		}
+		sound = append(sound, kept)
 		described, err := c.registry.Describe(c.ctx, reference)
 		if err != nil {
-			c.wrong(fmt.Errorf("describe %s: %w", entry.Ref, err))
+			c.wrong(fmt.Errorf("describe entry %d: %w", i, err))
 		} else if encode(described) != encode(entry) {
-			// Neither is repeated: a plugin that is wrong may have put a secret in one.
-			c.wrong(fmt.Errorf("describe %s answers another entry than list", entry.Ref))
+			c.wrong(fmt.Errorf("describe entry %d answers another entry than list", i))
 		}
 	}
+	return sound
 }
 
 func (c *checker) missing() {
@@ -134,14 +143,43 @@ func (c *checker) resolve(refs []string, entries []plugin.Entry) []string {
 }
 
 func (c *checker) secrets(entries []plugin.Entry, secrets []string) {
-	for _, entry := range entries {
-		listed := encode(entry)
-		for i, secret := range secrets {
-			if secret != "" && strings.Contains(listed, secret) {
-				c.wrong(fmt.Errorf("list: %s holds a credential (number %d, %d characters)", entry.Ref, i, len(secret)))
+	for i, entry := range entries {
+		// Before JSON escapes them: a quote or a line break in a credential is
+		// spelt another way after.
+		listed := texts(entry)
+		for j, secret := range secrets {
+			if secret != "" && slices.ContainsFunc(listed, func(text string) bool { return strings.Contains(text, secret) }) {
+				c.wrong(fmt.Errorf("list: entry %d holds a credential (number %d, %d characters)", i, j, len(secret)))
 			}
 		}
 	}
+}
+
+// texts are every string of entry, the names of its properties included.
+func texts(entry plugin.Entry) []string {
+	var decoded any
+	if err := json.Unmarshal([]byte(encode(entry)), &decoded); err != nil {
+		panic(err) // it was just encoded
+	}
+	var found []string
+	var walk func(any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case string:
+			found = append(found, value)
+		case []any:
+			for _, item := range value {
+				walk(item)
+			}
+		case map[string]any:
+			for name, item := range value {
+				found = append(found, name)
+				walk(item)
+			}
+		}
+	}
+	walk(decoded)
+	return found
 }
 
 func credentials(connection *models.Connection) []string {

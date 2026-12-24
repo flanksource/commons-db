@@ -53,6 +53,14 @@ const fakePassword = "hunter2"
 // fake is a plugin with two environments, each with a database beneath it.
 type fake struct{ mode string }
 
+// password is one JSON spells another way in mode quoted.
+func (f fake) password() string {
+	if f.mode == "quoted" {
+		return `hunt"er2`
+	}
+	return fakePassword
+}
+
 // full adds the optional parts to fake.
 type full struct{ fake }
 
@@ -84,8 +92,11 @@ func (f fake) List(_ context.Context, request plugin.ListRequest) (plugin.ListRe
 	}
 	if request.Cursor == "" {
 		first := entry("kenya")
-		if f.mode == "leaky" {
-			first.Properties["hint"] = "the password is " + fakePassword
+		switch f.mode {
+		case "leaky", "quoted":
+			first.Properties["hint"] = "the password is " + f.password()
+		case "misplaced":
+			first.Children[0].Ref += "?password=" + fakePassword
 		}
 		return plugin.ListResponse{Items: []plugin.Entry{first}, Next: "2"}, nil
 	}
@@ -96,7 +107,7 @@ func (f fake) Describe(_ context.Context, reference plugin.Reference) (plugin.En
 	if !slices.Contains([]string{"kenya", "malawi"}, reference.Name) {
 		return plugin.Entry{}, plugin.Refuse(plugin.ReasonNotFound, "there is no environment %q", reference.Name)
 	}
-	if f.mode == "leaky" && reference.Name == "kenya" {
+	if reference.Name == "kenya" && slices.Contains([]string{"leaky", "quoted", "misplaced"}, f.mode) {
 		listed, err := f.List(context.Background(), plugin.ListRequest{})
 		return listed.Items[0], err
 	}
@@ -111,7 +122,7 @@ func (f fake) Resolve(ctx context.Context, reference plugin.Reference) (plugin.R
 		os.Exit(7)
 	case "env":
 		return plugin.Resolved{Connection: crd.ConnectionSpec{Type: "fake", Properties: map[string]string{
-			"named": os.Getenv("FAKE_CONTEXT"), "other": os.Getenv("OTHER_SECRET"), "pid": strconv.Itoa(os.Getpid())}}}, nil
+			"named": os.Getenv("FAKE_CONTEXT"), "other": os.Getenv("OTHER_SECRET"), "similar": os.Getenv("FAKERY_SECRET"), "short": os.Getenv("FAKECONTEXT"), "pid": strconv.Itoa(os.Getpid())}}}, nil
 	}
 	if _, err := f.Describe(ctx, reference); err != nil {
 		return plugin.Resolved{}, err
@@ -119,7 +130,7 @@ func (f fake) Resolve(ctx context.Context, reference plugin.Reference) (plugin.R
 	resolved := plugin.Resolved{Connection: crd.ConnectionSpec{Type: "fake", Properties: map[string]string{"country": reference.Name}},
 		UpdatedAt: time.Unix(1_700_000_000, 0).UTC()}
 	if reference.Child == "db" {
-		resolved.Connection = crd.ConnectionSpec{Type: "sql_server", URL: types.EnvVar{ValueStatic: "sqlserver://db." + reference.Name}, Password: types.EnvVar{ValueStatic: fakePassword}}
+		resolved.Connection = crd.ConnectionSpec{Type: "sql_server", URL: types.EnvVar{ValueStatic: "sqlserver://db." + reference.Name}, Password: types.EnvVar{ValueStatic: f.password()}}
 		resolved.Lease = &plugin.Lease{ID: "lease-" + reference.Name, ExpiresAt: time.Unix(1_800_000_000, 0).UTC()}
 	}
 	return resolved, nil
@@ -139,7 +150,11 @@ func (f full) Request(_ context.Context, _ plugin.Reference, request plugin.Cred
 		return plugin.Resolved{}, &plugin.Error{Reason: plugin.ReasonApprovalRequired, Message: "admin needs approval", URL: "https://example.com/approve/1"}
 	}
 	resolved := plugin.Resolved{Connection: crd.ConnectionSpec{Type: "fake", Password: types.EnvVar{ValueStatic: "short-lived"}}}
-	if f.mode != "unbounded" {
+	switch f.mode {
+	case "unbounded":
+	case "unending":
+		resolved.Lease = &plugin.Lease{ID: "unending"}
+	default:
 		resolved.Lease = &plugin.Lease{ID: "minted", ExpiresAt: time.Unix(1_800_000_000+request.TTLSeconds, 0).UTC(), Renewable: true}
 	}
 	return resolved, nil

@@ -9,8 +9,10 @@ import (
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
+	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"gorm.io/gorm"
 )
 
 // acmePlugin notes in started that it ran, and answers for one connection, uat,
@@ -83,6 +85,29 @@ var _ = Describe("connections from plugins", func() {
 		reference, ok := plugin.ReferenceOf(connection)
 		Expect(ok).To(BeTrue())
 		Expect(reference.String()).To(Equal("connection://acme/uat/db"))
+	})
+
+	It("answers for the id it lists one with", func() {
+		install("acme", acmePlugin)
+		serve()
+		listed, err := service.List(ListOptions{Types: "acme"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(listed).To(HaveLen(1))
+		Expect(service.Get(listed[0].ID.String())).To(HaveValue(And(HaveField("ID", listed[0].ID), HaveField("Name", "uat"), HaveField("Namespace", "acme"))))
+		_, err = service.Get(uuid.NewString())
+		Expect(err).To(MatchError(ContainSubstring("not found")))
+	})
+
+	It("refuses a reference that also names a stored connection, wherever it is resolved", func(ctx SpecContext) {
+		install("acme", acmePlugin)
+		serve()
+		database := newConnectionTestDB(nil)
+		Expect(database.Create(&models.Connection{ID: uuid.New(), Name: "uat", Namespace: "acme", Type: "http"}).Error).To(Succeed())
+		service.database = func() (*gorm.DB, error) { return database, nil }
+		_, err := service.ResolveReference("connection://acme/uat")
+		Expect(err).To(MatchError(ContainSubstring("names both a stored connection")))
+		_, err = dbcontext.FindConnectionByURL(open().Attach(dbcontext.NewContext(ctx).WithDB(database, nil)), "connection://acme/uat")
+		Expect(err).To(MatchError(ContainSubstring("names both a stored connection")))
 	})
 
 	It("lists a plugin that fails as a connection that says why, hiding nothing else", func() {

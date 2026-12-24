@@ -10,9 +10,9 @@ import (
 	"github.com/flanksource/clicky/jsonrpc"
 )
 
-// inherited are the variables every plugin sees besides those starting with
-// its type's name: enough to find its config, a kubeconfig and an AWS profile,
-// and none that holds a credential.
+// inherited are the variables every plugin sees besides its own (ownVariables):
+// enough to find its config, a kubeconfig and an AWS profile, and none that
+// holds a credential.
 var inherited = []string{
 	"PATH", "HOME", "USER", "TMPDIR", "KUBECONFIG", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT",
 	"AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
@@ -30,10 +30,9 @@ type client struct {
 
 func newClient(binary Binary, options Options) *client {
 	c := &client{binary: binary, timeout: options.Timeout}
-	typePrefix := strings.ToUpper(strings.ReplaceAll(binary.Type, "-", "_"))
 	process, err := jsonrpc.NewProcess(jsonrpc.ProcessOptions{
 		Command: []string{binary.Path},
-		Env:     jsonrpc.InheritEnv(inherited, []string{"XDG_", typePrefix}),
+		Env:     jsonrpc.InheritEnv(inherited, append(ownVariables(binary.Type), "XDG_")),
 		Idle:    options.Idle,
 		Initialize: func(ctx context.Context, call jsonrpc.Call) error {
 			return c.initialize(ctx, call, options.Host)
@@ -44,6 +43,14 @@ func newClient(binary Binary, options Options) *client {
 	}
 	c.process = process
 	return c
+}
+
+// ownVariables are the prefixes of the variables for typ: ACME_*, and
+// ACMECONFIG* and ACMECONTEXT* as KUBECONFIG is spelt. A bare ACME would give
+// a plugin named a or git the credentials in AWS_* or GITHUB_*.
+func ownVariables(typ string) []string {
+	name := strings.ToUpper(strings.ReplaceAll(typ, "-", "_"))
+	return []string{name + "_", name + "CONFIG", name + "CONTEXT"}
 }
 
 func (c *client) initialize(ctx context.Context, call jsonrpc.Call, host string) error {

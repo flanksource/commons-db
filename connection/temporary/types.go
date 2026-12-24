@@ -3,8 +3,12 @@ package temporary
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"time"
+
+	"golang.org/x/oauth2"
 
 	"github.com/flanksource/commons-db/connection"
 	dbcontext "github.com/flanksource/commons-db/context"
@@ -124,7 +128,12 @@ func mintGCP(ctx dbcontext.Context, stored *models.Connection, _ time.Duration, 
 	}
 	var gcp connection.GCPConnection
 	gcp.FromModel(*stored)
-	source, err := gcp.TokenSource(ctx, scope.Scopes...)
+	if err := gcpNarrows(gcp.Credentials); err != nil {
+		return nil, err
+	}
+	// The source outlives ctx and does not end with it, so the request itself is bounded.
+	bounded := ctx.WithValue(oauth2.HTTPClient, &http.Client{Timeout: tokenTimeout})
+	source, err := gcp.TokenSource(bounded, scope.Scopes...)
 	if err != nil {
 		return nil, err
 	}
@@ -133,4 +142,25 @@ func mintGCP(ctx dbcontext.Context, stored *models.Connection, _ time.Duration, 
 		return nil, err
 	}
 	return &Credential{ExpiresAt: token.Expiry, Connection: &models.Connection{Password: token.AccessToken, URL: stored.URL}}, nil
+}
+
+// tokenTimeout bounds a request to Google for one token.
+const tokenTimeout = 30 * time.Second
+
+// gcpNarrows refuses a login whose token ignores the scopes asked for: a user's
+// always has all the user granted, which would be more than was asked.
+func gcpNarrows(credentials *types.EnvVar) error {
+	if credentials == nil {
+		return nil // TokenSource says there are none
+	}
+	var login struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal([]byte(credentials.ValueStatic), &login); err != nil {
+		return errors.New("the google credentials are not JSON")
+	}
+	if login.Type == "authorized_user" {
+		return errors.New("google does not narrow the token of a user's login: store a service account key")
+	}
+	return nil
 }

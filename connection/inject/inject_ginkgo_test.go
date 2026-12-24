@@ -59,8 +59,9 @@ func (acme) Inject(_ context.Context, reference plugin.Reference, request plugin
 	if reference.Name == "escape" {
 		path = "../context.yaml"
 	}
-	return plugin.Injection{Env: map[string]string{"ACME_CONTEXT": reference.Name, "ACME_CONFIG": plugin.DirPlaceholder + "/config"},
-		Files: []plugin.File{{Path: path, Content: []byte(request.Target)}}}, nil
+	return plugin.Injection{Env: map[string]string{"ACME_CONTEXT": reference.Name, "ACME_CONFIG": plugin.DirPlaceholder + "/config", "ACME_TOKEN": "acme-token"},
+		Sensitive: []string{"ACME_TOKEN"},
+		Files:     []plugin.File{{Path: path, Content: []byte(request.Target)}}}, nil
 }
 
 const kubeconfig = `{apiVersion: v1, kind: Config, current-context: a, contexts: [{name: a, context: {cluster: c, user: u}}],
@@ -140,6 +141,23 @@ var _ = Describe("injecting connections", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Env).To(Equal(map[string]string{"DATABASE_URL": "postgres://app:p%40ss@pg.example.com:5433/acme?sslmode=require",
 			"PGHOST": "pg.example.com", "PGPORT": "5433", "PGDATABASE": "acme", "PGUSER": "app", "PGPASSWORD": "p@ss", "PGSSLMODE": "require"}))
+		Expect(result.Sensitive).To(ConsistOf("p@ss", "p%40ss"), "as either variable spells it")
+	})
+
+	It("keeps the TLS mode and other options of a keyword DSN", func() {
+		stored["keywords"] = models.Connection{Type: "postgres", URL: `host=pg.example.com port = 5433 dbname=acme user=app password='p ss' sslmode=verify-full application_name='acme\'s app' connect_timeout=5`}
+		DeferCleanup(func() { delete(stored, "keywords") })
+		result, err := inject.Prepare(ctx, inject.Options{Dir: dir}, []inject.Use{use("keywords")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Env).To(Equal(map[string]string{"DATABASE_URL": "postgres://app:p%20ss@pg.example.com:5433/acme?application_name=acme%27s+app&connect_timeout=5&sslmode=verify-full",
+			"PGHOST": "pg.example.com", "PGPORT": "5433", "PGDATABASE": "acme", "PGUSER": "app", "PGPASSWORD": "p ss", "PGSSLMODE": "verify-full"}))
+	})
+
+	It("keeps a variable the host already sets to the same value", func() {
+		result, err := inject.Prepare(ctx, inject.Options{Dir: dir, BaseEnv: []string{"OPENSEARCH_PASSWORD=search-secret", "AWS_DEFAULT_REGION=eu-west-1", "PATH=/bin"}}, []inject.Use{use("search"), use("aws")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Env).To(And(HaveKeyWithValue("OPENSEARCH_PASSWORD", "search-secret"), HaveKeyWithValue("AWS_DEFAULT_REGION", "eu-west-1"), Not(HaveKey("PATH"))))
+		Expect(result.Sensitive).To(Equal([]string{"search-secret"}))
 	})
 
 	It("maps fields to named variables, for a type that sets none or two of the same", func() {
@@ -217,6 +235,7 @@ var _ = Describe("injecting connections", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.Env).To(And(HaveKeyWithValue("ACME_CONTEXT", "uat"), HaveKeyWithValue("SQLCMDSERVER", "uat")))
 			Expect(result.PathVars).To(Equal([]string{"ACME_CONFIG"}))
+			Expect(result.Sensitive).To(Equal([]string{"acme-token"}), "its name is no credential")
 			Expect(os.ReadFile(filepath.Join(result.Env["ACME_CONFIG"], "context.yaml"))).To(BeEquivalentTo("runner"))
 			Expect(result.Cleanup()).To(Succeed())
 			Expect(files()).To(BeEmpty())

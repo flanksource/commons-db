@@ -16,8 +16,13 @@ import (
 	"github.com/flanksource/commons-db/models"
 )
 
-// margin is how much longer than the command a credential must last.
-const margin = 2 * time.Minute
+const (
+	// margin is how much longer than the command a credential is asked to last.
+	margin = 2 * time.Minute
+	// slack is how much of margin must be left once it is issued: the rest is
+	// for the time that takes, and for a clock that is not this one.
+	slack = time.Minute
+)
 
 // Request is a credential one command, file or hook needs.
 type Request struct {
@@ -26,7 +31,7 @@ type Request struct {
 	// Needed is how long the credential will be used without being renewed;
 	// 0 when that is not known, or its holder renews it.
 	Needed time.Duration
-	// TTL is how long it must last, exactly; 0 is Needed and a margin, or the
+	// TTL is how long it must last, less slack; 0 is Needed and a margin, or the
 	// least the type allows if that is longer.
 	TTL time.Duration
 	// Scope narrows it in the type's own terms. A field the type does not know
@@ -48,19 +53,22 @@ type Credential struct {
 // leaving it to expire.
 func (c *Credential) Revocable() bool { return c.release != nil }
 
-// Release ends a revocable credential. A second call does nothing.
+// Release ends a revocable credential. Once it has, a second call does nothing;
+// after an error, one tries again.
 func (c *Credential) Release(ctx context.Context) error {
 	if c == nil || c.release == nil {
 		return nil
 	}
-	release := c.release
+	if err := c.release(ctx); err != nil {
+		return err
+	}
 	c.release = nil
-	return release(ctx)
+	return nil
 }
 
 // Usable reports whether the credential still lasts for needed.
 func (c *Credential) Usable(now time.Time, needed time.Duration) bool {
-	return c.ExpiresAt.Sub(now) >= needed+margin
+	return c.ExpiresAt.Sub(now) >= needed+slack
 }
 
 // Minter mints for the types commons-db knows how to, and for those of plugins
@@ -85,12 +93,17 @@ func (m *Minter) Request(ctx dbcontext.Context, request Request) (*Credential, e
 	if err != nil {
 		return nil, fmt.Errorf("temporary credential for %s: %w", request.Reference, err)
 	}
-	if credential.Usable(m.now(), request.Needed) {
+	lasts := credential.ExpiresAt.Sub(m.now())
+	short := lasts < request.TTL-slack
+	if !short && credential.Usable(m.now(), request.Needed) {
 		return credential, nil
 	}
-	lasts := credential.ExpiresAt.Sub(m.now()).Round(time.Second)
 	if err := credential.Release(ctx); err != nil {
 		ctx.Logger.Warnf("release an unused temporary credential for %s: %v", request.Reference, err)
+	}
+	lasts = lasts.Round(time.Second)
+	if short {
+		return nil, fmt.Errorf("temporary credential for %s lasts %s, and ttl asks for %s: its issuer allows no more", request.Reference, lasts, request.TTL)
 	}
 	return nil, fmt.Errorf("temporary credential for %s lasts %s, and is needed for %s: use mode: proxied, whose proxy renews it, or a shorter timeout", request.Reference, lasts, request.Needed)
 }

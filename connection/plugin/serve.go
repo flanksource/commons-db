@@ -34,7 +34,9 @@ type Leaser interface {
 }
 
 // Serve answers a host on this process's stdin and stdout until stdin closes.
-// Anything else the process prints to stdout goes to stderr.
+// What the process prints to os.Stdout from then on goes to stderr. A writer
+// made from os.Stdout earlier, such as a logger, still writes among the answers,
+// which the host refuses: make it on stderr.
 func Serve(ctx context.Context, provider Provider) error {
 	protocol := os.Stdout
 	os.Stdout = os.Stderr

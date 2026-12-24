@@ -3,6 +3,7 @@ package temporary
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -108,6 +109,38 @@ var _ = Describe("minting", func() {
 		Expect(released).To(HaveLen(1))
 		var none *Credential
 		Expect(none.Release(ctx)).To(Succeed())
+	})
+
+	It("allows for the time a credential takes to be issued", func(ctx SpecContext) {
+		slow := minter(10*time.Minute, time.Hour)
+		at := now
+		slow.Now = func() time.Time { at = at.Add(20 * time.Second); return at }
+		credential, err := slow.Request(resolving(ctx, connections), Request{Reference: "connection://vault", Needed: 30 * time.Minute})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(credential.Usable(now, 31*time.Minute)).To(BeTrue())
+		Expect(credential.Usable(now, 32*time.Minute)).To(BeFalse())
+	})
+
+	It("refuses, and releases, one that lasts less than the ttl asks for", func(ctx SpecContext) {
+		issued = 10 * time.Minute
+		_, err := minter(10*time.Minute, time.Hour).Request(resolving(ctx, connections), Request{Reference: "connection://vault", Needed: 5 * time.Minute, TTL: 20 * time.Minute})
+		Expect(err).To(MatchError(ContainSubstring("lasts 10m0s, and ttl asks for 20m0s")))
+		Expect(released).To(Equal([]string{"minted"}))
+	})
+
+	It("can be released again after that failed", func(ctx SpecContext) {
+		outcomes := []error{errors.New("503"), nil}
+		credential := &Credential{release: func(context.Context) error { outcome := outcomes[0]; outcomes = outcomes[1:]; return outcome }}
+		Expect(credential.Release(ctx)).To(MatchError("503"))
+		Expect(credential.Revocable()).To(BeTrue())
+		Expect(credential.Release(ctx)).To(Succeed())
+		Expect(outcomes).To(BeEmpty())
+	})
+
+	It("refuses a google user's login, whose token it cannot narrow", func(ctx SpecContext) {
+		stored := map[string]models.Connection{"gcp": {Name: "gcp", Type: models.ConnectionTypeGCP, Certificate: `{"type":"authorized_user","client_id":"id","client_secret":"cs","refresh_token":"rt"}`}}
+		_, err := (&Minter{}).Request(resolving(ctx, stored), Request{Reference: "connection://gcp", Scope: json.RawMessage(`{"scopes":["https://www.googleapis.com/auth/logging.read"]}`)})
+		Expect(err).To(MatchError(ContainSubstring("store a service account key")))
 	})
 
 	It("mints a kubeconfig that holds only the service account's token", func(ctx SpecContext) {

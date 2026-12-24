@@ -62,7 +62,7 @@ func (t KubernetesConnection) ServiceAccountKubeconfig(ctx context.Context, requ
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("request a token for service account %s/%s: %w", request.Namespace, request.ServiceAccount, err)
 	}
-	minted := &rest.Config{Host: config.Host, BearerToken: token.Status.Token, TLSClientConfig: rest.TLSClientConfig{
+	minted := &rest.Config{Host: config.Host, Proxy: config.Proxy, BearerToken: token.Status.Token, TLSClientConfig: rest.TLSClientConfig{
 		Insecure: config.Insecure, ServerName: config.ServerName, CAFile: config.CAFile, CAData: config.CAData}}
 	// The kubeconfig may be read where the CA's file is not.
 	if err := rest.LoadTLSFiles(minted); err != nil {
