@@ -248,14 +248,14 @@ const odbcPrefix = "odbc:"
 // splitKeyValueDSN splits a key-value connection string into its fields at the
 // semicolons outside a quoted value, as the SQL Server driver does: "..."
 // quotes, or {...} in an ODBC one, and the closing quote doubled is a literal
-// one.
-func splitKeyValueDSN(dsn string) []string {
+// one. closed is false when a quote never ends, so that the fields after it
+// cannot be told apart.
+func splitKeyValueDSN(dsn string) (fields []string, closed bool) {
 	dsn, odbc := strings.CutPrefix(dsn, odbcPrefix)
 	opening, closing := byte('"'), byte('"')
 	if odbc {
 		opening, closing = '{', '}'
 	}
-	var fields []string
 	start, quoted := 0, false
 	for i := 0; i < len(dsn); i++ {
 		switch {
@@ -274,14 +274,15 @@ func splitKeyValueDSN(dsn string) []string {
 			fields, start = append(fields, dsn[start:i]), i+1
 		}
 	}
-	return append(fields, dsn[start:])
+	return append(fields, dsn[start:]), !quoted
 }
 
 // keyValueDSNFields yields the lower-case key and unquoted value of each field
 // of a key-value connection string.
 func keyValueDSNFields(dsn string) iter.Seq2[string, string] {
 	return func(yield func(string, string) bool) {
-		for _, field := range splitKeyValueDSN(dsn) {
+		fields, _ := splitKeyValueDSN(dsn)
+		for _, field := range fields {
 			key, value, found := strings.Cut(field, "=")
 			if !found {
 				continue
@@ -505,7 +506,10 @@ func redactConnectionURL(rawURL string) string {
 }
 
 func redactKeyValueDSN(dsn string) string {
-	parts := splitKeyValueDSN(dsn)
+	parts, closed := splitKeyValueDSN(dsn)
+	if !closed {
+		return "redacted"
+	}
 	for i, part := range parts {
 		key, val, found := strings.Cut(part, "=")
 		if !found || !isSensitiveCredentialKey(key) {

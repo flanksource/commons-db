@@ -150,8 +150,11 @@ var _ = Describe("OpenSearch search by groups of span filters", func() {
 			span("shouted", nil, "error", "TRUE"), span("code", nil, "otel.status_code", "STATUS_CODE_ERROR"),
 			span("overruled", nil, "error", "false", "otel.status_code", "ERROR"),
 			span("mixed-case", nil, "error", "eRRoR"), both,
+			span("status-code", nil, "status.code", "2"), span("status-tag", nil, "status", "ERROR"),
+			span("code-overrules", nil, "status.code", "OK", "status", "error", "error", "true"),
+			span("status-overrules", nil, "status", "ok", "error", "true"),
 		}}
-		ids := []string{"both-tags", "mixed-case", "own-plan", "resource-plan", "named-service", "explicit-ok", "shouted", "code", "overruled"}
+		ids := []string{"status-code", "status-tag", "code-overrules", "status-overrules", "both-tags", "mixed-case", "own-plan", "resource-plan", "named-service", "explicit-ok", "shouted", "code", "overruled"}
 		spans, err := jaegerService(index, nil).ReadSpans(context.Background(), window, ReadOptions{IDs: ids})
 		Expect(err).NotTo(HaveOccurred())
 		for _, filter := range []SpanFilter{
@@ -164,7 +167,47 @@ var _ = Describe("OpenSearch search by groups of span filters", func() {
 			got := listedIDs(search(index, func(r *Request) { *r = r.with(filter) }).Traces)
 			Expect(slices.Sorted(slices.Values(got))).To(Equal(slices.Sorted(slices.Values(listedIDs(want.Traces)))), toJSON(filter))
 		}
-		Expect(listedIDs(search(index, func(r *Request) { r.Statuses = Modes{"error": Include} }).Traces)).To(ConsistOf("shouted", "code", "mixed-case"))
+		Expect(listedIDs(search(index, func(r *Request) { r.Statuses = Modes{"error": Include} }).Traces)).To(ConsistOf("shouted", "code", "mixed-case", "status-code", "status-tag"))
+	})
+
+	It("reads a status code an index maps as a number, under an object", func() {
+		span := func(id string, tag map[string]any) map[string]any {
+			doc := jaegerSpan(id, id, "", "web", at)
+			doc["tag"] = tag
+			return doc
+		}
+		code := func(value float64) map[string]any { return map[string]any{"code": value} }
+		index := &jaegerIndex{
+			mapping: mappingOf(tagsAsFields, map[string]string{"tag.status": "object", "tag.status.code": "long", "tag.error": "boolean"}),
+			docs: []map[string]any{
+				span("failed", map[string]any{"status": code(2)}), span("passed", map[string]any{"status": code(1), "error": true}),
+				span("tagged", map[string]any{"error": true}), span("unset", map[string]any{}),
+			},
+		}
+		spans, err := jaegerService(index, nil).ReadSpans(context.Background(), window, ReadOptions{IDs: []string{"failed", "passed", "tagged", "unset"}})
+		Expect(err).NotTo(HaveOccurred())
+		statuses := map[string]string{}
+		for _, read := range spans {
+			statuses[read.SpanID] = read.Status
+		}
+		Expect(statuses).To(Equal(map[string]string{"failed": "error", "passed": "ok", "tagged": "error", "unset": "unset"}))
+		Expect(listedIDs(search(index, func(r *Request) { r.Statuses = Modes{"error": Include} }).Traces)).To(ConsistOf("failed", "tagged"))
+		Expect(listedIDs(search(index, func(r *Request) { r.Statuses = Modes{"ok": Include} }).Traces)).To(ConsistOf("passed", "unset"))
+		Expect(toJSON(index.queries)).To(ContainSubstring(`{"terms":{"tag.status.code":["2"]}}`), "OpenSearch refuses a word, or to ignore case, on a number")
+	})
+
+	It("filters on service.name, and offers it, where no field is mapped for the service", func() {
+		mapping := mappingOf(nestedTags)
+		delete(mapping, "process.serviceName")
+		resource := jaegerSpan("resource", "resource", "", "", at)
+		resource["process"].(map[string]any)["tags"] = []any{map[string]any{"key": "service.name", "value": "api"}}
+		index := &jaegerIndex{mapping: mapping, docs: []map[string]any{jaegerSpan("own", "own", "", "", at, "service.name", "worker"), resource}}
+		for service, want := range map[string]string{"worker": "own", "api": "resource"} {
+			Expect(listedIDs(search(index, func(r *Request) { r.Attributes = Modes{"service.name=" + service: Include} }).Traces)).To(ConsistOf(want))
+		}
+		offered, err := jaegerService(index, nil).Lookup(context.Background(), window, Lookup{Filter: "attribute:service.name"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(offered.Filters["attribute:service.name"].Counts).To(Equal(map[string]int{"service.name=worker": 1, "service.name=api": 1}))
 	})
 
 	It("lists traces in one order whatever the size of the page", func() {

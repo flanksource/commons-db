@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/flanksource/commons-db/query/esdsl"
@@ -187,6 +188,11 @@ func (d Definition) targetCondition(canonical string, target Target, op esdsl.Op
 			return valueCondition(op, target.Field, values), nil
 		}
 	}
+	if mapped && op == esdsl.OpTerms && slices.Contains(integerTypes, field.Type) {
+		if values = slices.DeleteFunc(slices.Clone(values), notInteger); len(values) > 0 {
+			return valueCondition(op, target.Field, values), nil
+		}
+	}
 	if mapped && op != esdsl.OpExists && field.Type != "keyword" && field.Query == "" {
 		return esdsl.Condition{}, fmt.Errorf("%s is mapped as %s; only a keyword field takes an exact %s condition", canonical, field.Type, op)
 	}
@@ -195,6 +201,14 @@ func (d Definition) targetCondition(canonical string, target Target, op esdsl.Op
 		target.Field = field.queryField()
 	}
 	return valueCondition(op, target.Field, values), nil
+}
+
+// integerTypes are the mapped types a term matches as a whole number.
+var integerTypes = []string{"long", "integer", "short", "byte"}
+
+func notInteger(value string) bool {
+	_, err := strconv.ParseInt(value, 10, 64)
+	return err != nil
 }
 
 func nestedCondition(target Target, op esdsl.Operator, values []string) esdsl.Condition {
@@ -209,13 +223,14 @@ func nestedCondition(target Target, op esdsl.Operator, values []string) esdsl.Co
 }
 
 // IgnoringCase is condition with every terms clause in it matching text in any
-// case. A boolean field has no case, and OpenSearch refuses to ignore it.
+// case. A boolean or integer field has no case, and OpenSearch refuses to
+// ignore it.
 func (d Definition) IgnoringCase(condition esdsl.Condition) esdsl.Condition {
 	condition.Conditions = slices.Clone(condition.Conditions)
 	for i := range condition.Conditions {
 		condition.Conditions[i] = d.IgnoringCase(condition.Conditions[i])
 	}
-	if field, mapped := d.fieldBySource(condition.Field); condition.Op != esdsl.OpTerms || mapped && field.Type == "boolean" {
+	if field, mapped := d.fieldBySource(condition.Field); condition.Op != esdsl.OpTerms || mapped && (field.Type == "boolean" || slices.Contains(integerTypes, field.Type)) {
 		return condition
 	}
 	ignore, terms := true, []esdsl.Condition{}

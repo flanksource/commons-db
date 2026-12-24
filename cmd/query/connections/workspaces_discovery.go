@@ -346,11 +346,16 @@ func hasEverySearchTool(found []string) bool {
 }
 
 // searchTools are the tools a search cluster has an index for. It fails when it
-// found none for a tool but did not get to see every index.
+// found none for a tool but did not get to see every index. Its errors name no
+// credential the connection's references resolve to.
 func (h *connectionBrowserHandler) searchTools(ctx context.Context, connection *models.Connection, refresh bool) ([]string, error) {
-	formats, err := h.detectFormats(ctx, connection, refresh)
+	resolved, err := dbcontext.HydrateConnection(h.ctx.Wrap(ctx), cloneConnection(connection))
 	if err != nil {
-		return nil, err
+		return nil, errors.New(sanitizeConnectionError(err, connection))
+	}
+	formats, err := h.detectFormats(ctx, resolved, refresh)
+	if err != nil {
+		return nil, errors.New(sanitizeConnectionError(err, resolved))
 	}
 	var tools []string
 	for _, tool := range searchToolSignals {

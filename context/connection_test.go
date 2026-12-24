@@ -2,6 +2,7 @@ package context
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 var _ = ginkgo.Describe("Connection Tests", func() {
@@ -72,7 +74,40 @@ var _ = ginkgo.Describe("Connection Tests", func() {
 			ginkgo.Entry("a bare name", "search", ""),
 		)
 
-		ginkgo.It("tells apart the inline URLs an opentelemetry connection names, without retaining them", func() {
+		ginkgo.DescribeTable("changes when a secret the named connection's address is held in rotates", func(backend models.Connection) {
+			envCache.Flush()
+			backend.ID, backend.Name, backend.Namespace, backend.Type = uuid.New(), "search", "prod", models.ConnectionTypeOpenSearch
+			stored := backend
+			stored.Properties = maps.Clone(backend.Properties)
+			ctx := cacheTestContext("https://cluster", "principal", "https://one.example.com", "").WithConnectionResolver(func(_ Context, reference string) (*models.Connection, error) {
+				return map[string]*models.Connection{
+					"connection://spans":  {Name: "spans", Type: models.ConnectionTypeOpenTelemetry, Properties: map[string]string{"connection": "connection://search"}},
+					"connection://search": &backend,
+				}[reference], nil
+			})
+			original, err := ctx.ConnectionCacheIdentity("connection://spans")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(original).NotTo(ContainSubstring("example.com"))
+			Expect(ctx.ConnectionCacheIdentity("connection://spans")).To(Equal(original))
+
+			client, err := ctx.LocalKubernetes()
+			Expect(err).NotTo(HaveOccurred())
+			secret, err := client.CoreV1().Secrets("prod").Get(ctx, "database", metav1.GetOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			secret.Data["password"] = []byte("https://two.example.com")
+			_, err = client.CoreV1().Secrets("prod").Update(ctx, secret, metav1.UpdateOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(InvalidateSecretCache(ctx, "prod", "database", "password")).To(Succeed())
+
+			Expect(ctx.ConnectionCacheIdentity("connection://spans")).NotTo(Equal(original))
+			Expect(backend).To(Equal(stored), "the stored connection keeps its references")
+		},
+			ginkgo.Entry("in its URL", models.Connection{URL: "secret://database/password"}),
+			ginkgo.Entry("in its username", models.Connection{Username: "secret://database/password"}),
+			ginkgo.Entry("in a property", models.Connection{URL: "$(properties.host)", Properties: map[string]string{"host": "secret://database/password"}}),
+		)
+
+		ginkgo.It("tells apart the inline URLsan opentelemetry connection names, without retaining them", func() {
 			identity := func(nested string) string {
 				ctx := NewContext(context.Background()).WithConnectionResolver(func(Context, string) (*models.Connection, error) {
 					return &models.Connection{Name: "spans", Type: models.ConnectionTypeOpenTelemetry, Properties: map[string]string{"connection": nested}}, nil

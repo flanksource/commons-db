@@ -78,6 +78,20 @@ func TestRedactConnectionURLQuotedPassword(t *testing.T) {
 	}
 }
 
+func TestUnclosedQuoteRedactsWholeDSN(t *testing.T) {
+	for _, raw := range []string{`server=127.0.0.1,1;app name="unfinished;password=canary`, `odbc:server=127.0.0.1,1;app name={unfinished;password=canary`} {
+		connection := &models.Connection{Type: models.ConnectionTypeSQLServer, URL: raw}
+		tested := testConnection(dbcontext.NewContext(context.Background()), connection)
+		for name, got := range map[string]string{
+			"redacted url": redactConnectionURL(raw), "masked url": maskedConnection(connection).URL, "tested url": tested.URL, "tested message": tested.Message,
+		} {
+			if strings.Contains(got, "canary") {
+				t.Errorf("%s of %q shows the password: %q", name, raw, got)
+			}
+		}
+	}
+}
+
 func TestRedactConnectionURLHostlessUserinfo(t *testing.T) {
 	got := redactConnectionURL("https://user:secret@?token=secret-token")
 	if strings.Contains(got, "user:secret") || strings.Contains(got, "secret-token") {
