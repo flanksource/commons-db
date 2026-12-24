@@ -407,24 +407,28 @@ func sqlServerInstance(raw string) string {
 	return strings.ToLower(instance)
 }
 
+// workloadAddress is the workload a URL names, or, for the schemes that can
+// reach one without a name, the label selector that picks its pods.
 func workloadAddress(parsed *url.URL, connection *models.Connection) (workspaceAddress, bool) {
-	name := strings.ToLower(parsed.Hostname())
-	if name == "" {
+	query := parsed.Query()
+	name, namespace, _ := strings.Cut(strings.ToLower(parsed.Hostname()), ".")
+	// Every scheme reaches a service unless it says otherwise.
+	kind, selector := cmp.Or(strings.ToLower(query.Get("kind")), "service"), query.Get("selector")
+	if name == "" && (selector == "" || parsed.Scheme != "portforward" && parsed.Scheme != "proxy") {
 		return workspaceAddress{}, false
 	}
-	if !strings.Contains(name, ".") && connection.Namespace != "" {
-		name += "." + connection.Namespace
+	within := ""
+	if namespace = cmp.Or(namespace, connection.Namespace); namespace != "" {
+		within = "." + namespace
 	}
 	standard := defaultPort(connection.Type)
-	port := cmp.Or(parsed.Port(), parsed.Query().Get("port"), standard)
-	address := workspaceAddress{key: strings.Join([]string{"workload", clusterKey(connection), name, port}, "|"), host: name}
-	// Every scheme reaches the service of that name unless it says otherwise.
-	query := parsed.Query()
-	if kind, selector := strings.ToLower(query.Get("kind")), query.Get("selector"); kind != "" && kind != "service" || selector != "" {
+	port := cmp.Or(parsed.Port(), query.Get("port"), standard)
+	address := workspaceAddress{key: strings.Join([]string{"workload", clusterKey(connection), name + within, port}, "|"), host: cmp.Or(name, selector) + within}
+	if kind != "service" || selector != "" {
 		address.key = strings.Join([]string{address.key, kind, selector}, "|")
 	}
 	if port != standard {
-		address.host = net.JoinHostPort(name, port)
+		address.host = net.JoinHostPort(address.host, port)
 	}
 	return address, true
 }

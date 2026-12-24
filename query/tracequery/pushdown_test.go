@@ -333,7 +333,8 @@ func matches(clause map[string]any, doc map[string]any) bool {
 				}
 				return got == want
 			case "terms":
-				return slices.Contains(want.([]any), got)
+				// OpenSearch reads each term as the type the field is mapped as.
+				return got != nil && slices.ContainsFunc(want.([]any), func(term any) bool { return fmt.Sprint(term) == fmt.Sprint(got) })
 			case "prefix":
 				text, ok := got.(string)
 				return ok && strings.HasPrefix(text, want.(string))

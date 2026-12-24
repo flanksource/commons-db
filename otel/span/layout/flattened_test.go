@@ -116,6 +116,16 @@ var _ = Describe("Flattened tag-field attributes", func() {
 			Expect(err).To(MatchError(And(ContainSubstring("attributes.http.status_code"), ContainSubstring("long"))))
 		})
 
+		It("matches any of several values on an integer field by the whole numbers among them", func() {
+			definition, err := layout.Discover(layout.Discovery{Fields: jaegerFlattenedFields(map[string]string{"tag.code": "long"})})
+			Expect(err).NotTo(HaveOccurred())
+			source, err := definition.AttributeSource("attributes.code", esdsl.OpTerms, "error", "2")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(compiledCondition(definition.IgnoringCase(layout.FirstOf(source)))).To(MatchJSON(`{"query":{"bool":{"minimum_should_match":1,"should":[{"terms":{"tag.code":["2"]}}]}}}`))
+			_, err = definition.AttributeSource("attributes.code", esdsl.OpTerms, "error")
+			Expect(err).To(MatchError(ContainSubstring("long")))
+		})
+
 		// Discover keys tag.http_status_code as attributes.http_status_code, since
 		// it only undoes "@"; the custom separator rule still lands on that field.
 		It("checks the mapped type of the field a custom-separator rule names", func() {

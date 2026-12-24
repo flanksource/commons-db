@@ -2,8 +2,11 @@ package tracequery
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
+	"github.com/flanksource/clicky/entity"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -51,6 +54,41 @@ var _ = Describe("trace reader orchestration", func() {
 			_, err := service.ReadSpans(context.Background(), Request{}, o)
 			Expect(err).To(HaveOccurred())
 		}
+	})
+	Describe("what a filter of the host's own spans offers", func() {
+		at := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+		offer := func(filter string, spans ...Span) entity.LookupFilter {
+			for i := range spans {
+				spans[i].TraceID, spans[i].SpanID, spans[i].StartedAt, spans[i].DurationMs = "trace", fmt.Sprintf("span-%04d", i), at, 1
+			}
+			service := Service{Read: func(context.Context, Request, ReadOptions) ([]Span, error) { return spans, nil }}
+			result, err := service.Lookup(context.Background(), Request{From: at.Add(-time.Minute).Format(time.RFC3339Nano), Until: at.Add(time.Minute).Format(time.RFC3339Nano)}, Lookup{Filter: filter})
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+			return result.Filters[filter]
+		}
+
+		It("leaves out a resource's value under a span's own that cannot be offered", func() {
+			spans := []Span{
+				{Attributes: map[string]any{"plan": strings.Repeat("x", maxAttributeValueLength+1)}, Resource: map[string]any{"plan": "overruled"}},
+				{Attributes: map[string]any{"plan": []any{"a"}}, Resource: map[string]any{"plan": "overruled"}},
+				{Attributes: map[string]any{"plan": "own"}, Resource: map[string]any{"plan": "overruled"}},
+				{Resource: map[string]any{"plan": "inherited"}},
+			}
+			Expect(offer("attribute:plan", spans...).Counts).To(Equal(map[string]int{"plan=own": 1, "plan=inherited": 1}))
+			Expect(offer("attributes", spans...).Counts).To(Equal(map[string]int{"plan": 4}))
+		})
+
+		It("offers the most frequent values, up to a limit, and says how many there are", func() {
+			spans := []Span{}
+			for i := range maxOptions + 1 {
+				spans = append(spans, Span{Service: fmt.Sprintf("service-%04d", i)})
+			}
+			spans = append(spans, Span{Service: fmt.Sprintf("service-%04d", maxOptions)})
+			offered := offer("services", spans...)
+			Expect([]any{len(offered.Options), len(offered.Counts), offered.Total, offered.Truncated}).To(Equal([]any{maxOptions, maxOptions, maxOptions + 1, true}))
+			Expect(offered.Counts).To(HaveKeyWithValue(fmt.Sprintf("service-%04d", maxOptions), 2))
+			Expect(offered.Counts).NotTo(HaveKey(fmt.Sprintf("service-%04d", maxOptions-1)), "the last of the least frequent")
+		})
 	})
 	It("passes cancellation to the source and returns its error", func() {
 		ctx, cancel := context.WithCancel(context.Background())

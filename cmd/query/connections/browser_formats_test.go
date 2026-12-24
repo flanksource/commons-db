@@ -35,8 +35,10 @@ var _ = Describe("OpenSearch format detection", func() {
 		"workspans": {"traceId": "keyword", "spanId": "keyword", "@timestamp": "date", "duration": "long"},
 	}
 	var (
-		save func(models.Connection) uuid.UUID
-		get  func(id uuid.UUID, path string) *httptest.ResponseRecorder
+		save     func(models.Connection) uuid.UUID
+		get      func(id uuid.UUID, path string) *httptest.ResponseRecorder
+		upstream *httptest.Server
+		handler  *connectionBrowserHandler
 	)
 	formats := func(id uuid.UUID) []detectedFormat {
 		response := get(id, "formats")
@@ -47,7 +49,7 @@ var _ = Describe("OpenSearch format detection", func() {
 	}
 
 	BeforeEach(func() {
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer GinkgoRecover()
 			w.Header().Set("Content-Type", "application/json")
 			if r.Method == http.MethodHead {
@@ -92,7 +94,7 @@ var _ = Describe("OpenSearch format detection", func() {
 			Expect(db.Create(&connection).Error).To(Succeed())
 			return connection.ID
 		}
-		handler := newConnectionBrowserHandler("/api/v1", dbcontext.NewContext(context.Background()).WithDB(db, nil), http.NotFoundHandler())
+		handler = newConnectionBrowserHandler("/api/v1", dbcontext.NewContext(context.Background()).WithDB(db, nil), http.NotFoundHandler())
 		get = func(id uuid.UUID, path string) *httptest.ResponseRecorder {
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/connection/"+id.String()+"/browser/"+path, nil))
@@ -129,6 +131,22 @@ var _ = Describe("OpenSearch format detection", func() {
 		found := formats(save(models.Connection{Name: "traces", Type: models.ConnectionTypeOpenTelemetry,
 			Properties: types.JSONStringMap{"connection": "connection://search"}}))
 		Expect(found).To(ContainElement(And(HaveField("Index", "workspans"), HaveField("Problem", ""), HaveField("Current", true))))
+	})
+
+	It("detects a workspace's tools through a stored connection's own references", func() {
+		stored := &models.Connection{ID: uuid.New(), Name: "search", Type: models.ConnectionTypeOpenSearch, URL: "$(properties.host)", Password: "hunter2",
+			Properties: types.JSONStringMap{"host": upstream.URL}}
+		found, err := handler.searchTools(context.Background(), stored, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(found).To(Equal([]string{"logs", "traces"}))
+		Expect(stored.URL).To(Equal("$(properties.host)"), "the stored connection keeps its references")
+	})
+
+	It("keeps a resolved credential out of a failed detection", func() {
+		stored := &models.Connection{ID: uuid.New(), Name: "search", Type: models.ConnectionTypeOpenSearch, URL: "http://$(properties.host)/?token=$(password)", Password: "hunter2",
+			Properties: types.JSONStringMap{"host": "127.0.0.1:1"}}
+		_, err := handler.searchTools(context.Background(), stored, false)
+		Expect(err).To(MatchError(And(ContainSubstring("127.0.0.1:1"), Not(ContainSubstring("hunter2")))))
 	})
 
 	DescribeTable("names a missing trace index with a code the page can act on", func(connectionType string, properties types.JSONStringMap, index string) {

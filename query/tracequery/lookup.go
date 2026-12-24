@@ -1,6 +1,7 @@
 package tracequery
 
 import (
+	"cmp"
 	stdcontext "context"
 	"encoding/json"
 	"fmt"
@@ -222,15 +223,16 @@ func (s profileSource) options(r Request, siblings SpanFilter, lookup Lookup, as
 
 // attributeColumns are where the values of an attribute are read from: the
 // scopes that map a field for it or have a nested list that would hold it. The
-// resource's service.name is the span's service.
+// resource's service.name is the span's service, where a field is mapped for it.
 func (s profileSource) attributeColumns(key string) []string {
 	columns := []string{}
 	for _, scope := range []string{"attributes.", "resource."} {
-		if key == derivedServiceAttribute && scope == "resource." {
+		_, mapped := s.definition.Fields[serviceColumn]
+		if mapped && key == derivedServiceAttribute && scope == "resource." {
 			columns = append(columns, serviceColumn)
 			continue
 		}
-		_, mapped := s.definition.Fields[scope+key]
+		_, mapped = s.definition.Fields[scope+key]
 		if mapped || slices.ContainsFunc(s.definition.Nested, func(list layout.NestedAttributes) bool { return list.Prefix == scope }) {
 			columns = append(columns, scope+key)
 		}
@@ -309,19 +311,25 @@ func spanOptions(span Span, filter string) []option {
 	case "operations":
 		return []option{{value: span.Operation, label: span.Operation}}
 	}
-	// A span attribute wins over a resource attribute of the same key.
-	attributes := scalarText(span.Resource)
-	if attributes == nil {
-		attributes = map[string]string{}
-	}
-	maps.Copy(attributes, scalarText(span.Attributes))
 	options := []option{}
-	for key, text := range attributes {
-		if filter == attributesFilter {
+	if filter == attributesFilter {
+		keys := map[string]string{}
+		maps.Copy(keys, scalarText(span.Resource))
+		maps.Copy(keys, scalarText(span.Attributes))
+		for key := range keys {
 			options = append(options, option{value: key, label: key})
-		} else if attributePrefix+key == filter {
-			options = append(options, option{value: key + "=" + text, label: text})
 		}
+		return options
+	}
+	// A span attribute wins over a resource attribute of the same key, even one
+	// that cannot be offered.
+	key := strings.TrimPrefix(filter, attributePrefix)
+	value, own := span.Attributes[key]
+	if !own {
+		value = span.Resource[key]
+	}
+	if text, ok := scalarText(map[string]any{key: value})[key]; ok {
+		options = append(options, option{value: key + "=" + text, label: text})
 	}
 	return options
 }
@@ -331,9 +339,13 @@ func (r Request) with(f SpanFilter) Request {
 	return r
 }
 
+// lookupResult offers the most frequent of options, up to maxOptions.
 func lookupResult(lookup Lookup, options []option, refresh time.Duration) LookupResult {
 	filter := entity.LookupFilter{Multi: true, Options: map[string]entity.LookupNode{}, Counts: map[string]int{}, Truncated: len(options) >= maxOptions, Total: len(options)}
-	for _, item := range options {
+	slices.SortFunc(options, func(a, b option) int {
+		return cmp.Or(cmp.Compare(b.count, a.count), cmp.Compare(a.value, b.value))
+	})
+	for _, item := range options[:min(len(options), maxOptions)] {
 		filter.Options[item.value] = entity.LookupNode{Kind: "text", Plain: item.label, Text: item.label}
 		if item.count > 0 {
 			filter.Counts[item.value] = int(item.count)

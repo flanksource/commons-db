@@ -80,7 +80,7 @@ func anyAttribute(definition layout.Definition, exprs []string) (esdsl.Condition
 		if op == esdsl.OpExists {
 			values = nil
 		}
-		if key == derivedServiceAttribute {
+		if _, mapped := definition.Fields[serviceColumn]; mapped && key == derivedServiceAttribute {
 			condition, err := serviceNameCondition(definition, op, values)
 			if err != nil {
 				return esdsl.Condition{}, err
@@ -138,10 +138,15 @@ func serviceNameCondition(definition layout.Definition, op esdsl.Operator, value
 // any case.
 var errorSpellings = []string{"2", "error", "status_code_2", "status_code_error", "status_code_true", "true"}
 
-// errorCondition is a failed span: one the first of its status field and the
-// two tags the status is otherwise normalized from says failed.
+// statusAttributes are the tags a span's status is normalized from, first to
+// last.
+var statusAttributes = []string{"attributes.status.code", "attributes.status", "attributes.error", "attributes.otel.status_code"}
+
+// errorCondition is a failed span: one the first of statusAttributes to hold a
+// value says failed. The status field is read just before the tag of its name,
+// or before them all when it has another.
 func errorCondition(definition layout.Definition) (esdsl.Condition, error) {
-	sources := []layout.ValueSource{}
+	sources, own, place := []layout.ValueSource{}, []layout.ValueSource{}, 0
 	if field, mapped := definition.Fields["status"]; mapped {
 		source := layout.ValueSource{Holds: []esdsl.Condition{{Op: esdsl.OpExists, Field: field.Source}}}
 		if value, ok := field.Values["error"]; ok {
@@ -153,15 +158,21 @@ func errorCondition(definition layout.Definition) (esdsl.Condition, error) {
 		} else {
 			return esdsl.Condition{}, err
 		}
-		sources = append(sources, source)
+		own = append(own, source)
+		name := strings.ReplaceAll(strings.TrimPrefix(field.Source, "tag."), "@", ".")
+		place = max(0, slices.Index(statusAttributes, "attributes."+name))
 	}
-	for _, canonical := range []string{"attributes.error", "attributes.otel.status_code"} {
+	// status is an object, which holds no value, where status.code is a field.
+	definition.Fields = maps.Clone(definition.Fields)
+	maps.DeleteFunc(definition.Fields, func(_ string, field layout.Field) bool { return field.Type == "object" })
+	for _, canonical := range statusAttributes {
 		source, err := definition.AttributeSource(canonical, esdsl.OpTerms, errorSpellings...)
 		if err != nil {
 			return esdsl.Condition{}, fmt.Errorf("the index cannot filter on span status: %w", err)
 		}
 		sources = append(sources, source)
 	}
+	sources = slices.Insert(sources, place, own...)
 	if !slices.ContainsFunc(sources, func(source layout.ValueSource) bool { return len(source.Matches) > 0 }) {
 		return esdsl.Condition{}, fmt.Errorf("the index holds no span status to filter on")
 	}

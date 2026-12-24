@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"strings"
 
@@ -151,9 +152,34 @@ func (ctx Context) ConnectionCacheIdentity(connectionString string) (string, err
 		if err != nil {
 			return "", fmt.Errorf("resolve connection cache identity: %w", err)
 		}
+		if backend, err = resolvedAddress(ctx, *backend); err != nil {
+			return "", fmt.Errorf("resolve connection cache identity: %w", err)
+		}
 		identity += ":" + ConnectionFingerprint(*backend)
 	}
 	return identity, nil
+}
+
+// resolvedAddress is connection with the references in what
+// ConnectionFingerprint reads resolved, since a secret or config map can change
+// without the connection. It expands no workload URL, which can open a tunnel.
+func resolvedAddress(ctx Context, connection models.Connection) (*models.Connection, error) {
+	cluster, err := ctx.WithConnectionKubernetes(&connection)
+	if err != nil {
+		return nil, err
+	}
+	for _, value := range []*string{&connection.URL, &connection.Username} {
+		if *value, err = GetEnvStringFromCache(cluster, *value, connection.Namespace); err != nil {
+			return nil, err
+		}
+	}
+	connection.Properties = maps.Clone(connection.Properties)
+	for name, value := range connection.Properties {
+		if connection.Properties[name], err = GetEnvStringFromCache(cluster, value, connection.Namespace); err != nil {
+			return nil, err
+		}
+	}
+	return &connection, nil
 }
 
 // namedBackend is the connection an opentelemetry one names, found as
