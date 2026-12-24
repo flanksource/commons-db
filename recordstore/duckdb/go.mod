@@ -11,7 +11,7 @@ replace github.com/flanksource/commons-db/recordstore/parquet => ../parquet
 require (
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/flanksource/commons v1.66.0
-	github.com/flanksource/commons-db v0.1.150
+	github.com/flanksource/commons-db v0.1.151
 	github.com/flanksource/commons-db/recordstore v0.1.150
 	github.com/flanksource/commons-db/recordstore/parquet v0.1.150
 	github.com/onsi/ginkgo/v2 v2.37.0
@@ -79,7 +79,7 @@ require (
 	github.com/erikgeiser/coninput v0.0.0-20211004153227-1c3628e74d0f // indirect
 	github.com/exaring/otelpgx v0.11.1 // indirect
 	github.com/fergusstrange/embedded-postgres v1.34.0 // indirect
-	github.com/flanksource/clicky v1.21.136 // indirect
+	github.com/flanksource/clicky v1.21.139-0.20261224063640-2a2d4c80327b // indirect
 	github.com/flanksource/gomplate/v4 v4.0.15 // indirect
 	github.com/flanksource/is-healthy v1.0.93 // indirect
 	github.com/flanksource/sqlglot-go v1.7.15 // indirect

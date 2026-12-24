@@ -8,7 +8,7 @@ require (
 	github.com/benbjohnson/litestream v0.5.18
 	// Kept in lockstep with the root module's clicky pin (see ../go.mod):
 	// a workspace build resolves one clicky for every module.
-	github.com/flanksource/clicky v1.21.136
+	github.com/flanksource/clicky v1.21.139-0.20261224063640-2a2d4c80327b
 	github.com/flanksource/clicky/valkey v1.21.101
 	github.com/flanksource/commons v1.65.0
 	github.com/flanksource/commons-db v0.1.151
