@@ -57,6 +57,11 @@ var _ = Describe("OpenSearch format detection", func() {
 				_, _ = w.Write([]byte(`[]`))
 				return
 			}
+			if r.URL.Path == "/retired-spans/_field_caps" {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":{"type":"index_not_found_exception","reason":"no such index [retired-spans]"},"status":404}`))
+				return
+			}
 			if opensearchtest.ServeNewestIndex(w, r) {
 				return
 			}
@@ -126,8 +131,8 @@ var _ = Describe("OpenSearch format detection", func() {
 		Expect(found).To(ContainElement(And(HaveField("Index", "workspans"), HaveField("Problem", ""), HaveField("Current", true))))
 	})
 
-	DescribeTable("names a missing trace index with a code the page can act on", func(connectionType string) {
-		response := get(save(models.Connection{Name: "search", Type: connectionType}), "traces?lookback=1h")
+	DescribeTable("names a missing trace index with a code the page can act on", func(connectionType string, properties types.JSONStringMap, index string) {
+		response := get(save(models.Connection{Name: "search", Type: connectionType, Properties: properties}), "traces?lookback=1h")
 		Expect(response.Code).To(Equal(http.StatusNotFound), response.Body.String())
 		var failure struct {
 			Code, Message string
@@ -135,9 +140,10 @@ var _ = Describe("OpenSearch format detection", func() {
 		}
 		Expect(json.Unmarshal(response.Body.Bytes(), &failure)).To(Succeed(), response.Body.String())
 		Expect(failure.Code).To(Equal("trace_index_not_found"))
-		Expect(failure.Message).To(ContainSubstring(`no OpenSearch index matches "otel-traces-*"`))
-		Expect(failure.Context).To(Equal(map[string]any{"index": "otel-traces-*"}))
+		Expect(failure.Message).To(ContainSubstring(`no OpenSearch index matches "` + index + `"`))
+		Expect(failure.Context).To(Equal(map[string]any{"index": index}))
 	},
-		Entry("on OpenSearch", models.ConnectionTypeOpenSearch),
-		Entry("on Elasticsearch", models.ConnectionTypeElasticSearch))
+		Entry("on OpenSearch", models.ConnectionTypeOpenSearch, nil, "otel-traces-*"),
+		Entry("on Elasticsearch", models.ConnectionTypeElasticSearch, nil, "otel-traces-*"),
+		Entry("for an index the connection names", models.ConnectionTypeElasticSearch, types.JSONStringMap{"index": "retired-spans"}, "retired-spans"))
 })

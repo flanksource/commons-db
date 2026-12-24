@@ -63,7 +63,7 @@ func NewWithTransport(ctx context.Context, backend Backend, mappingConfig *logs.
 		return nil, err
 	}
 
-	pingResp, err := client.Ping()
+	pingResp, err := client.Ping(client.Ping.WithContext(ctx))
 	if err != nil {
 		return nil, ctx.Oops().Wrapf(err, "error pinging the openSearch client")
 	}

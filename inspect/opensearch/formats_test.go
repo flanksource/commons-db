@@ -118,7 +118,7 @@ var _ = Describe("known formats", func() {
 		Expect(catalog.TruncateReason).To(ContainSubstring("1 of 2 index families could not be read"))
 
 		_, err = formatCluster(resolved("gone"), created, nil).DetectFormats(context.Background(), TargetRequest{})
-		Expect(err).To(MatchError(ContainSubstring("no such index")))
+		Expect(err).To(MatchError(NoIndexError{Pattern: "gone"}))
 	})
 
 	It("says when a cluster has more families than it checks", func() {

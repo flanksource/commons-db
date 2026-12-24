@@ -38,7 +38,9 @@ func MapFieldToLogLine(key string, value any, line *LogLine, config FieldMapping
 		return nil
 	}
 
-	if slices.Contains(config.Severity, key) {
+	// An object under a severity field (ECS `log`) holds no severity itself, so
+	// its fields are kept as labels.
+	if _, object := value.(map[string]any); !object && slices.Contains(config.Severity, key) {
 		if sev, ok := value.(string); ok {
 			line.Severity, _ = utils.Stringify(sev)
 		}

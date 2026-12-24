@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
 	inspection "github.com/flanksource/commons-db/inspect"
+	logsopensearch "github.com/flanksource/commons-db/logs/opensearch"
 	opensearch "github.com/opensearch-project/opensearch-go/v2"
 	"github.com/opensearch-project/opensearch-go/v2/opensearchapi"
 )
@@ -293,6 +295,10 @@ func (i *Inspector) loadFields(ctx context.Context, request FieldRequest, inspec
 			i.client.FieldCaps.WithAllowNoIndices(false),
 		)
 	})
+	var failure *logsopensearch.OpenSearchError
+	if concreteIndex(request.Target) && errors.As(err, &failure) && failure.Type == "index_not_found_exception" {
+		return FieldCatalog{}, NoIndexError{Pattern: request.Target.Name}
+	}
 	if err != nil {
 		return FieldCatalog{}, fmt.Errorf("inspect fields of %s: %w", inspected, err)
 	}
