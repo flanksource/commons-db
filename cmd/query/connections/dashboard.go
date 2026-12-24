@@ -215,7 +215,7 @@ func dashboardEndpointFor(connection *models.Connection) *dashboardEndpoint {
 		return nil
 	}
 	if strings.Contains(raw, "=") && !strings.Contains(raw, "://") {
-		host, port := parseKeyValueDSN(raw)
+		host, _, port := parseKeyValueDSN(raw)
 		if host == "" {
 			return nil
 		}
@@ -236,15 +236,9 @@ func dashboardEndpointFor(connection *models.Connection) *dashboardEndpoint {
 }
 
 func keyValueDSNField(raw string, keys ...string) string {
-	for _, part := range strings.Split(raw, ";") {
-		key, value, found := strings.Cut(part, "=")
-		if !found {
-			continue
-		}
-		for _, candidate := range keys {
-			if strings.EqualFold(strings.TrimSpace(key), candidate) {
-				return strings.TrimSpace(value)
-			}
+	for key, value := range keyValueDSNFields(raw) {
+		if slices.Contains(keys, key) {
+			return value
 		}
 	}
 	return ""
@@ -277,9 +271,8 @@ func hasInlineConnectionCredential(raw string) bool {
 			}
 		}
 	}
-	for _, part := range strings.Split(raw, ";") {
-		key, value, found := strings.Cut(part, "=")
-		if found && isPasswordCredentialKey(key) && strings.TrimSpace(value) != "" {
+	for key, value := range keyValueDSNFields(raw) {
+		if isPasswordCredentialKey(key) && value != "" {
 			return true
 		}
 	}

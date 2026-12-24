@@ -1,10 +1,12 @@
 package connections
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"slices"
@@ -20,21 +22,39 @@ import (
 )
 
 const (
-	workspaceCachePrefix = "connections:workspace:v1:"
+	workspaceCachePrefix = "connections:workspace:v2:"
 	workspaceCacheTTL    = 24 * time.Hour
 )
 
 // workspaceDiscovery is what asking a connection's backend taught: the address
 // a secret held, and the tools the backend has data for. It carries no
-// credential.
+// credential. Its times are when the discovery that learned it started.
 type workspaceDiscovery struct {
-	Key  string `json:"key,omitempty"`
-	Host string `json:"host,omitempty"`
-	// Tools is meaningful only when ToolsKnown: a cluster holding neither logs
-	// nor traces is an answer, not a gap.
-	Tools        []string  `json:"tools,omitempty"`
-	ToolsKnown   bool      `json:"toolsKnown,omitempty"`
-	DiscoveredAt time.Time `json:"discoveredAt"`
+	Key       string    `json:"key,omitempty"`
+	Host      string    `json:"host,omitempty"`
+	AddressAt time.Time `json:"addressAt,omitzero"`
+	// Tools were found at the address ToolsKey, which is empty until the backend
+	// answered: a cluster holding neither logs nor traces is an answer, not a gap.
+	Tools    []string  `json:"tools,omitempty"`
+	ToolsKey string    `json:"toolsKey,omitempty"`
+	ToolsAt  time.Time `json:"toolsAt,omitzero"`
+}
+
+// toolsAt are the tools found at address. What was found where a connection
+// used to lead says nothing about where it leads now.
+func (d workspaceDiscovery) toolsAt(address string) ([]string, bool) {
+	return d.Tools, d.ToolsKey != "" && d.ToolsKey == address
+}
+
+// with adds what was learned, except where d is from a later discovery.
+func (d workspaceDiscovery) with(learned workspaceDiscovery) workspaceDiscovery {
+	if learned.Key != "" && !learned.AddressAt.Before(d.AddressAt) {
+		d.Key, d.Host, d.AddressAt = learned.Key, learned.Host, learned.AddressAt
+	}
+	if learned.ToolsKey != "" && !learned.ToolsAt.Before(d.ToolsAt) {
+		d.Tools, d.ToolsKey, d.ToolsAt = learned.Tools, learned.ToolsKey, learned.ToolsAt
+	}
+	return d
 }
 
 // toolDetector lists the tools a connection's backend holds data for.
@@ -47,6 +67,8 @@ type workspaceDiscoverer struct {
 	ctx    dbcontext.Context
 	store  cache.Store
 	detect toolDetector
+	// remembering is held while an entry is read, added to and written back.
+	remembering sync.Mutex
 }
 
 type discoverRequest struct {
@@ -112,24 +134,40 @@ func (d *workspaceDiscoverer) known(ctx context.Context, connections []*models.C
 	return found, nil
 }
 
-func (d *workspaceDiscoverer) remember(ctx context.Context, connection *models.Connection, all []*models.Connection, discovery workspaceDiscovery) error {
+// remember adds what was learned to the entry under key, which another discovery
+// may have written since, and returns the entry.
+func (d *workspaceDiscoverer) remember(ctx context.Context, key string, learned workspaceDiscovery) (workspaceDiscovery, error) {
+	d.remembering.Lock()
+	defer d.remembering.Unlock()
+	var discovery workspaceDiscovery
+	stored, err := d.store.Get(ctx, key)
+	if err == nil {
+		err = json.Unmarshal(stored, &discovery)
+	} else if errors.Is(err, cache.ErrKeyNotFound) {
+		err = nil
+	}
+	if err != nil {
+		return discovery, err
+	}
+	discovery = discovery.with(learned)
 	encoded, err := json.Marshal(discovery)
 	if err != nil {
-		return err
+		return discovery, err
 	}
 	ttl := d.ctx.Properties().Duration("connections.workspaces.cache.ttl", workspaceCacheTTL)
-	return d.store.Set(ctx, discoveryCacheKey(connection, all), encoded, ttl)
+	return discovery, d.store.Set(ctx, key, encoded, ttl)
 }
 
-// discover reads the targets' addresses, then asks each distinct cluster once
-// which tools it has data for. It returns what is known afterwards, and why a
+// discover reads the targets' addresses, then asks each distinct cluster which
+// tools it has data for. It returns what is known afterwards, and why a
 // connection could not be read by id; one failure never stops the others.
 func (d *workspaceDiscoverer) discover(ctx context.Context, request discoverRequest) (map[string]workspaceDiscovery, map[string]string, error) {
+	started := time.Now().UTC()
 	known, err := d.known(ctx, request.All)
 	if err != nil {
 		return nil, nil, err
 	}
-	run := &discoveryRun{discoverer: d, all: request.All, known: known, problems: map[string]string{}}
+	run := &discoveryRun{discoverer: d, started: started, all: request.All, known: known, problems: map[string]string{}}
 
 	var backends []*models.Connection
 	for _, target := range request.Targets {
@@ -145,7 +183,7 @@ func (d *workspaceDiscoverer) discover(ctx context.Context, request discoverRequ
 		return nil, nil, err
 	}
 
-	clusters := run.clustersToDetect(request)
+	clusters := run.targetedClusters(request)
 	if err := run.each(len(clusters), func(index int) error { return run.detectTools(ctx, clusters[index], request.Refresh) }); err != nil {
 		return nil, nil, err
 	}
@@ -154,6 +192,7 @@ func (d *workspaceDiscoverer) discover(ctx context.Context, request discoverRequ
 
 type discoveryRun struct {
 	discoverer *workspaceDiscoverer
+	started    time.Time
 	all        []*models.Connection
 	lock       sync.Mutex
 	known      map[string]workspaceDiscovery
@@ -171,16 +210,14 @@ func (r *discoveryRun) each(count int, work func(int) error) error {
 	return group.Wait()
 }
 
-func (r *discoveryRun) update(ctx context.Context, connection *models.Connection, change func(*workspaceDiscovery)) error {
-	r.lock.Lock()
-	discovery := r.known[connection.ID.String()]
-	change(&discovery)
-	discovery.DiscoveredAt = time.Now().UTC()
-	r.known[connection.ID.String()] = discovery
-	r.lock.Unlock()
-	if err := r.discoverer.remember(ctx, connection, r.all, discovery); err != nil {
+func (r *discoveryRun) update(ctx context.Context, connection *models.Connection, learned workspaceDiscovery) error {
+	discovery, err := r.discoverer.remember(ctx, discoveryCacheKey(connection, r.all), learned)
+	if err != nil {
 		return fmt.Errorf("remember workspace of connection %q: %w", connection.Name, err)
 	}
+	r.lock.Lock()
+	defer r.lock.Unlock()
+	r.known[connection.ID.String()] = discovery
 	return nil
 }
 
@@ -203,16 +240,19 @@ func (r *discoveryRun) readAddress(ctx context.Context, connection *models.Conne
 		r.fail(connection, err)
 		return nil
 	}
-	return r.update(ctx, connection, func(discovery *workspaceDiscovery) {
-		discovery.Key, discovery.Host = address.key, address.host
-	})
+	return r.update(ctx, connection, workspaceDiscovery{Key: address.key, Host: address.host, AddressAt: r.started})
 }
 
-// clustersToDetect lists the targets' search clusters whose tools are unknown,
-// each as every connection that reaches it, targets first.
-func (r *discoveryRun) clustersToDetect(request discoverRequest) [][]*models.Connection {
+// searchCluster is a search cluster with every connection that reaches it.
+type searchCluster struct {
+	key     string
+	members []*models.Connection
+}
+
+// targetedClusters lists the targets' search clusters, the targets first among
+// the members of each.
+func (r *discoveryRun) targetedClusters(request discoverRequest) []searchCluster {
 	members := map[string][]*models.Connection{}
-	detected := map[string]bool{}
 	var order []string
 	for index, connection := range slices.Concat(request.Targets, request.All) {
 		if workspaceKinds[connection.Type].name != searchWorkspace.name {
@@ -228,35 +268,57 @@ func (r *discoveryRun) clustersToDetect(request discoverRequest) [][]*models.Con
 		if !slices.Contains(members[address.key], connection) {
 			members[address.key] = append(members[address.key], connection)
 		}
-		detected[address.key] = detected[address.key] || r.known[connection.ID.String()].ToolsKnown
 	}
-	var clusters [][]*models.Connection
-	for _, key := range order {
-		if request.Refresh || !detected[key] {
-			clusters = append(clusters, members[key])
-		}
+	clusters := make([]searchCluster, len(order))
+	for index, key := range order {
+		clusters[index] = searchCluster{key: key, members: members[key]}
 	}
 	return clusters
 }
 
-// detectTools asks one cluster through the first of its connections that is
-// allowed to answer.
-func (r *discoveryRun) detectTools(ctx context.Context, cluster []*models.Connection, refresh bool) error {
+// detectTools asks one cluster through the connections that have not answered
+// yet, until every tool was found: each connection sees only the indexes it is
+// allowed to, so one that found nothing does not speak for the others.
+func (r *discoveryRun) detectTools(ctx context.Context, cluster searchCluster, refresh bool) error {
+	unasked, found := cluster.members, []string(nil)
+	if !refresh {
+		unasked, found = r.unanswered(cluster)
+	}
+	answered := len(unasked) < len(cluster.members)
 	var failure error
-	for _, connection := range cluster {
+	for _, connection := range unasked {
+		if ctx.Err() != nil || hasEverySearchTool(found) {
+			break
+		}
 		tools, err := r.discoverer.detect(ctx, connection, refresh)
 		if err != nil {
-			if failure == nil {
-				failure = err
-			}
+			failure = cmp.Or(failure, err)
 			continue
 		}
-		return r.update(ctx, connection, func(discovery *workspaceDiscovery) {
-			discovery.Tools, discovery.ToolsKnown = tools, true
-		})
+		answered, found = true, append(found, tools...)
+		if err := r.update(ctx, connection, workspaceDiscovery{Tools: tools, ToolsKey: cluster.key, ToolsAt: r.started}); err != nil {
+			return err
+		}
 	}
-	r.fail(cluster[0], failure)
+	if !answered {
+		r.fail(cluster.members[0], cmp.Or(failure, ctx.Err()))
+	}
 	return nil
+}
+
+// unanswered splits a cluster's members into those that never said what it
+// holds, and what the others found.
+func (r *discoveryRun) unanswered(cluster searchCluster) (unasked []*models.Connection, found []string) {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+	for _, connection := range cluster.members {
+		if tools, ok := r.known[connection.ID.String()].toolsAt(cluster.key); ok {
+			found = append(found, tools...)
+		} else {
+			unasked = append(unasked, connection)
+		}
+	}
+	return unasked, found
 }
 
 // discoveredAddress is where a connection leads: what it says, else what was
@@ -269,6 +331,20 @@ func discoveredAddress(connection *models.Connection, known map[string]workspace
 	return workspaceAddress{key: discovery.Key, host: discovery.Host}, discovery.Key != ""
 }
 
+// searchToolSignals are the tools a search cluster may have no data for.
+var searchToolSignals = []struct{ name, signal string }{
+	{"logs", opensearchinspect.SignalLogs}, {"traces", opensearchinspect.SignalTraces},
+}
+
+func hasEverySearchTool(found []string) bool {
+	for _, tool := range searchToolSignals {
+		if !slices.Contains(found, tool.name) {
+			return false
+		}
+	}
+	return true
+}
+
 // searchTools are the tools a search cluster has an index for. It fails when it
 // found none for a tool but did not get to see every index.
 func (h *connectionBrowserHandler) searchTools(ctx context.Context, connection *models.Connection, refresh bool) ([]string, error) {
@@ -277,9 +353,7 @@ func (h *connectionBrowserHandler) searchTools(ctx context.Context, connection *
 		return nil, err
 	}
 	var tools []string
-	for _, tool := range []struct{ name, signal string }{
-		{"logs", opensearchinspect.SignalLogs}, {"traces", opensearchinspect.SignalTraces},
-	} {
+	for _, tool := range searchToolSignals {
 		if slices.ContainsFunc(formats.Formats, func(format browserFormat) bool {
 			return format.Signal == tool.signal && format.Problem == ""
 		}) {

@@ -91,6 +91,8 @@ var _ = Describe("connection workspaces", func() {
 			workspaceConnection(sqlServer, "b/sql", `server=db.example.com\B;database=y`, nil),
 			workspaceConnection(sqlServer, "c/sql", "sqlserver://db.example.com/a?database=z", nil),
 			workspaceConnection(sqlServer, "d/sql", `server=db.example.com\A,14330`, nil)),
+		Entry("a SQL Server whose quoted password reads like another server", []string{"db.example.com: a/sql"},
+			workspaceConnection(sqlServer, "a/sql", `server=db.example.com;password="x;server=x\canary"`, nil)),
 		Entry("a service and the pods of a name", []string{"db.prod: a/sql", "db.prod: b/sql, c/sql"},
 			workspaceConnection(sqlServer, "a/sql", "portforward://db.prod:1433?kind=pod", nil),
 			workspaceConnection(sqlServer, "b/sql", "portforward://db.prod:1433?kind=service", nil),
@@ -186,7 +188,66 @@ var _ = Describe("connection workspaces", func() {
 			Expect(serve(http.MethodGet, "", &moved, open)).To(HaveLen(2), "an edited connection does not answer for its old server")
 		})
 
-		It("asks a cluster for its tools once, whichever connection answers", func() {
+		It("offers what any connection found, and asks each only until all is found", func() {
+			logs := workspaceConnection(search, "a/1-logs", "https://search.example.com", nil)
+			traces := workspaceConnection(search, "b/2-traces", "https://search.example.com", nil)
+			spare := workspaceConnection(search, "c/3-spare", "https://search.example.com", nil)
+			detection = func(connection *models.Connection) ([]string, error) {
+				return []string{strings.TrimLeft(connection.Name, "123-")}, nil
+			}
+			for range 2 {
+				Expect(serve(http.MethodPost, `{}`, logs, traces, spare)[0].Tools).To(Equal([]string{"logs", "traces", "query"}))
+				Expect(detected).To(Equal([]string{"1-logs", "2-traces"}))
+			}
+			Expect(serve(http.MethodGet, "", logs, traces, spare)[0].Tools).To(Equal([]string{"logs", "traces", "query"}))
+		})
+
+		It("forgets the tools of the cluster a secret address led to before", func() {
+			moving := workspaceConnection(search, "a/moving", "https://$(properties.host)", map[string]string{"host": "secret://db/host"})
+			Expect(serve(http.MethodPost, `{}`, moving)[0].ToolsDiscovered).To(BeTrue())
+
+			_, err := secrets.CoreV1().Secrets("a").Update(context.Background(), &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "a"},
+				Data:       map[string][]byte{"host": []byte("other.example.com")},
+			}, metav1.UpdateOptions{})
+			Expect(err).NotTo(HaveOccurred())
+			detection = func(*models.Connection) ([]string, error) { return nil, errors.New("403 forbidden") }
+			for _, listed := range [][]Workspace{serve(http.MethodPost, `{"refresh":true}`, moving), serve(http.MethodGet, "", moving)} {
+				Expect(listed[0].Host).To(Equal("other.example.com"))
+				Expect(listed[0].ToolsDiscovered).To(BeFalse())
+				Expect(listed[0].Tools).To(Equal([]string{"logs", "traces", "query"}))
+			}
+		})
+
+		It("keeps what a later discovery found when an earlier one ends after it", func() {
+			connection := workspaceConnection(search, "a/os", "https://search.example.com", nil)
+			all := []*models.Connection{connection}
+			asking, release := make(chan struct{}), make(chan struct{})
+			discoverer := &workspaceDiscoverer{ctx: dbcontext.New(), store: store, detect: func(_ context.Context, _ *models.Connection, refresh bool) ([]string, error) {
+				if refresh {
+					return []string{"traces"}, nil
+				}
+				close(asking)
+				<-release
+				return []string{"logs"}, nil
+			}}
+			ended := make(chan error, 1)
+			go func() {
+				_, _, err := discoverer.discover(context.Background(), discoverRequest{All: all, Targets: all})
+				ended <- err
+			}()
+			Eventually(asking).Should(BeClosed())
+			_, _, err := discoverer.discover(context.Background(), discoverRequest{All: all, Targets: all, Refresh: true})
+			Expect(err).NotTo(HaveOccurred())
+			close(release)
+			Eventually(ended).Should(Receive(BeNil()))
+
+			known, err := discoverer.known(context.Background(), all)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(known[connection.ID.String()].Tools).To(Equal([]string{"traces"}))
+		})
+
+		It("asks a connection that was denied again, and no other", func() {
 			denied := workspaceConnection(search, "a/1-denied", "https://search.example.com", nil)
 			allowed := workspaceConnection(search, "b/2-allowed", "https://search.example.com", nil)
 			detection = func(connection *models.Connection) ([]string, error) {
@@ -207,12 +268,12 @@ var _ = Describe("connection workspaces", func() {
 			Expect(detected).To(Equal([]string{"1-denied", "2-allowed"}))
 
 			Expect(serve(http.MethodPost, `{}`, denied, allowed)[0].Tools).To(Equal([]string{"logs", "query"}))
-			Expect(detected).To(HaveLen(2), "remembered tools are not detected again")
+			Expect(detected).To(Equal([]string{"1-denied", "2-allowed", "1-denied"}), "a remembered answer is not asked for again, a failure is")
 
 			detection = func(*models.Connection) ([]string, error) { return []string{"traces"}, nil }
 			Expect(serve(http.MethodPost, `{"refresh":true}`, denied, allowed)[0].Tools).To(Equal([]string{"traces", "query"}),
-				"the newest answer replaces the one another connection gave")
-			Expect(refreshed).To(Equal([]bool{false, false, true}))
+				"the newest answers replace the earlier ones")
+			Expect(refreshed).To(Equal([]bool{false, false, false, true, true}))
 		})
 
 		It("asks again when the cluster a connection wraps has moved", func() {

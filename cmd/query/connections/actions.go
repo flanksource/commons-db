@@ -1,11 +1,13 @@
 package connections
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"net"
 	"net/http"
 	"net/url"
@@ -228,7 +230,7 @@ func dialTarget(rawURL, connType string) (hostPort, scheme string, ok bool) {
 		return net.JoinHostPort(u.Hostname(), port), u.Scheme, true
 	}
 
-	if host, port := parseKeyValueDSN(rawURL); host != "" {
+	if host, _, port := parseKeyValueDSN(rawURL); host != "" {
 		if port == "" {
 			port = defaultPort(connType)
 		}
@@ -240,44 +242,91 @@ func dialTarget(rawURL, connType string) (hostPort, scheme string, ok bool) {
 	return "", "", false
 }
 
-// parseKeyValueDSN extracts the host and port from a semicolon-delimited
-// ADO/key-value connection string. An explicit "port" key takes precedence over
-// a port embedded in the server value (e.g. "server=host,1433").
-func parseKeyValueDSN(dsn string) (host, port string) {
-	var serverPort, explicitPort string
-	for _, part := range strings.Split(dsn, ";") {
-		key, val, found := strings.Cut(part, "=")
-		if !found {
-			continue
+// odbcPrefix starts a key-value connection string that quotes as ODBC does.
+const odbcPrefix = "odbc:"
+
+// splitKeyValueDSN splits a key-value connection string into its fields at the
+// semicolons outside a quoted value, as the SQL Server driver does: "..."
+// quotes, or {...} in an ODBC one, and the closing quote doubled is a literal
+// one.
+func splitKeyValueDSN(dsn string) []string {
+	dsn, odbc := strings.CutPrefix(dsn, odbcPrefix)
+	opening, closing := byte('"'), byte('"')
+	if odbc {
+		opening, closing = '{', '}'
+	}
+	var fields []string
+	start, quoted := 0, false
+	for i := 0; i < len(dsn); i++ {
+		switch {
+		case quoted && dsn[i] == closing:
+			if i+1 < len(dsn) && dsn[i+1] == closing {
+				i++
+			} else {
+				quoted = false
+			}
+		case quoted:
+		case dsn[i] == opening:
+			// An ODBC brace quotes only as the first character of a value.
+			_, value, valued := strings.Cut(dsn[start:i], "=")
+			quoted = !odbc || valued && strings.TrimSpace(value) == ""
+		case dsn[i] == ';':
+			fields, start = append(fields, dsn[start:i]), i+1
 		}
-		key = strings.ToLower(strings.TrimSpace(key))
-		val = strings.TrimSpace(val)
+	}
+	return append(fields, dsn[start:])
+}
+
+// keyValueDSNFields yields the lower-case key and unquoted value of each field
+// of a key-value connection string.
+func keyValueDSNFields(dsn string) iter.Seq2[string, string] {
+	return func(yield func(string, string) bool) {
+		for _, field := range splitKeyValueDSN(dsn) {
+			key, value, found := strings.Cut(field, "=")
+			if !found {
+				continue
+			}
+			value = strings.TrimSpace(value)
+			quotes := `""`
+			if strings.HasPrefix(dsn, odbcPrefix) {
+				quotes = "{}"
+			}
+			if len(value) > 1 && value[0] == quotes[0] && value[len(value)-1] == quotes[1] {
+				value = strings.ReplaceAll(value[1:len(value)-1], strings.Repeat(quotes[1:], 2), quotes[1:])
+			}
+			if !yield(strings.ToLower(strings.TrimSpace(key)), value) {
+				return
+			}
+		}
+	}
+}
+
+// parseKeyValueDSN extracts the host, named instance and port from a
+// semicolon-delimited ADO/key-value connection string. An explicit "port" key
+// takes precedence over a port embedded in the server value (e.g.
+// "server=host,1433").
+func parseKeyValueDSN(dsn string) (host, instance, port string) {
+	var serverPort, explicitPort string
+	for key, value := range keyValueDSNFields(dsn) {
 		switch key {
 		case "server", "data source", "address", "addr", "network address":
-			host, serverPort = splitServerValue(val)
+			host, instance, serverPort = splitServerValue(value)
 		case "port":
-			explicitPort = val
+			explicitPort = value
 		}
 	}
-	if explicitPort != "" {
-		return host, explicitPort
-	}
-	return host, serverPort
+	return host, instance, cmp.Or(explicitPort, serverPort)
 }
 
 // splitServerValue parses a SQL Server "server" value, stripping an optional
-// "tcp:" prefix and a "\instance" suffix, and splitting a trailing ",port".
-func splitServerValue(v string) (host, port string) {
-	v = strings.TrimPrefix(strings.TrimPrefix(v, "tcp:"), "np:")
-	if i := strings.LastIndex(v, ","); i >= 0 {
-		host, port = v[:i], strings.TrimSpace(v[i+1:])
-	} else {
-		host = v
+// "tcp:" prefix and splitting off a "\instance" suffix and a trailing ",port".
+func splitServerValue(v string) (host, instance, port string) {
+	host = strings.TrimPrefix(strings.TrimPrefix(v, "tcp:"), "np:")
+	if i := strings.LastIndex(host, ","); i >= 0 {
+		host, port = host[:i], strings.TrimSpace(host[i+1:])
 	}
-	if i := strings.Index(host, "\\"); i >= 0 {
-		host = host[:i]
-	}
-	return strings.TrimSpace(host), port
+	host, instance, _ = strings.Cut(host, `\`)
+	return strings.TrimSpace(host), strings.TrimSpace(instance), port
 }
 
 func httpProbe(ctx dbcontext.Context, c *models.Connection, displayURL string) testResult {
@@ -437,7 +486,7 @@ func redactConnectionURL(rawURL string) string {
 	if rawURL == "" {
 		return ""
 	}
-	if u, err := url.Parse(rawURL); err == nil && u.Scheme != "" {
+	if u, err := url.Parse(rawURL); err == nil && u.Scheme != "" && !strings.HasPrefix(rawURL, odbcPrefix) {
 		redacted := *u
 		redacted.User = nil
 		q := redacted.Query()
@@ -456,7 +505,7 @@ func redactConnectionURL(rawURL string) string {
 }
 
 func redactKeyValueDSN(dsn string) string {
-	parts := strings.Split(dsn, ";")
+	parts := splitKeyValueDSN(dsn)
 	for i, part := range parts {
 		key, val, found := strings.Cut(part, "=")
 		if !found || !isSensitiveCredentialKey(key) {
@@ -464,7 +513,11 @@ func redactKeyValueDSN(dsn string) string {
 		}
 		parts[i] = key + "=" + MaskValue(val)
 	}
-	return strings.Join(parts, ";")
+	prefix := ""
+	if strings.HasPrefix(dsn, odbcPrefix) {
+		prefix = odbcPrefix
+	}
+	return prefix + strings.Join(parts, ";")
 }
 
 func redactConnectionProperties(properties map[string]string) map[string]string {

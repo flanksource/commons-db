@@ -142,17 +142,20 @@ var _ = Describe("OpenSearch search by groups of span filters", func() {
 		}
 		explicit := span("explicit-ok", nil, "error", "true")
 		explicit["status"] = "ok"
-		index := &jaegerIndex{mapping: mappingOf(nestedTags, map[string]string{"status": "keyword"}), docs: []map[string]any{
+		both := span("both-tags", nil, "plan", "Y", "error", "true")
+		both["tag"] = map[string]any{"plan": "X", "error": "false"}
+		index := &jaegerIndex{mapping: mappingOf(bothTagShapes, map[string]string{"status": "keyword"}), docs: []map[string]any{
 			span("own-plan", map[string]string{"plan": "Y"}, "plan", "X"), span("resource-plan", map[string]string{"plan": "Y"}),
 			span("named-service", nil, "service.name", "worker"), explicit,
 			span("shouted", nil, "error", "TRUE"), span("code", nil, "otel.status_code", "STATUS_CODE_ERROR"),
 			span("overruled", nil, "error", "false", "otel.status_code", "ERROR"),
+			span("mixed-case", nil, "error", "eRRoR"), both,
 		}}
-		ids := []string{"own-plan", "resource-plan", "named-service", "explicit-ok", "shouted", "code", "overruled"}
+		ids := []string{"both-tags", "mixed-case", "own-plan", "resource-plan", "named-service", "explicit-ok", "shouted", "code", "overruled"}
 		spans, err := jaegerService(index, nil).ReadSpans(context.Background(), window, ReadOptions{IDs: ids})
 		Expect(err).NotTo(HaveOccurred())
 		for _, filter := range []SpanFilter{
-			{Attributes: Modes{"plan=Y": Include}}, {Attributes: Modes{"plan=Y": Exclude}}, {Attributes: Modes{"plan": Exclude}},
+			{Attributes: Modes{"plan=X": Include}}, {Attributes: Modes{"plan=Y": Include}}, {Attributes: Modes{"plan=Y": Exclude}}, {Attributes: Modes{"plan": Exclude}},
 			{Attributes: Modes{"service.name=worker": Include}}, {Attributes: Modes{"service.name=web": Include}}, {Attributes: Modes{"service.name=w*": Include}},
 			{Statuses: Modes{"error": Include}}, {Statuses: Modes{"ok": Include}},
 		} {
@@ -161,7 +164,7 @@ var _ = Describe("OpenSearch search by groups of span filters", func() {
 			got := listedIDs(search(index, func(r *Request) { *r = r.with(filter) }).Traces)
 			Expect(slices.Sorted(slices.Values(got))).To(Equal(slices.Sorted(slices.Values(listedIDs(want.Traces)))), toJSON(filter))
 		}
-		Expect(listedIDs(search(index, func(r *Request) { r.Statuses = Modes{"error": Include} }).Traces)).To(ConsistOf("shouted", "code"))
+		Expect(listedIDs(search(index, func(r *Request) { r.Statuses = Modes{"error": Include} }).Traces)).To(ConsistOf("shouted", "code", "mixed-case"))
 	})
 
 	It("lists traces in one order whatever the size of the page", func() {
@@ -184,6 +187,39 @@ var _ = Describe("OpenSearch search by groups of span filters", func() {
 		index.resultWindow = 1000
 		Expect(search(index, func(*Request) {}).Traces).To(HaveLen(3))
 	})
+
+	It("checks batch after batch of an index that allows fewer hits than one", func() {
+		index := noise(0, checkout()...)
+		for i := range 2500 {
+			id := fmt.Sprintf("other-%05d", i)
+			index.docs = append(index.docs, jaegerSpan(id, id, "", "noise", at.Add(time.Duration(i+1)*10*time.Millisecond)))
+		}
+		index.resultWindow = 800
+		result := search(index, func(r *Request) { r.MinSpans = 2 })
+		Expect(listedIDs(result.Traces)).To(Equal([]string{"wanted"}))
+		Expect([]any{result.Total, result.TotalIsMinimum, result.Truncated}).To(Equal([]any{1, false, (*Truncation)(nil)}))
+	})
+
+	It("says a page is past what the index lets a search reach", func() {
+		index := noise(20)
+		index.resultWindow = 15
+		cut := search(index, func(r *Request) { r.Offset, r.Limit = 10, 10 })
+		Expect([]any{len(cut.Traces), cut.Total, cut.TotalIsMinimum, cut.Truncated}).To(Equal([]any{5, 20, false, &Truncation{CheckedTraces: 15, CandidateTraces: 20}}))
+		past := search(index, func(r *Request) { r.Offset, r.Limit = 15, 10 })
+		Expect([]any{len(past.Traces), past.Total, past.TotalIsMinimum, past.Truncated}).To(Equal([]any{0, 20, false, &Truncation{CheckedTraces: 15, CandidateTraces: 20}}))
+	})
+
+	DescribeTable("counts what a page past the end skipped, when the count takes too long", func(traces, offset, total int, atLeast bool, truncated *Truncation) {
+		index := noise(traces)
+		index.countTakes, index.resultWindow = 2*countPatience, 15
+		result := search(index, func(r *Request) { r.Offset, r.Limit = offset, 5 })
+		Expect([]any{len(result.Traces), result.Total, result.TotalIsMinimum, result.Truncated}).To(Equal([]any{0, total, atLeast, truncated}))
+	},
+		Entry("none at all", 0, 0, 0, false, nil),
+		Entry("fewer than the offset", 3, 10, 3, false, nil),
+		Entry("fewer than a search may reach", 3, 100, 3, false, nil),
+		Entry("more than a search may reach", 20, 100, 15, true, &Truncation{CheckedTraces: 15, CandidateTraces: 15}),
+	)
 
 	Describe("what a filter offers", func() {
 		offer := func(index *jaegerIndex, request Request, lookup Lookup) map[string]int {
@@ -221,6 +257,20 @@ var _ = Describe("OpenSearch search by groups of span filters", func() {
 			field["tag"] = map[string]any{"oipa@plan@guid": "A"}
 			index := &jaegerIndex{mapping: bothTagShapes, docs: []map[string]any{field, jaegerSpan("as-list", "as-list", "", "web", at, "oipa.plan.guid", "B")}}
 			Expect(offer(index, window, Lookup{Filter: "attribute:oipa.plan.guid"})).To(Equal(map[string]int{"oipa.plan.guid=A": 1, "oipa.plan.guid=B": 1}))
+		})
+
+		It("leaves out the values another place overrules", func() {
+			span := func(id, service, resource string, tags ...string) map[string]any {
+				doc := jaegerSpan(id, id, "", service, at, tags...)
+				doc["process"].(map[string]any)["tags"] = []any{map[string]any{"key": "oipa.plan.guid", "value": resource}}
+				return doc
+			}
+			field := span("field", "web", "resource-1", "oipa.plan.guid", "list-1")
+			field["tag"] = map[string]any{"oipa@plan@guid": "field-1"}
+			index := &jaegerIndex{mapping: bothTagShapes, docs: []map[string]any{field,
+				span("list", "web", "resource-2", "oipa.plan.guid", "list-2"), span("resource", "api", "resource-3", "service.name", "worker")}}
+			Expect(offer(index, window, Lookup{Filter: "attribute:oipa.plan.guid"})).To(Equal(map[string]int{"oipa.plan.guid=field-1": 1, "oipa.plan.guid=list-2": 1, "oipa.plan.guid=resource-3": 1}))
+			Expect(offer(index, window, Lookup{Filter: "attribute:service.name"})).To(Equal(map[string]int{"service.name=web": 2, "service.name=worker": 1}))
 		})
 
 		It("is remembered for a relative window, and kept apart from another window's", func() {

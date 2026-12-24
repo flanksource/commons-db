@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"regexp"
 	"slices"
-	"strings"
+	"strconv"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -40,8 +41,29 @@ const (
 )
 
 // resultWindowRefusal is how OpenSearch refuses a request for more hits than
-// the index's max_result_window.
-const resultWindowRefusal = "Result window is too large"
+// the index's max_result_window, which it names.
+var resultWindowRefusal = regexp.MustCompile(`Result window is too large, from \+ size must be less than or equal to: \[(\d+)\]`)
+
+// withinWindow is what read returns once it asks for no more hits than the
+// index allows. When the index refuses, window becomes what it allows, and read
+// runs again.
+func withinWindow[T any](window *int, read func() (T, error)) (T, error) {
+	for {
+		result, err := read()
+		if err == nil {
+			return result, nil
+		}
+		refusal := resultWindowRefusal.FindStringSubmatch(err.Error())
+		if refusal == nil {
+			return result, err
+		}
+		allowed, parseErr := strconv.Atoi(refusal[1])
+		if parseErr != nil || allowed <= 0 || allowed >= *window {
+			return result, err
+		}
+		*window = allowed
+	}
+}
 
 // errSpanLimit is a read that found more spans than it was allowed.
 var errSpanLimit = errors.New("too many spans")
@@ -124,9 +146,15 @@ func (s profileSource) ofTrace(r Request, condition *esdsl.Condition) *esdsl.Con
 // page is the traces of r's page with a span meeting condition, and how many
 // there are: one collapsed search, and a count beside it.
 func (s profileSource) page(r Request, condition *esdsl.Condition) (found, error) {
+	window := opensearch.MaxResultWindow
+	return withinWindow(&window, func() (found, error) { return s.pageWithin(r, condition, window) })
+}
+
+// pageWithin is page, reading no further than the first window traces.
+func (s profileSource) pageWithin(r Request, condition *esdsl.Condition, window int) (found, error) {
 	var page found
 	var newest []query.FilterOption
-	reachable := r.Offset+r.limit() <= opensearch.MaxResultWindow
+	size := min(r.limit(), window-r.Offset)
 	group, ctx := errgroup.WithContext(s.ctx)
 	lookups := s
 	lookups.ctx = s.ctx.Wrap(ctx)
@@ -134,9 +162,9 @@ func (s profileSource) page(r Request, condition *esdsl.Condition) (found, error
 		page.total, err = lookups.count(r, condition)
 		return err
 	})
-	if reachable {
+	if size > 0 {
 		group.Go(func() (err error) {
-			newest, err = lookups.newest(r, condition, r.Offset, r.limit())
+			newest, err = lookups.newest(r, condition, r.Offset, size)
 			return err
 		})
 	}
@@ -145,22 +173,26 @@ func (s profileSource) page(r Request, condition *esdsl.Condition) (found, error
 	}
 	page.ids = optionValues(newest)
 	switch end := r.Offset + len(newest); {
-	case reachable && len(newest) == 0:
-		// Past the last trace: there are at most as many as were skipped.
-		page.total = min(page.total, r.Offset)
-	case !reachable:
-		page.truncated = &Truncation{CheckedTraces: opensearch.MaxResultWindow, CandidateTraces: max(page.total, opensearch.MaxResultWindow)}
-		if page.total == uncounted {
-			page.total, page.atLeast = opensearch.MaxResultWindow, true
-			page.truncated.CandidateTraces = page.total
-		}
-	case len(newest) < r.limit():
+	case len(newest) > 0 && len(newest) < size:
 		// The count is an estimate; the last page says exactly.
 		page.total = end
-	case page.total == uncounted:
+	case len(newest) > 0 && page.total == uncounted:
 		page.total, page.atLeast = end, true
-	default:
+	case len(newest) > 0:
 		page.total = max(page.total, end)
+	case size > 0 && (r.Offset == 0 || page.total != uncounted):
+		// Past the last trace: there are at most as many as were skipped.
+		page.total = min(page.total, r.Offset)
+	case page.total == uncounted:
+		// An empty page does not say how many of the traces it skipped exist.
+		skipped, err := s.newest(r, condition, 0, min(r.Offset, window))
+		if err != nil {
+			return found{}, err
+		}
+		page.total, page.atLeast = len(skipped), size <= 0 && len(skipped) == window
+	}
+	if size < r.limit() && (page.atLeast || page.total > window) {
+		page.truncated = &Truncation{CheckedTraces: window, CandidateTraces: page.total}
 	}
 	return page, nil
 }
@@ -227,10 +259,15 @@ func (s profileSource) batches(r Request, conditions []*esdsl.Condition, from, u
 	rarest := slices.Index(counts, slices.Min(counts))
 	lead, rest := conditions[rarest], slices.Delete(slices.Clone(conditions), rarest, rarest+1)
 
-	started, size, page := time.Now(), firstBatch, found{}
+	started, size, window, page := time.Now(), firstBatch, opensearch.MaxResultWindow, found{}
 	kept, seen, left, offset := []string{}, map[string]bool{}, r, 0
 	for exhausted := false; ; size = nextBatch {
-		traces, err := s.newest(left, lead, offset, size)
+		traces, err := withinWindow(&window, func() ([]query.FilterOption, error) {
+			if size = min(size, window-offset); size <= 0 {
+				return nil, nil
+			}
+			return s.newest(left, lead, offset, size)
+		})
 		if err != nil {
 			return found{}, err
 		}
@@ -243,7 +280,7 @@ func (s profileSource) batches(r Request, conditions []*esdsl.Condition, from, u
 			return found{}, err
 		}
 		kept = append(kept, ids...)
-		if !exhausted {
+		if len(traces) > 0 && !exhausted {
 			// The next batch starts where this one ended, a millisecond kept for
 			// the traces that share it. When they all do, it reads further in.
 			next := traces[len(traces)-1].Newest.Add(time.Millisecond)
@@ -253,7 +290,7 @@ func (s profileSource) batches(r Request, conditions []*esdsl.Condition, from, u
 				offset += size
 			}
 		}
-		if exhausted || len(kept) >= r.Offset+r.limit() || time.Since(started) > batchPatience || offset+nextBatch > opensearch.MaxResultWindow {
+		if exhausted || len(kept) >= r.Offset+r.limit() || time.Since(started) > batchPatience || offset >= window {
 			page.atLeast = !exhausted
 			break
 		}
@@ -348,13 +385,7 @@ func (s profileSource) spans(ids []string, from, until string, limit int) ([]Spa
 	search := *read.Options["search"].(*esdsl.Search)
 	search.Query = &byID
 	read.Options["search"], read.From, read.To = &search, from, until
-	spans, err := readOpenSearch(s.ctx, read, limit)
-	if err != nil && strings.Contains(err.Error(), resultWindowRefusal) {
-		// The index allows less than the default max_result_window.
-		read.Batch = 0
-		return readOpenSearch(s.ctx, read, limit)
-	}
-	return spans, err
+	return withinWindow(&read.Batch, func() ([]Span, error) { return readOpenSearch(s.ctx, read, limit) })
 }
 
 // around is r's window widened by slack on both sides.

@@ -118,8 +118,9 @@ func addWorkspacesOpenAPI(spec *rpc.OpenAPISpec) {
 		},
 		"post": {
 			Tags: []string{"Connections"}, Summary: "Discover workspace hosts and tools",
-			Description: "Reads the addresses held in secrets and asks each search cluster once whether it holds logs " +
-				"and traces, for the named connections or for all. The answers are cached until they expire or the " +
+			Description: "Reads the addresses held in secrets and asks each search cluster whether it holds logs " +
+				"and traces, for the named connections or for all. A cluster is asked through one connection after another " +
+				"until both are found, as each may see different indexes. The answers are cached until they expire or the " +
 				"connection changes; refresh asks again. A connection that cannot be read reports a problem on its scope.",
 			OperationID: "discoverConnectionWorkspaces", Responses: responses,
 			RequestBody: &rpc.OpenAPIRequestBody{Required: true, Content: map[string]rpc.OpenAPIMediaType{
