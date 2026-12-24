@@ -465,6 +465,26 @@ var _ = Describe("Shell execution", func() {
 		Expect(credentialsPath).To(BeAnExistingFile())
 	})
 
+	It("creates CredentialsDir, but no directory above it", func() {
+		parent := GinkgoT().TempDir()
+		prepare := func(credsDir string) (*SetupResult, error) {
+			return SetupEnv(shellContext(stdcontext.Background()), &Exec{Chroot: GinkgoT().TempDir(), BaseDir: GinkgoT().TempDir(), CredentialsDir: credsDir})
+		}
+
+		for range 2 {
+			prepared, err := prepare(filepath.Join(parent, "kube"))
+			Expect(err).ToNot(HaveOccurred())
+			DeferCleanup(prepared.Cleanup)
+			info, err := os.Stat(filepath.Join(parent, "kube"))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(info.Mode()).To(Equal(os.ModeDir | 0o700))
+		}
+
+		_, err := prepare(filepath.Join(parent, "missing", "kube"))
+		Expect(err).To(MatchError(ContainSubstring("create credentials directory")))
+		Expect(filepath.Join(parent, "missing")).ToNot(BeADirectory())
+	})
+
 	It("runs the command through Wrap with the prepared environment", func() {
 		var seenEnv []string
 		details, err := RunCmd(shellContext(stdcontext.Background()), Exec{

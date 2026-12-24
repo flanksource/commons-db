@@ -332,7 +332,7 @@ func SetupEnv(ctx context.Context, exec *Exec) (*SetupResult, error) {
 		if cmd.Dir, err = filepath.Abs(exec.CredentialsDir); err != nil {
 			return nil, cleanupSetupFailure(fmt.Errorf("error getting absolute path for credentials directory: %w", err), workspaceCleanup)
 		}
-		if err := os.MkdirAll(cmd.Dir, 0o700); err != nil {
+		if err := createCredentialsDir(cmd.Dir); err != nil {
 			return nil, cleanupSetupFailure(fmt.Errorf("create credentials directory: %w", err), workspaceCleanup)
 		}
 	}
@@ -364,6 +364,15 @@ func SetupEnv(ctx context.Context, exec *Exec) (*SetupResult, error) {
 		Cleanup:         cleanup,
 		sensitiveValues: uniqueValues(sensitiveValues),
 	}, nil
+}
+
+// createCredentialsDir creates dir if it is missing, and no directory above it.
+func createCredentialsDir(dir string) error {
+	parent, err := os.OpenRoot(filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	return errors.Join(parent.MkdirAll(filepath.Base(dir), 0o700), parent.Close())
 }
 
 func cleanupSetupFailure(setupErr error, cleanups ...func() error) error {
