@@ -2,6 +2,7 @@ package pullrequests
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/flanksource/commons-db/models"
@@ -105,12 +106,30 @@ func (cl *Client) Metadata(ctx context.Context, pull git.PullRequest, baseSHA st
 	return metadata, nil
 }
 
-// SetStatus posts status on commit sha.
-func (cl *Client) SetStatus(ctx context.Context, sha string, status git.CommitStatus) error {
+// SetStatus posts status on commit sha, a head of pull request number. Azure
+// DevOps shows and enforces only pull request statuses, so there it is posted
+// on the pull request's iteration of sha too, whether or not it is the latest.
+func (cl *Client) SetStatus(ctx context.Context, number int, sha string, status git.CommitStatus) error {
+	var problems []error
 	if err := cl.Repo.Provider.SetCommitStatus(ctx, cl.Repo.URL, sha, status); err != nil {
-		return fmt.Errorf("set commit status %s on %s of %s: %w", status.Context, sha, cl.Scope, err)
+		problems = append(problems, fmt.Errorf("set commit status %s on %s of %s: %w", status.Context, sha, cl.Scope, err))
 	}
-	return nil
+	if cl.Repo.URL.Provider == models.ConnectionTypeAzureDevops {
+		if err := cl.setAzureStatus(ctx, number, sha, status); err != nil {
+			problems = append(problems, fmt.Errorf("set status %s on pull request #%d of %s: %w", status.Context, number, cl.Scope, err))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func (cl *Client) setAzureStatus(ctx context.Context, number int, sha string, status git.CommitStatus) error {
+	writer, ok := cl.Repo.Provider.(git.PullRequestCheckWriter)
+	if !ok {
+		return errors.New("the Azure DevOps provider does not write pull request statuses")
+	}
+	_, err := writer.SetPullRequestCheck(ctx, cl.Repo.URL, git.PullRequestCheckOptions{Number: number, Kind: git.PullRequestCheckAzureStatus,
+		HeadSHA: sha, Status: status, AllowSupersededHead: true})
+	return err
 }
 
 // Comment adds body to pull request number and returns the comment's URL.
@@ -120,4 +139,16 @@ func (cl *Client) Comment(ctx context.Context, number int, body string) (string,
 		return "", fmt.Errorf("comment on pull request #%d of %s: %w", number, cl.Scope, err)
 	}
 	return url, nil
+}
+
+// EditComment replaces the body of a comment Activity returned.
+func (cl *Client) EditComment(ctx context.Context, number int, edit git.PullRequestCommentEdit) error {
+	editor, ok := cl.Repo.Provider.(git.PullRequestCommentEditor)
+	if !ok {
+		return fmt.Errorf("the %s provider of %s does not edit pull request comments", cl.Repo.Provider.Type(), cl.Scope)
+	}
+	if err := editor.EditPullRequestComment(ctx, cl.Repo.URL, number, edit); err != nil {
+		return fmt.Errorf("edit comment %s of pull request #%d of %s: %w", edit.ID, number, cl.Scope, err)
+	}
+	return nil
 }

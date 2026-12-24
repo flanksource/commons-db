@@ -2,19 +2,39 @@ package progress
 
 import (
 	"context"
+	"sync"
+	"time"
+
 	"github.com/flanksource/clicky/task"
 	"github.com/flanksource/commons-db/git"
-	"sync"
 )
 
-func Reads(options TaskOptions) git.ReadObserver {
+// quietRead is how long a read runs before it is worth a task. Opening a commit
+// for a few files takes milliseconds, and an operation does it many times.
+const quietRead = time.Second
+
+// Reads shows the object reads that take longer than quietRead, or fail.
+func Reads(options TaskOptions) git.ReadObserver { return reads(options, time.Now) }
+
+func reads(options TaskOptions, now func() time.Time) git.ReadObserver {
 	var mu sync.Mutex
 	steps := map[string]*task.Step{}
+	started := map[string]time.Time{}
 	return func(ctx context.Context, event git.ReadProgress) {
 		mu.Lock()
 		defer mu.Unlock()
 		step := steps[event.ID]
 		if step == nil {
+			if _, ok := started[event.ID]; !ok {
+				started[event.ID] = now()
+			}
+			if event.Err == nil && now().Sub(started[event.ID]) < quietRead {
+				if event.Done {
+					delete(started, event.ID)
+				}
+				return
+			}
+			delete(started, event.ID)
 			group := task.GroupFromContext(ctx)
 			if group == nil && options.Group != nil {
 				group = options.Group(ctx)
