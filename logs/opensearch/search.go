@@ -56,20 +56,12 @@ func New(ctx context.Context, backend Backend, mappingConfig *logs.FieldMappingC
 // NewWithTransport creates an OpenSearch client using a caller-provided HTTP
 // transport. Connection-backed callers use this to share Basic, OAuth and mTLS
 // behavior with the generic HTTP connection layer; direct log backends retain
-// the legacy username/password configuration through New.
+// the legacy username/password configuration through New. It sends nothing: a
+// server that cannot be reached is reported by the first search.
 func NewWithTransport(ctx context.Context, backend Backend, mappingConfig *logs.FieldMappingConfig, base http.RoundTripper) (*Searcher, error) {
 	client, err := NewClient(ctx, backend, base)
 	if err != nil {
 		return nil, err
-	}
-
-	pingResp, err := client.Ping(client.Ping.WithContext(ctx))
-	if err != nil {
-		return nil, ctx.Oops().Wrapf(err, "error pinging the openSearch client")
-	}
-
-	if pingResp.StatusCode != 200 {
-		return nil, ctx.Oops().Errorf("[opensearch] got ping response: %d", pingResp.StatusCode)
 	}
 
 	return &Searcher{
@@ -79,10 +71,9 @@ func NewWithTransport(ctx context.Context, backend Backend, mappingConfig *logs.
 	}, nil
 }
 
-// NewClient builds the OpenSearch client NewWithTransport searches with,
-// without pinging it. A caller that needs a second client to the same backend
-// on a different transport — a sampler kept off a recorded transport — uses it
-// to skip a second round trip.
+// NewClient builds the OpenSearch client NewWithTransport searches with. A
+// caller that needs a second client to the same backend on a different
+// transport — a sampler kept off a recorded transport — uses it.
 func NewClient(ctx context.Context, backend Backend, base http.RoundTripper) (*opensearch.Client, error) {
 	if base == nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()

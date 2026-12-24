@@ -51,7 +51,6 @@ var _ = Describe("trace search of a profile with a host-set filter", func() {
 		result, err := service.Search(context.Background(), Request{Source: "environment", Attributes: Modes{"plan=X": Include}})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Traces).To(HaveExactElements(And(HaveField("TraceID", "trace-own"), HaveField("SpanCount", 2))))
-		Expect(result.Services).To(Equal([]string{"env-a-oipa", "shared-api"}))
 		Expect(readTraces(index)).To(HaveExactElements("trace-own"))
 	})
 
@@ -60,6 +59,30 @@ var _ = Describe("trace search of a profile with a host-set filter", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Traces).To(BeEmpty())
 		Expect(index.reads).To(BeEmpty())
+	})
+
+	It("holds every group of filters, and what they offer, to its own spans", func() {
+		result, err := service.Search(context.Background(), Request{Source: "environment", Services: Modes{"env-a-oipa": Include}, And: []SpanFilter{{Services: Modes{"shared-api": Include}}}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Traces).To(BeEmpty(), "shared-api is not one of the environment's services")
+		offered, err := service.Lookup(context.Background(), Request{Source: "environment"}, Lookup{Filter: "services"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(offered.Filters["services"].Counts).To(Equal(map[string]int{"env-a-oipa": 1}))
+	})
+
+	It("never offers one environment the values found for another", func() {
+		for _, environment := range []string{"env-a-oipa", "env-b-oipa"} {
+			services := environment
+			of := Service{Profile: func(ctx context.Context, r Request) (dbcontext.Context, query.Profile, error) {
+				queryContext, profile, err := service.Profile(ctx, r)
+				return queryContext.WithTemplateValues(func(dbcontext.Context) (map[string]any, error) {
+					return map[string]any{"environment": map[string]any{"services": services}}, nil
+				}), profile, err
+			}}
+			offered, err := of.Lookup(context.Background(), Request{Source: "environment"}, Lookup{Filter: "services"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(offered.Filters["services"].Counts).To(Equal(map[string]int{environment: 1}))
+		}
 	})
 
 	It("opens a trace with a span of its own, and no other", func() {

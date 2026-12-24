@@ -39,6 +39,12 @@ type ValuesRequest struct {
 	// the documents carrying each, instead of by document count.
 	Latest string
 
+	// Few says Body narrows to so few documents that collecting their values
+	// is cheaper than building the field's global ordinals.
+	Few bool
+	// CountOnly asks how many distinct values there are and returns none.
+	CountOnly bool
+
 	// Nested names the `nested` field Field lives inside, and Where pins the
 	// entry of it the values are read from — the key of a key/value tag list.
 	//
@@ -112,10 +118,14 @@ func (t *Searcher) DistinctValues(ctx context.Context, req ValuesRequest) (Value
 		terms["order"] = map[string]any{latestAggregation: "desc"}
 		values["aggregations"] = map[string]any{latestAggregation: map[string]any{"max": map[string]any{"field": req.Latest}}}
 	}
-	body["aggregations"] = map[string]any{
-		valuesAggregation: scopeAggregation(req, values),
-		totalAggregation:  scopeAggregation(req, totalValuesAggregation(req.Field, search)),
+	if req.Few {
+		terms["execution_hint"] = "map"
 	}
+	aggregations := map[string]any{totalAggregation: scopeAggregation(req, totalValuesAggregation(req.Field, search))}
+	if !req.CountOnly {
+		aggregations[valuesAggregation] = scopeAggregation(req, values)
+	}
+	body["aggregations"] = aggregations
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return ValuesResult{}, fmt.Errorf("encode OpenSearch value lookup: %w", err)
@@ -124,11 +134,14 @@ func (t *Searcher) DistinctValues(ctx context.Context, req ValuesRequest) (Value
 	if err != nil {
 		return ValuesResult{}, err
 	}
-	result, err := parseValueAggregations(response.Aggregations, search != "")
-	if response.TimedOut || response.Shards.Failed > 0 {
-		result.Incomplete = fmt.Sprintf("%s answered from only %d of %d shards (timed out: %t)",
-			req.Index, response.Shards.Successful, response.Shards.Total, response.TimedOut)
+	result := ValuesResult{Values: []Value{}}
+	if !req.CountOnly {
+		if result.Values, err = parseValueBuckets(response.Aggregations); err != nil {
+			return ValuesResult{}, err
+		}
 	}
+	result.Total, err = parseValueTotal(response.Aggregations, search != "")
+	result.Incomplete = response.incomplete(req.Index)
 	return result, err
 }
 
@@ -217,24 +230,24 @@ func unwrapAggregation(node map[string]any, key string) (any, bool) {
 	return nil, false
 }
 
-func parseValueAggregations(aggregations map[string]any, searched bool) (ValuesResult, error) {
+func parseValueBuckets(aggregations map[string]any) ([]Value, error) {
 	values, ok := aggregations[valuesAggregation].(map[string]any)
 	if !ok {
-		return ValuesResult{}, fmt.Errorf("OpenSearch value lookup response is missing %q aggregation", valuesAggregation)
+		return nil, fmt.Errorf("OpenSearch value lookup response is missing %q aggregation", valuesAggregation)
 	}
 	raw, found := unwrapAggregation(values, "buckets")
 	if !found {
-		return ValuesResult{}, fmt.Errorf("OpenSearch value lookup aggregation %q has no buckets", valuesAggregation)
+		return nil, fmt.Errorf("OpenSearch value lookup aggregation %q has no buckets", valuesAggregation)
 	}
 	buckets, ok := raw.([]any)
 	if !ok {
-		return ValuesResult{}, fmt.Errorf("OpenSearch value lookup aggregation %q has invalid buckets", valuesAggregation)
+		return nil, fmt.Errorf("OpenSearch value lookup aggregation %q has invalid buckets", valuesAggregation)
 	}
-	result := ValuesResult{Values: make([]Value, 0, len(buckets))}
+	result := make([]Value, 0, len(buckets))
 	for _, raw := range buckets {
 		bucket, ok := raw.(map[string]any)
 		if !ok || bucket["key"] == nil {
-			return ValuesResult{}, fmt.Errorf("OpenSearch value lookup returned an invalid bucket")
+			return nil, fmt.Errorf("OpenSearch value lookup returned an invalid bucket")
 		}
 		counted := bucket["doc_count"]
 		if documents, ok := bucket[documentsAggregation].(map[string]any); ok {
@@ -242,35 +255,38 @@ func parseValueAggregations(aggregations map[string]any, searched bool) (ValuesR
 		}
 		count, ok := numberToInt64(counted)
 		if !ok {
-			return ValuesResult{}, fmt.Errorf("OpenSearch value lookup bucket %v has invalid doc_count", bucket["key"])
+			return nil, fmt.Errorf("OpenSearch value lookup bucket %v has invalid doc_count", bucket["key"])
 		}
-		result.Values = append(result.Values, Value{Value: fmt.Sprint(bucket["key"]), Count: count})
+		result = append(result, Value{Value: fmt.Sprint(bucket["key"]), Count: count})
 	}
+	return result, nil
+}
+
+func parseValueTotal(aggregations map[string]any, searched bool) (int, error) {
 	total, ok := aggregations[totalAggregation].(map[string]any)
 	if !ok {
-		return ValuesResult{}, fmt.Errorf("OpenSearch value lookup response is missing %q aggregation", totalAggregation)
+		return 0, fmt.Errorf("OpenSearch value lookup response is missing %q aggregation", totalAggregation)
 	}
 	if searched {
 		// The search filter names its cardinality "values", so the walk stops at
 		// the wrapper rather than at the count inside it.
 		scoped, found := unwrapAggregation(total, "values")
 		if !found {
-			return ValuesResult{}, fmt.Errorf("OpenSearch value lookup total has invalid values aggregation")
+			return 0, fmt.Errorf("OpenSearch value lookup total has invalid values aggregation")
 		}
 		if total, ok = scoped.(map[string]any); !ok {
-			return ValuesResult{}, fmt.Errorf("OpenSearch value lookup total has invalid values aggregation")
+			return 0, fmt.Errorf("OpenSearch value lookup total has invalid values aggregation")
 		}
 	}
 	counted, found := unwrapAggregation(total, "value")
 	if !found {
-		return ValuesResult{}, fmt.Errorf("OpenSearch value lookup total has no value")
+		return 0, fmt.Errorf("OpenSearch value lookup total has no value")
 	}
 	count, ok := numberToInt64(counted)
 	if !ok {
-		return ValuesResult{}, fmt.Errorf("OpenSearch value lookup total has invalid value")
+		return 0, fmt.Errorf("OpenSearch value lookup total has invalid value")
 	}
-	result.Total = int(count)
-	return result, nil
+	return int(count), nil
 }
 
 func numberToInt64(value any) (int64, bool) {

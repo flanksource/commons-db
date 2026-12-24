@@ -78,21 +78,20 @@ var _ = Describe("trace search expectations computed by hand", func() {
 			window = Request{From: at.Format(time.RFC3339Nano), Until: at.Add(time.Minute).Format(time.RFC3339Nano)}
 		})
 
-		DescribeTable("returns the traces, total and root operation counts worked out by hand", func(change func(*Request), wantIDs []string, wantTotal, wantRootOperations int) {
+		DescribeTable("returns the traces and total worked out by hand", func(change func(*Request), wantIDs []string, wantTotal int) {
 			request := window
 			change(&request)
 			result := searchBoth(spans, request)
 			Expect(result.Traces).NotTo(BeNil())
 			Expect(foundTraceIDs(result)).To(Equal(wantIDs))
 			Expect(result.Total).To(Equal(wantTotal))
-			Expect(result.RootOperations).To(HaveLen(wantRootOperations))
 		},
-			Entry("at least two spans: A and C, newest first, with every operation still counted", func(r *Request) { r.MinSpans = 2 }, []string{"C", "A"}, 2, 3),
-			Entry("at least 100ms: A lasts 300ms, B 50ms and C 400ms", func(r *Request) { r.MinDuration = "100ms" }, []string{"C", "A"}, 2, 2),
-			Entry("an error status: only A has a failed span", func(r *Request) { r.Statuses = Modes{"error": Include} }, []string{"A"}, 1, 1),
-			Entry("an ok status: the traces with no failed span", func(r *Request) { r.Statuses = Modes{"ok": Include} }, []string{"C", "B"}, 2, 2),
-			Entry("an offset past the end keeps the total", func(r *Request) { r.Offset = 5 }, []string{}, 3, 3),
-			Entry("an offset of one with a limit of one", func(r *Request) { r.Offset, r.Limit = 1, 1 }, []string{"B"}, 3, 3),
+			Entry("at least two spans: A and C, newest first", func(r *Request) { r.MinSpans = 2 }, []string{"C", "A"}, 2),
+			Entry("a span of at least 250ms: the roots of A and C", func(r *Request) { r.MinDuration = "250ms" }, []string{"C", "A"}, 2),
+			Entry("an error status: only A has a failed span", func(r *Request) { r.Statuses = Modes{"error": Include} }, []string{"A"}, 1),
+			Entry("an ok status: every trace has a span that did not fail", func(r *Request) { r.Statuses = Modes{"ok": Include} }, []string{"C", "B", "A"}, 3),
+			Entry("an offset past the end keeps the total", func(r *Request) { r.Offset = 5 }, []string{}, 3),
+			Entry("an offset of one with a limit of one", func(r *Request) { r.Offset, r.Limit = 1, 1 }, []string{"B"}, 3),
 		)
 
 		It("reports C's duration and span count as computed by hand", func() {

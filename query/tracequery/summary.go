@@ -10,6 +10,9 @@ import (
 // conversationKey is the OpenTelemetry GenAI attribute naming the session a span runs in.
 const conversationKey = "gen_ai.conversation.id"
 
+// maxAttributeValueLength is the longest attribute value a summary keeps.
+const maxAttributeValueLength = 100
+
 // RootState is what choosing a trace's root incrementally needs: the root is
 // the parentless span, else the earliest, and the lowest span ID breaks a tie.
 type RootState struct {

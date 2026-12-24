@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	dbcontext "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/logs/opensearch"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/otel/span/layout"
 	"github.com/flanksource/commons-db/query"
@@ -15,8 +16,9 @@ import (
 )
 
 const (
-	traceColumn   = "trace_id"
-	serviceColumn = "service"
+	traceColumn     = "trace_id"
+	serviceColumn   = "service"
+	operationColumn = "operation"
 )
 
 // profileSource searches the span index of an opentelemetry profile. Which
@@ -112,7 +114,6 @@ func newProfileSource(ctx dbcontext.Context, p query.Profile) (profileSource, er
 		Search:   cmp.Or(p.Search, &esdsl.Search{}), Spans: p.Spans, Params: filterParams,
 		Columns: []query.ColumnDef{
 			{Name: traceColumn, Filter: &query.ColumnFilterDef{Kind: query.ColumnFilterKindTerms}},
-			{Name: serviceColumn, Filter: &query.ColumnFilterDef{Kind: query.ColumnFilterKindTerms}},
 		},
 	}
 	source.read = source.traceRead(options)
@@ -131,14 +132,16 @@ func (s profileSource) traceRead(options map[string]any) providers.OpenTelemetry
 		read["serviceField"] = service.Source
 	}
 	read["search"] = &esdsl.Search{TimeFieldFormat: clock.TimeFieldFormat()}
-	return providers.OpenTelemetryRead{Connection: s.profile.Provider.Connection, Options: read, Tiebreaker: s.spanIDField}
+	return providers.OpenTelemetryRead{Connection: s.profile.Provider.Connection, Options: read, Tiebreaker: s.spanIDField, Batch: opensearch.MaxResultWindow}
 }
 
 // spanLookup asks which values a column of the profile's spans has.
 type spanLookup struct {
 	column      string
 	from, until string
-	limit       int
+	// search keeps the values containing it.
+	search string
+	limit  int
 	query.FilterValueScope
 	// wholeTraces drops the profile's own filters, for the spans of traces that
 	// were already found through them.
@@ -149,6 +152,9 @@ func (s profileSource) values(lookup spanLookup) ([]query.FilterOption, int, err
 	profile, input := s.profile, map[string]any{}
 	if lookup.wholeTraces {
 		profile.Params, profile.Search = nil, &esdsl.Search{}
+	}
+	if lookup.column != traceColumn {
+		profile.Columns = []query.ColumnDef{{Name: lookup.column, Filter: &query.ColumnFilterDef{Kind: query.ColumnFilterKindTerms}}}
 	}
 	profile.Params = slices.Clone(profile.Params)
 	for _, bound := range []struct {
@@ -162,14 +168,14 @@ func (s profileSource) values(lookup spanLookup) ([]query.FilterOption, int, err
 	}
 	found, total, err := query.LookupFilterValues(s.ctx, query.FilterValueLookupRequest{
 		Profile: profile, Input: input, Key: query.ColumnFilterPrefix + lookup.column,
-		Limit: lookup.limit, FilterValueScope: lookup.FilterValueScope,
+		Search: lookup.search, Limit: lookup.limit, FilterValueScope: lookup.FilterValueScope,
 	})
 	if err != nil {
 		return nil, 0, err
 	}
 	// The backend's total is an estimate; below the limit every value was named.
 	count := len(found)
-	if count >= lookup.limit && total != nil {
+	if (lookup.CountOnly || count >= lookup.limit) && total != nil {
 		count = max(count, int(total.Value))
 	}
 	return found, count, nil

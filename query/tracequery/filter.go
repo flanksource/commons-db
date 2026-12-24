@@ -60,29 +60,21 @@ func (m Modes) pass(has func(string) bool) bool {
 	return matched
 }
 
-// passAttributes reports whether spans pass attribute filters: included
-// expressions are any-of per key and all-of across keys, and any span
-// matching an excluded expression rejects the trace.
-func (m Modes) passAttributes(spans []Span) bool {
-	anySpan := func(expr string) bool {
-		for _, span := range spans {
-			if attributeMatches(span, expr) {
-				return true
-			}
-		}
-		return false
-	}
+// passAttributes reports whether span passes attribute filters: included
+// expressions are any-of per key and all-of across keys, and an excluded one
+// rejects it.
+func (m Modes) passAttributes(span Span) bool {
 	for _, exprs := range m.includedByKey() {
 		matched := false
 		for _, expr := range exprs {
-			matched = matched || anySpan(expr)
+			matched = matched || attributeMatches(span, expr)
 		}
 		if !matched {
 			return false
 		}
 	}
 	for _, expr := range m.values(Exclude) {
-		if anySpan(expr) {
+		if attributeMatches(span, expr) {
 			return false
 		}
 	}
@@ -94,16 +86,20 @@ func (m Modes) passAttributes(spans []Span) bool {
 func (m Modes) includedByKey() map[string][]string {
 	byKey := map[string][]string{}
 	for _, expr := range m.values(Include) {
-		key, _, _ := strings.Cut(expr, "=")
-		byKey[key] = append(byKey[key], expr)
+		byKey[attributeKey(expr)] = append(byKey[attributeKey(expr)], expr)
 	}
 	return byKey
 }
 
-func validAttribute(expr string) error {
+// attributeKey is the attribute an expression filters on.
+func attributeKey(expr string) string {
 	key, _, _ := strings.Cut(expr, "=")
-	if strings.TrimSpace(key) == "" {
-		return fmt.Errorf("an attribute filter is key, key=value or key=prefix*")
+	return strings.TrimSpace(key)
+}
+
+func validAttribute(expr string) error {
+	if attributeKey(expr) == "" {
+		return fmt.Errorf("an attribute filter is key, key=value or a value with * wildcards")
 	}
 	return nil
 }

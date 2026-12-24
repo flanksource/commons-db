@@ -4,6 +4,7 @@ import (
 	gocontext "context"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,7 +55,7 @@ type connectionLeaseResolverKey struct{}
 
 type connectionResolverState struct {
 	resolver ConnectionResolver
-	scope    uint64
+	scope    string
 }
 
 var connectionResolverScopes atomic.Uint64
@@ -65,8 +66,20 @@ func (k Context) WithConnectionResolver(resolver ConnectionResolver) Context {
 	}
 	return k.WithValue(connectionResolverKey{}, connectionResolverState{
 		resolver: resolver,
-		scope:    connectionResolverScopes.Add(1),
+		scope:    strconv.FormatUint(connectionResolverScopes.Add(1), 10),
 	})
+}
+
+// WithConnectionCacheScope names what the context's connection resolver
+// answers from, in place of an identity of its own. A host that builds a
+// resolver for every request gives those that resolve every reference alike one
+// scope, so that what is cached for one request serves the next.
+func (k Context) WithConnectionCacheScope(scope string) Context {
+	resolver := k.connectionResolver()
+	if resolver == nil || scope == "" {
+		panic("a connection cache scope needs a connection resolver and a name")
+	}
+	return k.WithValue(connectionResolverKey{}, connectionResolverState{resolver: resolver, scope: scope})
 }
 
 // ConnectionResolver is the resolver this context asks before the connections
@@ -87,7 +100,7 @@ func (k Context) CanResolveConnectionReferences() bool {
 
 func (k Context) ConnectionCacheScope() string {
 	if state, ok := k.Value(connectionResolverKey{}).(connectionResolverState); ok && state.resolver != nil {
-		return fmt.Sprintf("resolver:%d:namespace:%s", state.scope, k.GetNamespace())
+		return fmt.Sprintf("resolver:%s:namespace:%s", state.scope, k.GetNamespace())
 	}
 	if database := k.DB(); database != nil {
 		return fmt.Sprintf("db:%p:namespace:%s", database, k.GetNamespace())

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"time"
@@ -32,6 +33,13 @@ type cachedFilterValues struct {
 
 var filterValueCache = inspect.NewMemo(inspect.MemoOptions[cachedFilterValues]{
 	Policy: inspect.Policy(inspect.CacheClassFilterValues),
+	Weight: func(values cachedFilterValues) int { return len(values.Options) },
+})
+
+// traceValueCache holds the values of a moving window, which are worth keeping
+// for as long as they were expensive to find.
+var traceValueCache = inspect.NewMemo(inspect.MemoOptions[cachedFilterValues]{
+	Policy: inspect.Policy(inspect.CacheClassTraceValues),
 	Weight: func(values cachedFilterValues) int { return len(values.Options) },
 })
 
@@ -177,7 +185,7 @@ func LookupFilterValues(ctx context.Context, request FilterValueLookupRequest) (
 	if len(lookup.Binding.Options) > 0 {
 		return enumeratedFilterOptions(lookup.Binding.Options, lookup.Search)
 	}
-	if (request.Latest || request.Where != nil) && profile.Provider.Type != "opentelemetry" {
+	if (request.Latest || request.Where != nil || request.CacheAs != "") && profile.Provider.Type != "opentelemetry" {
 		return nil, nil, fmt.Errorf("provider %q cannot list the values of a scoped span search", profile.Provider.Type)
 	}
 	provider, err := GetProvider(profile.Provider.Type)
@@ -273,9 +281,21 @@ func lookupCachedFilterValues(ctx context.Context, provider FilterLookupProvider
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := filterValueCache.Get(ctx, inspect.GetOptions[cachedFilterValues]{
+	cache := filterValueCache
+	if lookup.CacheAs != "" {
+		cache = traceValueCache
+	}
+	result, err := cache.Get(ctx, inspect.GetOptions[cachedFilterValues]{
 		Key: cacheKey, Refresh: req.Inspection.Refresh,
 		Load: func(fillContext stdcontext.Context) (cachedFilterValues, error) {
+			lookup := lookup
+			if lookup.Within != nil {
+				within, err := lookup.Within(fillContext)
+				if err != nil {
+					return cachedFilterValues{}, err
+				}
+				lookup.Where = esdsl.AllOf(lookup.Where, within)
+			}
 			options, total, err := lookupFilterValues(ctx.Wrap(fillContext), provider, req, lookup)
 			return cachedFilterValues{Options: options, Total: total}, err
 		},
@@ -315,6 +335,13 @@ type filterValueCacheIdentity struct {
 }
 
 func filterValueCacheKey(identity filterValueCacheIdentity, req ProviderRequest, lookup FilterValueSearch) (string, error) {
+	if lookup.CacheAs != "" {
+		lookup.Where = nil
+		req.Params = maps.Clone(req.Params)
+		maps.DeleteFunc(req.Params, func(name string, _ any) bool {
+			return req.ParamRoles[name] == ParamRoleTimeFrom || req.ParamRoles[name] == ParamRoleTimeTo
+		})
+	}
 	payload, err := json.Marshal(struct {
 		Identity         string
 		ProviderIdentity string

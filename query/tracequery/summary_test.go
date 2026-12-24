@@ -191,25 +191,25 @@ var _ = Describe("trace summaries", func() {
 			got, err := service.Search(context.Background(), request)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got).To(Equal(want))
-			if len(request.Attributes) == 0 {
-				Expect(reads).To(BeEmpty(), "only the any-span attribute filter loads spans")
+			if len(request.filters()) == 0 {
+				Expect(reads).To(BeEmpty(), "only a filter on spans loads them")
 			} else {
 				Expect(reads).NotTo(BeEmpty())
 			}
 		},
 			Entry("everything", Request{}),
-			Entry("attribute include", Request{Attributes: Modes{"http.status_code=50*": Include, "http.method": Include}}),
+			Entry("attribute include", Request{Attributes: Modes{"http.status_code=50*": Include}, And: []SpanFilter{{Attributes: Modes{"http.method": Include}}}}),
 			Entry("attribute exclude", Request{Attributes: Modes{"http.status_code=501": Exclude}}),
 			Entry("statuses", Request{Statuses: Modes{"error": Include}}),
 			Entry("ok only", Request{Statuses: Modes{"ok": Include}}),
-			Entry("operations", Request{Operations: Modes{"op-1": Include, "first root": Include}}),
+			Entry("operations", Request{Operations: Modes{"op-1": Include, "work": Include}}),
 			Entry("services", Request{Services: Modes{"db": Include, "web": Exclude}}),
 			Entry("min spans", Request{MinSpans: 3}),
 			Entry("min and max duration", Request{MinDuration: "30ms", MaxDuration: "3700s"}),
 			Entry("offset and limit", Request{Offset: 1, Limit: 2}),
 			Entry("an out of range offset", Request{Offset: 50}),
 			Entry("a single trace", Request{TraceID: "trace-2"}),
-			Entry("attributes with paging and a status", Request{Attributes: Modes{"n": Include}, Statuses: Modes{"error": Include}, Limit: 1, Offset: 1}),
+			Entry("attributes with paging and a status", Request{Attributes: Modes{"http.status_code": Include}, Statuses: Modes{"error": Include}, Limit: 1, Offset: 1}),
 		)
 
 		It("fails loudly when a candidate trace has no spans to check attributes against", func() {

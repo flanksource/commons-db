@@ -1,0 +1,172 @@
+package tracequery
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("OpenSearch search by groups of span filters", func() {
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	window := Request{Source: "search", Index: "traces-*", Format: "jaeger", From: at.Add(-3 * time.Hour).Format(time.RFC3339Nano), Until: at.Add(time.Minute).Format(time.RFC3339Nano)}
+	search := func(index *jaegerIndex, change func(*Request)) SearchResult {
+		request := window
+		change(&request)
+		result, err := jaegerService(index, nil).Search(context.Background(), request)
+		ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		return result
+	}
+	// noise is n single-span traces, one a second, newer than at.
+	noise := func(n int, docs ...map[string]any) *jaegerIndex {
+		for i := range n {
+			docs = append(docs, jaegerSpan(fmt.Sprintf("other-%05d", i), fmt.Sprintf("noise-%05d", i), "", "noise", at.Add(time.Second)))
+		}
+		return &jaegerIndex{mapping: mappingOf(nestedTags), docs: docs}
+	}
+	checkout := func() []map[string]any {
+		slow := jaegerSpan("wanted", "root", "", "web", at)
+		slow["duration"] = float64(500_000)
+		return []map[string]any{slow, jaegerSpan("wanted", "child", "root", "db", at.Add(100*time.Millisecond), "error", "true", "plan", "X")}
+	}
+
+	It("matches filters on one span within a group, and on any span across groups", func() {
+		index := noise(5, checkout()...)
+		both := func(r *Request) { r.Services, r.Statuses = Modes{"web": Include}, Modes{"error": Include} }
+		Expect(search(index, both).Traces).To(BeEmpty(), "the failed span is in db")
+		apart := func(r *Request) {
+			r.Services, r.And = Modes{"web": Include}, []SpanFilter{{Statuses: Modes{"error": Include}}}
+		}
+		Expect(listedIDs(search(index, apart).Traces)).To(Equal([]string{"wanted"}))
+	})
+
+	DescribeTable("finds a match behind more newer traces than a page or a batch", func(filter func(*Request)) {
+		index := noise(nextBatch+firstBatch+1, checkout()...)
+		result := search(index, filter)
+		Expect(listedIDs(result.Traces)).To(Equal([]string{"wanted"}))
+		Expect([]any{result.Total, result.TotalIsMinimum, result.Truncated}).To(Equal([]any{1, false, (*Truncation)(nil)}))
+		Expect(readTraces(index)).To(HaveExactElements("wanted"))
+	},
+		Entry("a minimum span count", func(r *Request) { r.MinSpans = 2 }),
+		Entry("an error", func(r *Request) { r.Statuses = Modes{"error": Include} }),
+		Entry("an operation", func(r *Request) { r.Operations = Modes{"child": Include} }),
+		Entry("an excluded service", func(r *Request) { r.Services = Modes{"noise": Exclude} }),
+		Entry("a minimum duration", func(r *Request) { r.MinDuration = "400ms" }),
+		Entry("a wildcard", func(r *Request) { r.Attributes = Modes{"service.name=*eb": Include} }),
+		Entry("two groups", func(r *Request) {
+			r.Services, r.And = Modes{"db": Include}, []SpanFilter{{Services: Modes{"web": Include}}}
+		}),
+	)
+
+	It("pages in order without repeats, reading only the page's traces", func() {
+		index := &jaegerIndex{mapping: mappingOf(nestedTags)}
+		want := []string{}
+		for i := range 25 {
+			id := fmt.Sprintf("trace-%02d", i)
+			want = append(want, id)
+			// Spread over the slices the window is searched in.
+			index.docs = append(index.docs, jaegerSpan(id, id, "", "web", at.Add(-time.Duration(i*i)*15*time.Second)))
+		}
+		got := []string{}
+		for offset := 0; offset < 30; offset += 10 {
+			index.reads = nil
+			result := search(index, func(r *Request) { r.Offset, r.Limit = offset, 10 })
+			Expect(result.Total).To(Equal(25))
+			if len(result.Traces) > 0 {
+				Expect(readTraces(index)).To(ConsistOf(listedIDs(result.Traces)))
+			}
+			got = append(got, listedIDs(result.Traces)...)
+		}
+		Expect(got).To(Equal(want))
+	})
+
+	It("does not wait for a count that takes much longer than the page", func() {
+		index := noise(20)
+		index.countTakes = 2 * countPatience
+		started := time.Now()
+		result := search(index, func(r *Request) { r.Limit = 10 })
+		Expect([]any{len(result.Traces), result.Total, result.TotalIsMinimum}).To(Equal([]any{10, 10, true}))
+		Expect(time.Since(started)).To(BeNumerically("<", 2*countPatience))
+		last := search(index, func(r *Request) { r.Limit, r.Offset = 15, 10 })
+		Expect([]any{len(last.Traces), last.Total, last.TotalIsMinimum}).To(Equal([]any{10, 20, false}), "the last page says how many there are")
+	})
+
+	It("says a total is a minimum when it stops at a full page", func() {
+		index := &jaegerIndex{mapping: mappingOf(nestedTags)}
+		for i := range firstBatch + 10 {
+			id := fmt.Sprintf("trace-%05d", i)
+			index.docs = append(index.docs, jaegerSpan(id, id+"-root", "", "web", at), jaegerSpan(id, id+"-child", id+"-root", "db", at))
+		}
+		result := search(index, func(r *Request) { r.MinSpans, r.Limit = 2, 5 })
+		Expect([]any{len(result.Traces), result.Total, result.TotalIsMinimum, result.Truncated}).To(Equal([]any{5, firstBatch, true, (*Truncation)(nil)}))
+	})
+
+	It("lists the traces of a page that fit, and says how many it left out", func() {
+		index := &jaegerIndex{mapping: mappingOf(nestedTags), docs: []map[string]any{jaegerSpan("small", "small", "", "web", at.Add(time.Second))}}
+		for i := range maxPageSpans {
+			index.docs = append(index.docs, jaegerSpan("big", fmt.Sprintf("big-%d", i), "", "web", at))
+		}
+		result := search(index, func(*Request) {})
+		Expect(listedIDs(result.Traces)).To(Equal([]string{"small"}))
+		Expect(result.Truncated).To(Equal(&Truncation{SpanLimit: maxPageSpans, CheckedTraces: 1, CandidateTraces: 2}))
+	})
+
+	It("agrees with a search of the same spans in memory", func() {
+		index := noise(5, checkout()...)
+		spans, err := jaegerService(index, nil).ReadSpans(context.Background(), window, ReadOptions{IDs: []string{"wanted", "other-00000", "other-00001", "other-00002", "other-00003", "other-00004"}})
+		Expect(err).NotTo(HaveOccurred())
+		for _, filter := range []SpanFilter{{}, {Statuses: Modes{"ok": Include}}, {Statuses: Modes{"error": Exclude}, Services: Modes{"db": Include}}, {Attributes: Modes{"plan": Exclude}},
+			{Attributes: Modes{"plan=X": Include, "error": Include}}, {MaxDuration: "1ms"}, {MinDuration: "2ms"}, {Operations: Modes{"root": Exclude}, Services: Modes{"noise": Exclude}}} {
+			change := func(r *Request) { *r = r.with(filter) }
+			request := window
+			change(&request)
+			want, err := Search(spans, request)
+			Expect(err).NotTo(HaveOccurred())
+			got := listedIDs(search(index, change).Traces)
+			Expect(slices.Sorted(slices.Values(got))).To(Equal(slices.Sorted(slices.Values(listedIDs(want.Traces)))), toJSON(filter))
+		}
+	})
+
+	Describe("what a filter offers", func() {
+		offer := func(index *jaegerIndex, request Request, lookup Lookup) map[string]int {
+			result, err := jaegerService(index, nil).Lookup(context.Background(), request, lookup)
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+			ExpectWithOffset(1, result.RefreshAfterMs).To(BeNumerically(">", 0))
+			return result.Filters[lookup.Filter].Counts
+		}
+
+		It("is narrowed by its siblings but not by itself", func() {
+			request := window
+			request.Services, request.Attributes = Modes{"web": Include}, Modes{"plan=X": Include}
+			Expect(offer(noise(3, checkout()...), request, Lookup{Filter: "services"})).To(Equal(map[string]int{"db": 1}))
+		})
+
+		It("names attributes, then the values of one", func() {
+			Expect(offer(noise(3, checkout()...), window, Lookup{Filter: "attributes"})).To(Equal(map[string]int{"error": 1, "plan": 1}))
+			Expect(offer(noise(3, checkout()...), window, Lookup{Filter: "attribute:plan"})).To(Equal(map[string]int{"plan=X": 1}))
+		})
+
+		It("comes, for a further group, from the traces the first one finds", func() {
+			request := window
+			request.Services, request.And = Modes{"web": Include}, []SpanFilter{{}}
+			Expect(offer(noise(3, checkout()...), request, Lookup{Filter: "services", Group: 1})).To(Equal(map[string]int{"db": 1, "web": 1}))
+		})
+
+		It("is remembered for a relative window, and kept apart from another window's", func() {
+			index := noise(3, checkout()...)
+			service := jaegerService(index, nil)
+			ask := func(lookback string) {
+				_, err := service.Lookup(context.Background(), Request{Source: "search", Index: "traces-*", Format: "jaeger", Lookback: lookback}, Lookup{Filter: "services"})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			ask("1h")
+			ask("1h")
+			Expect(index.queries).To(HaveLen(1))
+			ask("2h")
+			Expect(index.queries).To(HaveLen(2))
+		})
+	})
+})

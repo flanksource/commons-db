@@ -10,13 +10,11 @@ import (
 
 const (
 	maxSpans = 100000
-	// maxSearchSpans is the most spans an OpenSearch search reads to list
-	// traces, few enough to answer within handlerTimeout.
-	maxSearchSpans = 5000
-	// maxCandidateTraces is the most matching traces one search names.
-	maxCandidateTraces = 10000
-	// maxServices is the most services a search offers as filters.
-	maxServices = 1000
+	// maxPageSpans is the most spans an OpenSearch search reads to list the
+	// traces of a page, few enough to answer within handlerTimeout.
+	maxPageSpans = 20000
+	// defaultLookback is the window of a request that names none.
+	defaultLookback = "1h"
 	// traceSlack is how far outside a search's window the spans of its traces
 	// are read. Spans are indexed by day, so an open read would search every
 	// day kept for traces that ran within this one.
@@ -116,7 +114,8 @@ func (s Service) source(ctx context.Context, r Request) (profileSource, error) {
 	if err != nil {
 		return profileSource{}, err
 	}
-	return newProfileSource(s.Connections.Attach(dbcontext.NewContext(ctx)), profile)
+	attached := s.Connections.Attach(dbcontext.NewContext(ctx))
+	return newProfileSource(attached.WithConnectionCacheScope(dbcontext.ConnectionFingerprint(*c)), profile)
 }
 
 // ReadSpans reads the spans o selects, without assembling a search. Without a
@@ -144,7 +143,7 @@ func (s Service) ReadSpans(ctx context.Context, r Request, o ReadOptions) ([]Spa
 			return nil, fmt.Errorf("%w: %s", ErrTraceNotFound, id)
 		}
 	}
-	return source.spans(o.IDs, r.From, r.Until)
+	return source.spans(o.IDs, r.From, r.Until, maxSpans)
 }
 
 func (r Request) window(now time.Time) (Request, error) {
@@ -158,7 +157,7 @@ func (r Request) window(now time.Time) (Request, error) {
 	}
 	lookback := r.Lookback
 	if lookback == "" {
-		lookback = "1h"
+		lookback = defaultLookback
 	}
 	d, err := time.ParseDuration(lookback)
 	if err != nil || d <= 0 {

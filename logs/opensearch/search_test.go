@@ -152,15 +152,20 @@ func TestNewHonorsInsecureTLS(t *testing.T) {
 		Address: server.URL, Username: &types.EnvVar{ValueStatic: "reader"},
 		Password: &types.EnvVar{ValueStatic: "secret"},
 	}
-	if _, err := New(ctx, credentials, nil); err == nil {
-		t.Fatal("self-signed TLS must fail without explicit insecure TLS")
+	request := Request{Index: "logs", Query: `{"query":{"match_all":{}}}`, Limit: "10"}
+	verifying, err := New(ctx, credentials, nil)
+	if err != nil {
+		t.Fatalf("create the verifying client: %v", err)
+	}
+	if _, err := verifying.SearchRaw(ctx, request); err == nil || !strings.Contains(err.Error(), "certificate") {
+		t.Fatalf("self-signed TLS must fail without explicit insecure TLS, got %v", err)
 	}
 	credentials.InsecureTLS = true
 	searcher, err := New(ctx, credentials, nil)
 	if err != nil {
 		t.Fatalf("insecure TLS connection failed: %v", err)
 	}
-	if _, err := searcher.SearchRaw(ctx, Request{Index: "logs", Query: `{"query":{"match_all":{}}}`, Limit: "10"}); err != nil {
+	if _, err := searcher.SearchRaw(ctx, request); err != nil {
 		t.Fatalf("search over insecure TLS failed: %v", err)
 	}
 }

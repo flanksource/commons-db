@@ -13,7 +13,7 @@ import (
 )
 
 var _ = Describe("Connecting to a cluster", func() {
-	It("stops waiting for a stalled ping when the caller's context ends", func() {
+	It("stops waiting for a stalled search when the caller's context ends", func() {
 		release := make(chan struct{})
 		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
 		DeferCleanup(server.Close)
@@ -23,7 +23,11 @@ var _ = Describe("Connecting to a cluster", func() {
 
 		failed := make(chan error, 1)
 		go func() {
-			_, err := New(context.NewContext(deadline), Backend{Address: server.URL}, nil)
+			ctx := context.NewContext(deadline)
+			searcher, err := New(ctx, Backend{Address: server.URL}, nil)
+			if err == nil {
+				_, err = searcher.SearchRaw(ctx, Request{Index: "logs", Query: `{}`, Limit: "1"})
+			}
 			failed <- err
 		}()
 		Eventually(failed, 5*time.Second).Should(Receive(MatchError(gocontext.DeadlineExceeded)))

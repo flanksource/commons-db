@@ -33,6 +33,8 @@ type OpenTelemetryRead struct {
 	// which is unique but which OpenSearch can only sort by loading every ID
 	// into memory. A read of deduplicated spans names their span ID field.
 	Tiebreaker string
+	// Batch is how many spans one request asks for; zero is a tail's own.
+	Batch int
 }
 
 // ReadOpenTelemetrySpans emits each span read, normalized as the opentelemetry
@@ -98,7 +100,7 @@ func ReadOpenTelemetrySpans(ctx context.Context, read OpenTelemetryRead, emit fu
 			return openTelemetryRows(raw, runtime.options)
 		},
 	}
-	settings := openSearchTailSettings{poll: read.Poll, lag: read.Lag, untilCaughtUp: !read.Follow}
+	settings := openSearchTailSettings{poll: read.Poll, lag: read.Lag, untilCaughtUp: !read.Follow, batch: read.Batch}
 	if settings.poll <= 0 {
 		settings.poll = openSearchDefaultTailPoll
 	}

@@ -272,6 +272,23 @@ type Value struct {
 // Literal builds a literal operand.
 func Literal(v any) *Value { return &Value{Literal: v} }
 
+// AllOf is every condition that is not nil, or nil when none is.
+func AllOf(conditions ...*Condition) *Condition {
+	all := []Condition{}
+	for _, condition := range conditions {
+		if condition != nil {
+			all = append(all, *condition)
+		}
+	}
+	switch {
+	case len(all) == 0:
+		return nil
+	case len(all) == 1 && all[0].Occur == "":
+		return &all[0]
+	}
+	return &Condition{Op: OpBool, Conditions: all}
+}
+
 // Param builds a parameter-backed operand.
 func Param(name string) *Value { return &Value{Param: name} }
 
