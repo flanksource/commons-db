@@ -14,6 +14,7 @@ func WithTasks(ctx context.Context, options TaskOptions) context.Context {
 	return readcache.WithObserver(git.WithReadObserver(git.WithFetchObserver(ctx, Tasks(options)), Reads(options)), CacheTasks(options))
 }
 
+// CacheTasks shows the reads a cache did not answer: a hit does no work.
 func CacheTasks(options TaskOptions) readcache.Observer {
 	var mu sync.Mutex
 	steps := map[string]*task.Step{}
@@ -34,6 +35,9 @@ func CacheTasks(options TaskOptions) readcache.Observer {
 		defer mu.Unlock()
 		step := steps[event.ID]
 		if step == nil {
+			if event.Err == nil && (event.Disposition == "lookup" || event.Disposition == "hit") {
+				return
+			}
 			name := "Cache lookup"
 			if event.Operation != "" {
 				name = strings.ToUpper(event.Operation[:1]) + event.Operation[1:]
@@ -43,12 +47,6 @@ func CacheTasks(options TaskOptions) readcache.Observer {
 			steps[event.ID] = step
 		}
 		description := "Loading source"
-		if event.Disposition == "lookup" {
-			description = "Checking cache"
-		}
-		if event.Disposition == "hit" {
-			description = "Using cached result"
-		}
 		if event.Disposition == "joined" {
 			description = "Waiting for shared read"
 		}

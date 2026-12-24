@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 
 	"github.com/flanksource/commons-db/git"
@@ -17,7 +18,7 @@ type Status struct {
 	Status git.CommitStatus
 }
 
-// Comment is one comment the provider was asked to add.
+// Comment is one comment the provider was asked to add, with its latest body.
 type Comment struct {
 	Number int
 	Body   string
@@ -31,7 +32,7 @@ type Provider struct {
 	mu         sync.Mutex
 	TypeName   string
 	Name       string // the provider's name for the repository, as a head repository spells it
-	Pulls     map[int]git.PullRequest
+	Pulls      map[int]git.PullRequest
 	Activity   map[int][]git.PullRequestActivity
 	Labels     map[int][]string
 	Review     map[int]git.PullRequestReview
@@ -44,6 +45,16 @@ type Provider struct {
 	Checked  []int
 	Statuses []Status
 	Comments []Comment
+	// PullStatuses are the Azure pull request statuses set.
+	PullStatuses []git.PullRequestCheckOptions
+	// Edits are the comment edits made.
+	Edits []git.PullRequestCommentEdit
+	// BeforeEdit fails an edit, and AfterEdit follows one; both run outside
+	// the provider's lock, so a spec can write to it as another client would.
+	BeforeEdit func(git.PullRequestCommentEdit) error
+	AfterEdit  func(git.PullRequestCommentEdit)
+
+	refused map[int]bool // indexes of Comments that CommentErr refused
 }
 
 // NewProvider is an empty provider reporting itself as GitHub.
@@ -155,7 +166,18 @@ func (p *Provider) ListPullRequestActivity(_ context.Context, _ git.RepoURL, num
 	if _, ok := p.Pulls[number]; !ok {
 		return nil, notFound(number)
 	}
-	return slices.Clone(p.Activity[number]), nil
+	activity := slices.Clone(p.Activity[number])
+	for i, comment := range p.Comments {
+		if comment.Number == number && !p.refused[i] {
+			activity = append(activity, git.PullRequestActivity{Kind: git.PullRequestComment, Body: comment.Body,
+				ID: strconv.Itoa(i), URL: commentURL(number, i)})
+		}
+	}
+	return activity, nil
+}
+
+func commentURL(number, index int) string {
+	return fmt.Sprintf("https://example.test/pull/%d#comment-%d", number, index+1)
 }
 
 func (p *Provider) PullRequestReview(_ context.Context, _ git.RepoURL, number int) (git.PullRequestReview, error) {
@@ -196,12 +218,46 @@ func (p *Provider) SetCommitStatus(_ context.Context, _ git.RepoURL, sha string,
 	return p.StatusErr
 }
 
+func (p *Provider) SetPullRequestCheck(_ context.Context, _ git.RepoURL, options git.PullRequestCheckOptions) (git.PullRequestCheckResult, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.PullStatuses = append(p.PullStatuses, options)
+	return git.PullRequestCheckResult{ID: int64(len(p.PullStatuses))}, p.StatusErr
+}
+
 func (p *Provider) CommentPullRequest(_ context.Context, _ git.RepoURL, number int, body string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	index := len(p.Comments)
 	p.Comments = append(p.Comments, Comment{Number: number, Body: body})
 	if p.CommentErr != nil {
+		if p.refused == nil {
+			p.refused = map[int]bool{}
+		}
+		p.refused[index] = true
 		return "", p.CommentErr
 	}
-	return fmt.Sprintf("https://example.test/pull/%d#comment-%d", number, len(p.Comments)), nil
+	return commentURL(number, index), nil
+}
+
+func (p *Provider) EditPullRequestComment(_ context.Context, _ git.RepoURL, number int, edit git.PullRequestCommentEdit) error {
+	if p.BeforeEdit != nil {
+		if err := p.BeforeEdit(edit); err != nil {
+			return err
+		}
+	}
+	p.mu.Lock()
+	index, err := strconv.Atoi(edit.ID)
+	if err != nil || index < 0 || index >= len(p.Comments) || p.Comments[index].Number != number {
+		p.mu.Unlock()
+		return notFound(number)
+	}
+	p.Comments[index].Body = edit.Body
+	p.Edits = append(p.Edits, edit)
+	after := p.AfterEdit
+	p.mu.Unlock()
+	if after != nil {
+		after(edit)
+	}
+	return nil
 }

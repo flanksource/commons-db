@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/flanksource/clicky/task"
 	"github.com/flanksource/commons-db/git"
@@ -102,10 +103,14 @@ var _ = Describe("fetch progress line", func() {
 })
 
 var _ = Describe("read progress", func() {
-	It("describes a running read and drops the description once it finishes", func() {
+	It("describes a read once it has run a while and drops the description once it finishes", func() {
 		group := task.StartGroup[bool]("reads", task.WithConcurrency(1))
-		observe := Reads(TaskOptions{Group: func(context.Context) *task.Group { return group.Group }})
+		clock := time.Unix(0, 0)
+		observe := reads(TaskOptions{Group: func(context.Context) *task.Group { return group.Group }}, func() time.Time { return clock })
 		event := git.ReadProgress{ID: "read", Repository: "https://dev.azure.com/acme/tenant-x/_git/rules", Ref: "29be68a64244", Current: 3, Total: 10}
+		observe(group.Context(), event)
+		Expect(group.GetTasks()).To(BeEmpty())
+		clock = clock.Add(quietRead)
 		observe(group.Context(), event)
 		Expect(task.SnapshotTask(group.GetTasks()[0].GetTask(), group.Group).Description).To(Equal("Reading objects"))
 		event.Current, event.Done = 10, true
@@ -115,13 +120,17 @@ var _ = Describe("read progress", func() {
 		Expect(snap.Status).To(BeEquivalentTo(task.StatusSuccess))
 	})
 
-	It("records a read that finishes on its first event without a running description", func() {
+	It("shows no task for a quick read, but one that fails", func() {
 		group := task.StartGroup[bool]("reads", task.WithConcurrency(1))
 		observe := Reads(TaskOptions{Group: func(context.Context) *task.Group { return group.Group }})
-		observe(group.Context(), git.ReadProgress{ID: "fast", Repository: "file:///work/acme/rules", Ref: "main", Current: 4, Total: 4, Done: true})
+		event := git.ReadProgress{ID: "fast", Repository: "file:///work/acme/rules", Ref: "main", Current: 4, Total: 4, Done: true}
+		observe(group.Context(), event)
+		Expect(group.GetTasks()).To(BeEmpty())
+		event.Err = errors.New("object is missing")
+		observe(group.Context(), event)
 		snap := task.SnapshotTask(group.GetTasks()[0].GetTask(), group.Group)
 		Expect(snap.Description).To(BeEmpty())
-		Expect(snap.Status).To(BeEquivalentTo(task.StatusSuccess))
+		Expect(snap.Status).To(BeEquivalentTo(task.StatusFailed))
 	})
 })
 

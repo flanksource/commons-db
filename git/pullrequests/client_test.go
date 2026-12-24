@@ -92,15 +92,47 @@ var _ = Describe("pull request client", func() {
 		Expect(client.Activity(ctx, 2)).To(HaveExactElements(HaveField("Body", "LGTM")))
 		Expect(client.Review(ctx, 2)).To(HaveField("Reviewers", HaveExactElements(HaveField("Name", "Ada"))))
 		Expect(client.Checks(ctx, pull.PullRequest)).To(HaveExactElements(HaveField("Name", "build")))
-		Expect(client.SetStatus(ctx, pull.HeadSHA, git.CommitStatus{State: git.CommitStateSuccess, Context: "oipa"})).To(Succeed())
+		Expect(client.SetStatus(ctx, 2, pull.HeadSHA, git.CommitStatus{State: git.CommitStateSuccess, Context: "oipa"})).To(Succeed())
 		Expect(client.Comment(ctx, 2, "passed")).To(ContainSubstring("/pull/2"))
 		statuses, comments := w.Provider.Recorded()
 		Expect(statuses).To(Equal([]pullrequeststest.Status{{SHA: pull.HeadSHA, Status: git.CommitStatus{State: git.CommitStateSuccess, Context: "oipa"}}}))
 		Expect(comments).To(Equal([]pullrequeststest.Comment{{Number: 2, Body: "passed"}}))
+		Expect(w.Provider.PullStatuses).To(BeEmpty(), "only Azure DevOps has pull request statuses")
 
 		metadata, err := client.Metadata(ctx, pull.PullRequest, "base")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(metadata.BaseSHA).To(Equal("base"))
+	})
+
+	It("edits a comment its activity lists", func(ctx SpecContext) {
+		w := newWorld(pullrequests.Options{})
+		client := w.Client(ctx)
+		url, err := client.Comment(ctx, 2, "running")
+		Expect(err).ToNot(HaveOccurred())
+		activity, err := client.Activity(ctx, 2)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(activity).To(HaveExactElements(And(HaveField("Body", "running"), HaveField("URL", url))))
+
+		Expect(client.EditComment(ctx, 2, git.PullRequestCommentEdit{ID: activity[0].ID, Body: "passed"})).To(Succeed())
+
+		_, comments := w.Provider.Recorded()
+		Expect(comments).To(Equal([]pullrequeststest.Comment{{Number: 2, Body: "passed"}}))
+	})
+
+	It("posts an Azure status on both the commit and the pull request, even when one is refused", func(ctx SpecContext) {
+		f := pullrequeststest.New(GinkgoT(), pullrequeststest.Options{ProviderType: models.ConnectionTypeAzureDevops})
+		f.Provider.Set(git.PullRequest{Number: 7, State: git.PullRequestOpen, Base: "main", HeadSHA: "head"})
+		status := git.CommitStatus{State: git.CommitStatePending, Context: "oipa"}
+		client := f.Client(ctx)
+
+		Expect(client.SetStatus(ctx, 7, "head", status)).To(Succeed())
+		f.Provider.With(func(p *pullrequeststest.Provider) { p.StatusErr = errors.New("commit refused") })
+		Expect(client.SetStatus(ctx, 7, "head", status)).To(MatchError(ContainSubstring("commit refused")))
+
+		check := git.PullRequestCheckOptions{Number: 7, Kind: git.PullRequestCheckAzureStatus, HeadSHA: "head", Status: status, AllowSupersededHead: true}
+		statuses, _ := f.Provider.Recorded()
+		Expect(statuses).To(HaveLen(2))
+		Expect(f.Provider.PullStatuses).To(Equal([]git.PullRequestCheckOptions{check, check}))
 	})
 
 	It("refuses capabilities the provider lacks, except review state outside Azure DevOps", func(ctx SpecContext) {

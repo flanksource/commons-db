@@ -39,6 +39,9 @@ type PullRequestCheckOptions struct {
 	ExternalCheckID int64
 	// PipelineID optionally selects the GitLab pipeline for a commit status.
 	PipelineID int64
+	// AllowSupersededHead lets an Azure check be written on the iteration of a
+	// HeadSHA the pull request has moved past, which decides nothing about its current head.
+	AllowSupersededHead bool
 }
 
 // PullRequestCheckResult identifies the written check. A GitLab external
@@ -61,6 +64,8 @@ func (o PullRequestCheckOptions) validate(provider string, kinds ...PullRequestC
 		return fmt.Errorf("external check ID is only accepted for GitLab external checks")
 	case o.PipelineID < 0 || (o.PipelineID != 0 && (provider != models.ConnectionTypeGitlab || o.Kind != PullRequestCheckCommitStatus)):
 		return fmt.Errorf("pipeline ID must be positive and is only accepted for GitLab pipeline statuses")
+	case o.AllowSupersededHead && o.Kind != PullRequestCheckAzureStatus:
+		return fmt.Errorf("a superseded head is only accepted for Azure pull request statuses")
 	}
 	switch o.Status.State {
 	case CommitStatePending, CommitStateSuccess, CommitStateFailure, CommitStateError:
@@ -173,6 +178,11 @@ func (p *azureProvider) SetPullRequestCheck(ctx context.Context, repo RepoURL, o
 		}
 		if len(iterations) == 0 {
 			return PullRequestCheckResult{}, fmt.Errorf("pull request #%d has no Azure iterations for its evaluated head", options.Number)
+		}
+		if options.AllowSupersededHead {
+			if evaluated := slices.DeleteFunc(slices.Clone(iterations), func(i azurePullIteration) bool { return i.Source.ID != options.HeadSHA }); len(evaluated) > 0 {
+				iterations = evaluated
+			}
 		}
 		latest := slices.MaxFunc(iterations, func(a, b azurePullIteration) int { return cmp.Compare(a.ID, b.ID) })
 		if latest.ID <= 0 {
