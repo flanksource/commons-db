@@ -73,31 +73,79 @@ func (f Field) queryField() string {
 	return f.Source
 }
 
-// AttributeCondition is op on attribute key of a span or of its resource, in
-// source fields: one clause per place the layout holds attributes.<key> or
-// resource.<key>, any of which may match. OpExists takes no values, OpTerm,
-// OpPrefix and OpWildcard one, and OpTerms one or more. It fails when neither scope resolves,
-// or when a value condition would land on a field that is not an exact keyword.
+// AttributeCondition is op on attribute key of a span, or of its resource when
+// the span has none, in source fields. OpExists takes no values, OpTerm,
+// OpPrefix and OpWildcard one, and OpTerms one or more. It fails when neither
+// scope resolves, or when a value condition would land on a field that is not
+// an exact keyword.
 func (d Definition) AttributeCondition(key string, op esdsl.Operator, values ...string) (esdsl.Condition, error) {
-	if err := attributeOperands(op, values); err != nil {
-		return esdsl.Condition{}, fmt.Errorf("attribute %q: %w", key, err)
-	}
-	should := []esdsl.Condition{}
-	for _, prefix := range []string{"attributes.", "resource."} {
-		canonical := prefix + key
-		for _, target := range d.attributeTargets(canonical) {
-			clause, err := d.targetCondition(canonical, target, op, values)
-			if err != nil {
-				return esdsl.Condition{}, err
-			}
-			clause.Occur = esdsl.OccurShould
-			should = append(should, clause)
+	sources := []ValueSource{}
+	for _, scope := range []string{"attributes.", "resource."} {
+		source, err := d.AttributeSource(scope+key, op, values...)
+		if err != nil {
+			return esdsl.Condition{}, err
 		}
+		sources = append(sources, source)
 	}
-	if len(should) == 0 {
+	if len(sources[0].Holds)+len(sources[1].Holds) == 0 {
 		return esdsl.Condition{}, fmt.Errorf("attribute %q has no source field, nested list or flattened rule in this span layout", key)
 	}
-	return esdsl.Condition{Op: esdsl.OpBool, Conditions: should}, nil
+	if op == esdsl.OpExists {
+		return anyOf(slices.Concat(sources[0].Holds, sources[1].Holds)), nil
+	}
+	return FirstOf(sources...), nil
+}
+
+// ValueSource is one source a value is normalized from: the clauses that find
+// the value looked for there, any of which may match, and those that find any
+// value at all.
+type ValueSource struct{ Matches, Holds []esdsl.Condition }
+
+// AttributeSource is op on canonical, attributes.<key> or resource.<key>: one
+// clause per place the layout holds it, none when it holds it nowhere.
+func (d Definition) AttributeSource(canonical string, op esdsl.Operator, values ...string) (ValueSource, error) {
+	if err := attributeOperands(op, values); err != nil {
+		return ValueSource{}, fmt.Errorf("%s: %w", canonical, err)
+	}
+	source := ValueSource{}
+	for _, target := range d.attributeTargets(canonical) {
+		matches, err := d.targetCondition(canonical, target, op, values)
+		if err != nil {
+			return ValueSource{}, err
+		}
+		holds, err := d.targetCondition(canonical, target, esdsl.OpExists, nil)
+		if err != nil {
+			return ValueSource{}, err
+		}
+		source.Matches, source.Holds = append(source.Matches, matches), append(source.Holds, holds)
+	}
+	return source, nil
+}
+
+// FirstOf matches a value read from the first of sources that holds one, as
+// normalization reads it: a later source counts only where no earlier one does.
+func FirstOf(sources ...ValueSource) esdsl.Condition {
+	should, earlier := []esdsl.Condition{}, []esdsl.Condition{}
+	for _, source := range sources {
+		if len(earlier) == 0 {
+			should = append(should, source.Matches...)
+		} else if len(source.Matches) > 0 {
+			should = append(should, esdsl.Condition{Op: esdsl.OpBool, Conditions: append([]esdsl.Condition{anyOf(source.Matches)}, earlier...)})
+		}
+		for _, holds := range source.Holds {
+			holds.Occur = esdsl.OccurMustNot
+			earlier = append(earlier, holds)
+		}
+	}
+	return anyOf(should)
+}
+
+func anyOf(conditions []esdsl.Condition) esdsl.Condition {
+	should := slices.Clone(conditions)
+	for i := range should {
+		should[i].Occur = esdsl.OccurShould
+	}
+	return esdsl.Condition{Op: esdsl.OpBool, Conditions: should}
 }
 
 func attributeOperands(op esdsl.Operator, values []string) error {
@@ -120,6 +168,11 @@ func (d Definition) targetCondition(canonical string, target Target, op esdsl.Op
 	field, mapped := d.Fields[canonical]
 	if !mapped && target.Nested == "" {
 		field, mapped = d.fieldBySource(target.Field)
+	}
+	if mapped && field.Type == "boolean" && (op == esdsl.OpTerm || op == esdsl.OpTerms) {
+		if values = slices.DeleteFunc(slices.Clone(values), func(value string) bool { return value != "true" && value != "false" }); len(values) > 0 {
+			return valueCondition(op, target.Field, values), nil
+		}
 	}
 	if mapped && op != esdsl.OpExists && field.Type != "keyword" && field.Query == "" {
 		return esdsl.Condition{}, fmt.Errorf("%s is mapped as %s; only a keyword field takes an exact %s condition", canonical, field.Type, op)

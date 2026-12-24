@@ -38,7 +38,8 @@ type workspaceDiscovery struct {
 }
 
 // toolDetector lists the tools a connection's backend holds data for.
-type toolDetector func(context.Context, *models.Connection) ([]string, error)
+// With refresh it asks the backend again rather than answer from memory.
+type toolDetector func(ctx context.Context, connection *models.Connection, refresh bool) ([]string, error)
 
 // workspaceDiscoverer finds out what connections do not say about themselves
 // and remembers it in Store until TTL or until the connection changes.
@@ -56,13 +57,14 @@ type discoverRequest struct {
 
 // discoveryCacheKey changes whenever the connection's address could have, so an
 // edited connection misses rather than answering for its old server. A file
-// backed connection has no reliable update time, hence the fingerprint.
-func discoveryCacheKey(connection *models.Connection) string {
+// backed connection has no reliable update time, hence the fingerprint. The
+// connection it wraps, if any, is among all.
+func discoveryCacheKey(connection *models.Connection, all []*models.Connection) string {
 	parts := []string{
 		connection.Type, connection.Namespace, redactConnectionURL(connection.URL),
 		connection.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	}
-	names := []string{"host", "port", "index", "connection", dbcontext.KubeContextProperty}
+	names := []string{"host", "port", "index", "connection", dbcontext.KubeContextProperty, dbcontext.KubeconfigProperty}
 	for _, match := range propertyTemplate.FindAllStringSubmatch(connection.URL, -1) {
 		if !isCredentialProperty(match[1]) {
 			names = append(names, match[1])
@@ -70,6 +72,9 @@ func discoveryCacheKey(connection *models.Connection) string {
 	}
 	for _, name := range names {
 		parts = append(parts, name+"="+connection.Properties[name])
+	}
+	if backend := backendConnection(connection, all); backend != connection {
+		parts = append(parts, discoveryCacheKey(backend, all))
 	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return workspaceCachePrefix + connection.ID.String() + ":" + hex.EncodeToString(sum[:8])
@@ -80,7 +85,7 @@ func (d *workspaceDiscoverer) known(ctx context.Context, connections []*models.C
 	ids := make(map[string]string, len(connections))
 	for _, connection := range connections {
 		if _, ok := workspaceKinds[connection.Type]; ok {
-			ids[discoveryCacheKey(connection)] = connection.ID.String()
+			ids[discoveryCacheKey(connection, connections)] = connection.ID.String()
 		}
 	}
 	found := map[string]workspaceDiscovery{}
@@ -107,13 +112,13 @@ func (d *workspaceDiscoverer) known(ctx context.Context, connections []*models.C
 	return found, nil
 }
 
-func (d *workspaceDiscoverer) remember(ctx context.Context, connection *models.Connection, discovery workspaceDiscovery) error {
+func (d *workspaceDiscoverer) remember(ctx context.Context, connection *models.Connection, all []*models.Connection, discovery workspaceDiscovery) error {
 	encoded, err := json.Marshal(discovery)
 	if err != nil {
 		return err
 	}
 	ttl := d.ctx.Properties().Duration("connections.workspaces.cache.ttl", workspaceCacheTTL)
-	return d.store.Set(ctx, discoveryCacheKey(connection), encoded, ttl)
+	return d.store.Set(ctx, discoveryCacheKey(connection, all), encoded, ttl)
 }
 
 // discover reads the targets' addresses, then asks each distinct cluster once
@@ -124,7 +129,7 @@ func (d *workspaceDiscoverer) discover(ctx context.Context, request discoverRequ
 	if err != nil {
 		return nil, nil, err
 	}
-	run := &discoveryRun{discoverer: d, known: known, problems: map[string]string{}}
+	run := &discoveryRun{discoverer: d, all: request.All, known: known, problems: map[string]string{}}
 
 	var backends []*models.Connection
 	for _, target := range request.Targets {
@@ -141,7 +146,7 @@ func (d *workspaceDiscoverer) discover(ctx context.Context, request discoverRequ
 	}
 
 	clusters := run.clustersToDetect(request)
-	if err := run.each(len(clusters), func(index int) error { return run.detectTools(ctx, clusters[index]) }); err != nil {
+	if err := run.each(len(clusters), func(index int) error { return run.detectTools(ctx, clusters[index], request.Refresh) }); err != nil {
 		return nil, nil, err
 	}
 	return run.known, run.problems, nil
@@ -149,6 +154,7 @@ func (d *workspaceDiscoverer) discover(ctx context.Context, request discoverRequ
 
 type discoveryRun struct {
 	discoverer *workspaceDiscoverer
+	all        []*models.Connection
 	lock       sync.Mutex
 	known      map[string]workspaceDiscovery
 	problems   map[string]string
@@ -172,7 +178,7 @@ func (r *discoveryRun) update(ctx context.Context, connection *models.Connection
 	discovery.DiscoveredAt = time.Now().UTC()
 	r.known[connection.ID.String()] = discovery
 	r.lock.Unlock()
-	if err := r.discoverer.remember(ctx, connection, discovery); err != nil {
+	if err := r.discoverer.remember(ctx, connection, r.all, discovery); err != nil {
 		return fmt.Errorf("remember workspace of connection %q: %w", connection.Name, err)
 	}
 	return nil
@@ -235,10 +241,10 @@ func (r *discoveryRun) clustersToDetect(request discoverRequest) [][]*models.Con
 
 // detectTools asks one cluster through the first of its connections that is
 // allowed to answer.
-func (r *discoveryRun) detectTools(ctx context.Context, cluster []*models.Connection) error {
+func (r *discoveryRun) detectTools(ctx context.Context, cluster []*models.Connection, refresh bool) error {
 	var failure error
 	for _, connection := range cluster {
-		tools, err := r.discoverer.detect(ctx, connection)
+		tools, err := r.discoverer.detect(ctx, connection, refresh)
 		if err != nil {
 			if failure == nil {
 				failure = err
@@ -263,9 +269,10 @@ func discoveredAddress(connection *models.Connection, known map[string]workspace
 	return workspaceAddress{key: discovery.Key, host: discovery.Host}, discovery.Key != ""
 }
 
-// searchTools are the tools a search cluster has an index for.
-func (h *connectionBrowserHandler) searchTools(ctx context.Context, connection *models.Connection) ([]string, error) {
-	formats, err := h.detectFormats(ctx, connection, false)
+// searchTools are the tools a search cluster has an index for. It fails when it
+// found none for a tool but did not get to see every index.
+func (h *connectionBrowserHandler) searchTools(ctx context.Context, connection *models.Connection, refresh bool) ([]string, error) {
+	formats, err := h.detectFormats(ctx, connection, refresh)
 	if err != nil {
 		return nil, err
 	}
@@ -277,6 +284,8 @@ func (h *connectionBrowserHandler) searchTools(ctx context.Context, connection *
 			return format.Signal == tool.signal && format.Problem == ""
 		}) {
 			tools = append(tools, tool.name)
+		} else if formats.Truncated {
+			return nil, fmt.Errorf("no %s found, but not every index was checked: %s", tool.name, formats.TruncateReason)
 		}
 	}
 	return tools, nil

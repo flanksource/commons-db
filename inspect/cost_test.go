@@ -2,6 +2,7 @@ package inspect_test
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"time"
 
@@ -55,6 +56,24 @@ var _ = Describe("a cache that keeps values by what they cost", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(<-timeouts).To(Equal(step.given))
 		}
+	})
+
+	It("keeps the cost of the newest load when an older one fails after it", func(ctx SpecContext) {
+		get(ctx, time.Second)
+		clock.Advance(2 * time.Minute)
+		release := make(chan struct{})
+		stale, err := memo.Get(ctx, inspection.GetOptions[string]{Key: key, Load: func(context.Context) (string, error) {
+			<-release
+			return "", errors.New("busy")
+		}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(stale.Cache.Refreshing).To(BeTrue())
+		_, err = memo.Get(ctx, inspection.GetOptions[string]{Key: key, Refresh: true, Load: load(2 * time.Second)})
+		Expect(err).NotTo(HaveOccurred())
+		clock.Advance(20 * time.Second)
+		close(release)
+		Eventually(func() int { return memo.Stats().Filling }).Should(BeZero())
+		Expect(get(ctx, 0).LoadMS).To(Equal(int64(2000)))
 	})
 
 	It("serves a stale value while it reloads, but makes the reader of a much older one wait", func(ctx SpecContext) {

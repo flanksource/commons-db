@@ -141,13 +141,26 @@ func (ctx Context) ConnectionCacheIdentity(connectionString string) (string, err
 	if connection == nil {
 		return "", fmt.Errorf("connection %q not found", connectionString)
 	}
-	return fmt.Sprintf("%s:connection:%s:%d", scope, connection.ID, connection.UpdatedAt.UnixNano()), nil
+	identity := fmt.Sprintf("%s:connection:%s:%d", scope, connection.ID, connection.UpdatedAt.UnixNano())
+	// An opentelemetry connection reads what the one it names reaches, which can
+	// be edited without it.
+	if nested := strings.TrimSpace(connection.Properties["connection"]); connection.Type == models.ConnectionTypeOpenTelemetry && nested != "" {
+		backend, err := FindConnectionByURL(ctx, nested)
+		if err != nil {
+			return "", fmt.Errorf("resolve connection cache identity: %w", err)
+		}
+		if backend == nil {
+			return "", fmt.Errorf("connection %q not found", nested)
+		}
+		identity += ":" + ConnectionFingerprint(*backend)
+	}
+	return identity, nil
 }
 
-// ConnectionFingerprint identifies what a connection reaches and as whom,
-// without revealing its credentials.
+// ConnectionFingerprint identifies what a connection reaches and as whom. It
+// leaves the password and certificate out: UpdatedAt says when those changed.
 func ConnectionFingerprint(connection models.Connection) string {
-	encoded, err := json.Marshal([]any{connection.ID, connection.Type, connection.URL, connection.Username, connection.Password, connection.Certificate, connection.Properties, connection.InsecureTLS})
+	encoded, err := json.Marshal([]any{connection.ID, connection.Type, connection.URL, connection.Username, connection.Properties, connection.InsecureTLS, connection.UpdatedAt})
 	if err != nil {
 		panic(fmt.Sprintf("encode connection fingerprint: %v", err))
 	}

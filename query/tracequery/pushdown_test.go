@@ -80,6 +80,8 @@ func serveMapping(w http.ResponseWriter, r *http.Request, mapping map[string]str
 type jaegerIndex struct {
 	// countTakes delays each count of traces.
 	countTakes time.Duration
+	// resultWindow is the most hits a request may ask for, when positive.
+	resultWindow int
 	mapping    map[string]string
 	docs       []map[string]any
 	mu         sync.Mutex
@@ -117,6 +119,11 @@ func (x *jaegerIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		x.mu.Unlock()
 		size, _ := strconv.Atoi(r.URL.Query().Get("size"))
 		Expect(json.NewEncoder(w).Encode(map[string]any{"took": 1, "_shards": shards, "hits": map[string]any{"hits": x.collapse(body, size)}})).To(Succeed())
+		return
+	}
+	if size, _ := body["size"].(float64); x.resultWindow > 0 && int(size) > x.resultWindow {
+		w.WriteHeader(http.StatusBadRequest)
+		Expect(json.NewEncoder(w).Encode(map[string]any{"status": 400, "error": map[string]any{"type": "illegal_argument_exception", "reason": "Result window is too large, from + size must be less than or equal to: [1000]"}})).To(Succeed())
 		return
 	}
 	after, _ := body["search_after"].([]any)
@@ -418,6 +425,11 @@ var _ = Describe("OpenSearch trace pushdown", func() {
 		return `{"bool":{"minimum_should_match":1,"should":[` + span + `,` + resource + `]}}`
 	}
 
+	// unless is the resource's clause, which counts only where the span has none.
+	unless := func(own, resource string) string {
+		return `{"bool":{"filter":[{"bool":{"minimum_should_match":1,"should":[` + resource + `]}}],"must_not":[` + own + `]}}`
+	}
+
 	DescribeTable("finds the traces with an included attribute through the index's tag shape", func(expr string, mapping map[string]string, expected string) {
 		index := &jaegerIndex{mapping: mapping, docs: []map[string]any{jaegerSpan("trace-a", "a-root", "", "oipa", at, plan, "X")}}
 		request := window
@@ -427,20 +439,20 @@ var _ = Describe("OpenSearch trace pushdown", func() {
 		Expect(traceSearches(index)).To(HaveExactElements(HaveExactElements(MatchJSON(expected))))
 	},
 		Entry("key=value as a nested term", plan+"=X", mappingOf(nestedTags),
-			either(nestedTag("tags", `,{"term":{"tags.value":"X"}}`), nestedTag("process.tags", `,{"term":{"process.tags.value":"X"}}`))),
+			either(nestedTag("tags", `,{"term":{"tags.value":"X"}}`), unless(nestedTag("tags", ""), nestedTag("process.tags", `,{"term":{"process.tags.value":"X"}}`)))),
 		Entry("key=prefix* as a nested prefix", plan+"=AB*", mappingOf(nestedTags),
-			either(nestedTag("tags", `,{"prefix":{"tags.value":"AB"}}`), nestedTag("process.tags", `,{"prefix":{"process.tags.value":"AB"}}`))),
+			either(nestedTag("tags", `,{"prefix":{"tags.value":"AB"}}`), unless(nestedTag("tags", ""), nestedTag("process.tags", `,{"prefix":{"process.tags.value":"AB"}}`)))),
 		Entry("a bare key as a nested key term", plan, mappingOf(nestedTags),
 			either(nestedTag("tags", ""), nestedTag("process.tags", ""))),
 		Entry("key=value as a tag field term", plan+"=X", mappingOf(tagsAsFields),
-			either(`{"term":{"tag.oipa@plan@guid":"X"}}`, `{"term":{"process.tag.oipa@plan@guid":"X"}}`)),
+			either(`{"term":{"tag.oipa@plan@guid":"X"}}`, unless(`{"exists":{"field":"tag.oipa@plan@guid"}}`, `{"term":{"process.tag.oipa@plan@guid":"X"}}`))),
 		Entry("key=prefix* as a tag field prefix", plan+"=AB*", mappingOf(tagsAsFields),
-			either(`{"prefix":{"tag.oipa@plan@guid":"AB"}}`, `{"prefix":{"process.tag.oipa@plan@guid":"AB"}}`)),
+			either(`{"prefix":{"tag.oipa@plan@guid":"AB"}}`, unless(`{"exists":{"field":"tag.oipa@plan@guid"}}`, `{"prefix":{"process.tag.oipa@plan@guid":"AB"}}`))),
 		Entry("a bare key as a tag field exists", plan, mappingOf(tagsAsFields),
 			either(`{"exists":{"field":"tag.oipa@plan@guid"}}`, `{"exists":{"field":"process.tag.oipa@plan@guid"}}`)),
 		Entry("key=value as either shape on an index holding both", plan+"=X", bothTagShapes,
 			`{"bool":{"minimum_should_match":1,"should":[{"term":{"tag.oipa@plan@guid":"X"}},`+nestedTag("tags", `,{"term":{"tags.value":"X"}}`)+
-				`,{"term":{"process.tag.oipa@plan@guid":"X"}},`+nestedTag("process.tags", `,{"term":{"process.tags.value":"X"}}`)+`]}}`),
+				`,`+unless(`{"exists":{"field":"tag.oipa@plan@guid"}},`+nestedTag("tags", ""), `{"term":{"process.tag.oipa@plan@guid":"X"}},`+nestedTag("process.tags", `,{"term":{"process.tags.value":"X"}}`))+`]}}`),
 	)
 
 	It("asks for every part of a filter at once, exclusions and wildcards too", func() {
@@ -453,8 +465,8 @@ var _ = Describe("OpenSearch trace pushdown", func() {
 		absent := strings.ReplaceAll(either(nestedTag("tags", ""), nestedTag("process.tags", "")), plan, "oipa.rule.name")
 		Expect(traceSearches(index)).To(HaveExactElements(HaveExactElements(MatchJSON(`{"bool":{"filter":[{"bool":{"minimum_should_match":1,"should":[` +
 			strings.Join([]string{
-				nestedTag("tags", `,{"term":{"tags.value":"A"}}`), nestedTag("process.tags", `,{"term":{"process.tags.value":"A"}}`),
-				nestedTag("tags", `,{"term":{"tags.value":"B"}}`), nestedTag("process.tags", `,{"term":{"process.tags.value":"B"}}`),
+				nestedTag("tags", `,{"term":{"tags.value":"A"}}`), unless(nestedTag("tags", ""), nestedTag("process.tags", `,{"term":{"process.tags.value":"A"}}`)),
+				nestedTag("tags", `,{"term":{"tags.value":"B"}}`), unless(nestedTag("tags", ""), nestedTag("process.tags", `,{"term":{"process.tags.value":"B"}}`)),
 			}, ",") + `]}}],"must_not":[` + absent + `]}}`))))
 	})
 
