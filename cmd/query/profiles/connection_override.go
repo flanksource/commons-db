@@ -1,12 +1,14 @@
 package profiles
 
 import (
+	stdcontext "context"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/flanksource/clicky/entity"
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
@@ -33,6 +35,34 @@ func (e *ConnectionOverrideError) Unwrap() error { return e.Err }
 
 func rejectOverride(status int, code, format string, args ...any) *ConnectionOverrideError {
 	return &ConnectionOverrideError{Status: status, Code: code, Err: fmt.Errorf(format, args...)}
+}
+
+type connectionOverrideKey struct{}
+
+// withLookupConnection carries a filter lookup's ConnectionParam to the filter
+// source. clicky answers a lookup from the parameters an operation declares, and
+// this one is reserved rather than declared, so it would be lost on the way and
+// the dropdown filled from the stored connection.
+func withLookupConnection(r *http.Request) *http.Request {
+	if !r.URL.Query().Has(ConnectionParam) {
+		return r
+	}
+	return r.WithContext(stdcontext.WithValue(r.Context(), connectionOverrideKey{}, r.URL.Query().Get(ConnectionParam)))
+}
+
+// lookupConnection retargets p at the connection the lookup's request chose, or
+// returns it unchanged when the request chose none.
+func lookupConnection(ctx dbcontext.Context, p query.Profile) (query.Profile, error) {
+	reference, chosen := ctx.Value(connectionOverrideKey{}).(string)
+	if !chosen {
+		return p, nil
+	}
+	overridden, err := OverrideConnection(ctx, p, reference)
+	var rejected *ConnectionOverrideError
+	if errors.As(err, &rejected) {
+		return p, entity.NewStatusError(rejected.Status, rejected.Code, rejected.Error())
+	}
+	return overridden, err
 }
 
 // isConnectionReference reports whether s names a stored connection — a

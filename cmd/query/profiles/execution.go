@@ -104,6 +104,9 @@ func (h *execHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if wantsLookup(r) {
+		r = withLookupConnection(r)
+	}
 	h.next.ServeHTTP(w, r)
 }
 
