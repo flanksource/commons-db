@@ -9,7 +9,7 @@ import (
 )
 
 var _ = Describe("Repository task progress", func() {
-	It("reports cold and warm file reads without exposing executable version checks", func(ctx SpecContext) {
+	It("reports a cold file read, but not a warm one or an executable version check", func(ctx SpecContext) {
 		fixture := newBareRepo("task-progress")
 		repo := newRepository(fixture.FileURL(), git.Auth{})
 		cache := &git.Cache{Root: GinkgoT().TempDir()}
@@ -20,7 +20,7 @@ var _ = Describe("Repository task progress", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(files).NotTo(BeEmpty())
 		}
-		Expect(group.GetTasks()).To(HaveLen(2))
+		Expect(group.GetTasks()).To(HaveLen(1))
 		for _, item := range group.GetTasks() {
 			snapshot := task.SnapshotTask(item.GetTask(), group.Group)
 			Expect(snapshot.Name).To(HavePrefix("[" + repo.URL.DisplayName() + "] Files"))

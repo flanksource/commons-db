@@ -124,6 +124,29 @@ var _ = Describe("writing pull request checks", func() {
 		}
 	})
 
+	It("posts Azure updates to a superseded head's own iteration when allowed, but not to an unknown head", func(ctx SpecContext) {
+		api := newFakeAPI(map[string]func(*http.Request) apiReply{
+			"GET " + azureCheckPR + "/iterations": azureIterations,
+			"POST " + azureCheckPR + "/statuses":  reply(`{"id":52}`),
+		})
+		writer := checkWriter(api, models.ConnectionTypeAzureDevops, "/acme")
+		repo := repoURL("https://dev.azure.com/acme/Platform/_git/rules", "")
+		options := check
+		options.Kind, options.HeadSHA, options.AllowSupersededHead = git.PullRequestCheckAzureStatus, otherCheckSHA, true
+		_, err := writer.SetPullRequestCheck(ctx, repo, options)
+		Expect(err).NotTo(HaveOccurred())
+		options.HeadSHA = headSHA
+		_, err = writer.SetPullRequestCheck(ctx, repo, options)
+		Expect(err).NotTo(HaveOccurred())
+		options.HeadSHA = "ffffffffffffffffffffffffffffffffffffffff"
+		_, err = writer.SetPullRequestCheck(ctx, repo, options)
+		Expect(err).To(MatchError(ContainSubstring("head")))
+
+		writes := checkWrites(api)
+		Expect(writes).To(HaveLen(2))
+		Expect([]any{writes[0].Body["iterationId"], writes[1].Body["iterationId"]}).To(Equal([]any{1.0, 2.0}))
+	})
+
 	It("posts an Azure PR-wide status when no SHA is supplied", func(ctx SpecContext) {
 		api := newFakeAPI(map[string]func(*http.Request) apiReply{"POST " + azureCheckPR + "/statuses": reply(`{"id":52}`)})
 		writer := checkWriter(api, models.ConnectionTypeAzureDevops, "/acme")

@@ -17,7 +17,10 @@ import (
 type TreeOptions struct {
 	Repository *Repository
 	Directory  string
-	Revision   string
+	// Origin names the repository Directory holds in read progress, for a cache
+	// mirror whose path means nothing to a reader. Empty names Directory.
+	Origin   string
+	Revision string
 }
 
 // TreeInfo identifies a tree's immutable commit and original object database.
@@ -59,7 +62,7 @@ func (c *Cache) OpenTree(ctx context.Context, options TreeOptions) (result *Tree
 		}
 	}()
 	if options.Directory != "" {
-		tree.ctx = withReadIdentity(ctx, options.Directory, options.Revision)
+		tree.ctx = withReadIdentity(ctx, cmp.Or(options.Origin, options.Directory), options.Revision)
 		err = tree.openLocal(c.Root, options)
 	} else {
 		tree.ctx = withReadIdentity(ctx, options.Repository.URL.Redacted(), options.Revision)
