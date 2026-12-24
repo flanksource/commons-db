@@ -320,6 +320,7 @@ func dashboardProfileCount(connection *models.Connection, counts map[string]int)
 // trigger without publishing either as an explorer surface.
 func AddConnectionsOpenAPI(spec *rpc.OpenAPISpec) {
 	addBrowserTracePaths(spec)
+	addBrowserFormatsPath(spec)
 	if spec.Paths == nil {
 		spec.Paths = map[string]rpc.OpenAPIPath{}
 	}

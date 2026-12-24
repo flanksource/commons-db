@@ -21,6 +21,10 @@ type BuildProfileButtonProps = {
   providerType?: string;
   providerOptions?: Record<string, unknown>;
   profileQuery?: string;
+  /** A whole profile to open the wizard on, in place of one built from the fields above. */
+  draft?: Record<string, unknown>;
+  label?: string;
+  variant?: "default" | "outline";
 };
 
 export function BuildProfileButton({
@@ -29,6 +33,9 @@ export function BuildProfileButton({
   providerType,
   providerOptions,
   profileQuery,
+  draft,
+  label = "New Profile",
+  variant = "default",
 }: BuildProfileButtonProps) {
   const queryClient = useQueryClient();
   const { navigate } = useRouter();
@@ -36,8 +43,8 @@ export function BuildProfileButton({
   const createAction = findProfileCreateOperation(operations);
   const [open, setOpen] = useState(false);
   const initialValue = useMemo<Record<string, unknown>>(
-    () => buildProfileInitialValue(connectionName, providerType, providerOptions, profileQuery),
-    [connectionName, profileQuery, providerOptions, providerType],
+    () => draft ?? buildProfileInitialValue(connectionName, providerType, providerOptions, profileQuery),
+    [connectionName, draft, profileQuery, providerOptions, providerType],
   );
 
   return (
@@ -45,6 +52,7 @@ export function BuildProfileButton({
       <Button
         type="button"
         size="sm"
+        variant={variant}
         disabled={isLoading || !createAction}
         title={
           createAction
@@ -54,7 +62,7 @@ export function BuildProfileButton({
         onClick={() => setOpen(true)}
       >
         <Icon icon={UiMagicWand} className="size-4" />
-        New Profile
+        {label}
       </Button>
 
       {open && createAction ? (

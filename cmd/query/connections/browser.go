@@ -253,6 +253,8 @@ func (h *connectionBrowserHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		h.serveCatalog(w, r, conn)
 	case tail == "/inspect" && r.Method == http.MethodGet:
 		h.serveInspection(w, r, conn)
+	case tail == "/formats" && r.Method == http.MethodGet:
+		h.serveFormats(w, r, conn)
 	case tail == "/namespaces" && r.Method == http.MethodGet:
 		h.serveKubernetesNamespaces(w, r, conn)
 	case tail == "/workloads" && r.Method == http.MethodGet:
