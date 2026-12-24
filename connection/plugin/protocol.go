@@ -163,8 +163,11 @@ const DirPlaceholder = "${CONNECTION_DIR}"
 
 // Injection is what a command needs to use a connection.
 type Injection struct {
-	Env   map[string]string `json:"env,omitempty"`
-	Files []File            `json:"files,omitempty"`
+	Env map[string]string `json:"env,omitempty"`
+	// Sensitive are the variables of Env that hold a credential. The host
+	// redacts their values from what the command prints, and no others.
+	Sensitive []string `json:"sensitive,omitempty"`
+	Files     []File   `json:"files,omitempty"`
 }
 
 type File struct {

@@ -383,7 +383,14 @@ func (s *Service) findConnection(id string) (*models.Connection, error) {
 	if err != nil {
 		return nil, err
 	}
-	return lookupConnection(s.context(), s.virtual, db, id)
+	stored, missing := lookupConnection(s.context(), s.virtual, db, id)
+	if missing == nil {
+		return stored, nil
+	}
+	if connection, err := s.pluginConnectionByID(id); err != nil || connection != nil {
+		return connection, err
+	}
+	return nil, missing
 }
 
 type resolveConnectionOptions struct {

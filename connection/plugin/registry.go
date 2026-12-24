@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/flanksource/commons-db/connection/crd"
@@ -43,8 +45,25 @@ type Registry struct {
 	binaries []Binary
 	clients  map[string]*client
 
+	// life is held for reading while a lease may be granted, so Close sees all.
+	life   sync.RWMutex
+	closed bool
+
 	mu     sync.Mutex
 	leases map[leaseKey]struct{}
+}
+
+// granting begins an operation that may be granted a lease; the caller defers done.
+func (r *Registry) granting() (done func(), err error) {
+	if r == nil {
+		return func() {}, nil // with no plugins, the operation itself says so
+	}
+	r.life.RLock()
+	if r.closed {
+		r.life.RUnlock()
+		return nil, errors.New("the connection plugins have been stopped")
+	}
+	return r.life.RUnlock, nil
 }
 
 type leaseKey struct{ typ, id string }
@@ -127,6 +146,11 @@ func (r *Registry) Describe(ctx context.Context, reference Reference) (Entry, er
 // Resolve is the connection reference names, with its credentials. A lease on
 // it is released by Close.
 func (r *Registry) Resolve(ctx context.Context, reference Reference) (*models.Connection, error) {
+	done, err := r.granting()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	var resolved Resolved
 	if err := r.call(ctx, reference.Type, MethodResolve, ReferenceRequest{Ref: reference.String()}, &resolved); err != nil {
 		return nil, err
@@ -142,6 +166,11 @@ func (r *Registry) Request(ctx context.Context, request CredentialRequest) (*mod
 	if !ok {
 		return nil, nil, fmt.Errorf("%q is not a connection://<type>/<name>[/<child>] reference", request.Ref)
 	}
+	done, err := r.granting()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer done()
 	if err := r.requires(ctx, reference.Type, CapabilityTemporary); err != nil {
 		return nil, nil, err
 	}
@@ -149,10 +178,14 @@ func (r *Registry) Request(ctx context.Context, request CredentialRequest) (*mod
 	if err := r.call(ctx, reference.Type, MethodRequest, request, &resolved); err != nil {
 		return nil, nil, err
 	}
-	if resolved.Lease == nil || resolved.Lease.ExpiresAt.IsZero() {
-		return nil, nil, fmt.Errorf("%s: its temporary credential for %s has no expiry", r.clients[reference.Type].binary.Path, reference)
-	}
 	r.track(reference.Type, resolved.Lease)
+	if resolved.Lease == nil || resolved.Lease.ExpiresAt.IsZero() {
+		problem := fmt.Errorf("%s: its temporary credential for %s has no expiry", r.clients[reference.Type].binary.Path, reference)
+		if resolved.Lease != nil && resolved.Lease.ID != "" {
+			problem = errors.Join(problem, r.Release(ctx, reference.Type, resolved.Lease.ID))
+		}
+		return nil, nil, problem
+	}
 	connection, err := model(reference, resolved)
 	return connection, resolved.Lease, err
 }
@@ -194,6 +227,9 @@ func (r *Registry) Close(ctx context.Context) error {
 	if r == nil {
 		return nil
 	}
+	r.life.Lock()
+	r.closed = true
+	r.life.Unlock()
 	r.mu.Lock()
 	leases := slices.Collect(maps.Keys(r.leases))
 	r.mu.Unlock()
@@ -225,17 +261,44 @@ func (r *Registry) Attach(ctx dbcontext.Context) dbcontext.Context {
 			}
 			return next(ctx, reference)
 		}
+		var stored *models.Connection
 		if next != nil {
-			stored, err := next(ctx, reference)
-			if err != nil {
+			var err error
+			if stored, err = next(ctx, reference); err != nil {
 				return nil, err
 			}
-			if stored != nil && stores(stored, parsed) {
-				return nil, fmt.Errorf("%s names both a stored connection (%s) and one from %s: rename the stored connection", reference, stored.Source, r.clients[parsed.Type].binary.Path)
-			}
+		}
+		if err := r.Conflict(ctx.DB(), stored, parsed); err != nil {
+			return nil, err
 		}
 		return r.Resolve(ctx, parsed)
 	})
+}
+
+// Conflict is an error when reference, one of a plugin's, is also what answered
+// is stored as, or a row of db, naming the stored connection. Either may be nil.
+func (r *Registry) Conflict(db *gorm.DB, answered *models.Connection, reference Reference) error {
+	stored := answered
+	if stored == nil || !stores(stored, reference) {
+		if stored = nil; db != nil {
+			row := models.Connection{Namespace: reference.Type, Name: reference.Name}
+			if reference.Child != "" {
+				row = models.Connection{Type: reference.Type, Namespace: reference.Name, Name: reference.Child}
+			}
+			var rows []*models.Connection
+			if err := db.Where(&row).Limit(1).Find(&rows).Error; err != nil {
+				return fmt.Errorf("look for a stored connection named %s: %w", reference, err)
+			}
+			if len(rows) > 0 {
+				stored = rows[0]
+			}
+		}
+	}
+	if stored == nil {
+		return nil
+	}
+	return fmt.Errorf("%s names both a stored connection (%s) and one from %s: rename the stored connection",
+		reference, cmp.Or(stored.Source, stored.ID.String()), r.clients[reference.Type].binary.Path)
 }
 
 // stores reports whether stored is itself named reference. A store also

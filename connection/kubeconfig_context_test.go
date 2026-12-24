@@ -15,6 +15,17 @@ import (
 )
 
 var _ = Describe("Selected Kubernetes connection", func() {
+	It("keeps the proxy its cluster is reached through", func() {
+		file := clientcmdConfig("https://cluster.example.test", "http://proxy.example.test:3128")
+		config, err := clientcmd.RESTConfigFromKubeConfig(file)
+		Expect(err).NotTo(HaveOccurred())
+		written, err := kubeconfigBytes(config)
+		Expect(err).NotTo(HaveOccurred())
+		loaded, err := clientcmd.Load(written)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(loaded.Clusters["connection"]).To(HaveValue(And(HaveField("Server", "https://cluster.example.test"), HaveField("ProxyURL", "http://proxy.example.test:3128"))))
+	})
+
 	DescribeTable("does not interpret certificate content as a server file path", func(context string) {
 		file := filepath.Join(GinkgoT().TempDir(), "config")
 		Expect(clientcmd.WriteToFile(api.Config{CurrentContext: "selected", Clusters: map[string]*api.Cluster{"cluster": {Server: "https://cluster.example.test"}}, Contexts: map[string]*api.Context{"selected": {Cluster: "cluster"}}}, file)).To(Succeed())
@@ -51,3 +62,10 @@ var _ = Describe("Selected Kubernetes connection", func() {
 		}
 	})
 })
+
+func clientcmdConfig(server, proxy string) []byte {
+	GinkgoHelper()
+	written, err := clientcmd.Write(api.Config{CurrentContext: "a", Contexts: map[string]*api.Context{"a": {Cluster: "c"}}, Clusters: map[string]*api.Cluster{"c": {Server: server, ProxyURL: proxy}}})
+	Expect(err).NotTo(HaveOccurred())
+	return written
+}

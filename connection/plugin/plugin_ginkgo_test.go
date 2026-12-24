@@ -146,10 +146,12 @@ var _ = Describe("a registry", func() {
 	It("restarts a plugin that died, and gives it no one else's credentials", func(ctx SpecContext) {
 		setenv("FAKE_CONTEXT", "kenya")
 		setenv("OTHER_SECRET", "secret")
+		setenv("FAKERY_SECRET", "secret")
+		setenv("FAKECONTEXT", "short")
 		registry := open("ok")
 		before, err := registry.Resolve(ctx, plugin.Reference{Type: "fake", Name: "env"})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(before.Properties).To(And(HaveKeyWithValue("named", "kenya"), HaveKeyWithValue("other", "")))
+		Expect(before.Properties).To(And(HaveKeyWithValue("named", "kenya"), HaveKeyWithValue("short", "short"), HaveKeyWithValue("other", ""), HaveKeyWithValue("similar", "")))
 		_, err = registry.Resolve(ctx, plugin.Reference{Type: "fake", Name: "crash"})
 		Expect(err).To(MatchError(ContainSubstring("exit status 7")))
 		after, err := registry.Resolve(ctx, plugin.Reference{Type: "fake", Name: "env"})
@@ -185,6 +187,23 @@ var _ = Describe("a registry", func() {
 		Expect(err).To(MatchError(ContainSubstring("has no expiry")))
 	})
 
+	It("releases a credential it refuses for having no end", func(ctx SpecContext) {
+		released := filepath.Join(GinkgoT().TempDir(), "released")
+		setenv("FAKE_RELEASED", released)
+		_, _, err := open("unending").Request(ctx, plugin.CredentialRequest{Ref: "connection://fake/kenya"})
+		Expect(err).To(MatchError(ContainSubstring("has no expiry")))
+		Expect(os.ReadFile(released)).To(BeEquivalentTo("unending\n"))
+	})
+
+	It("grants nothing once closed, when no one would release it", func(ctx SpecContext) {
+		registry := open("ok")
+		Expect(registry.Close(ctx)).To(Succeed())
+		_, err := registry.Resolve(ctx, plugin.Reference{Type: "fake", Name: "kenya"})
+		Expect(err).To(MatchError(ContainSubstring("have been stopped")))
+		_, _, err = registry.Request(ctx, plugin.CredentialRequest{Ref: "connection://fake/kenya"})
+		Expect(err).To(MatchError(ContainSubstring("have been stopped")))
+	})
+
 	It("refuses a plugin of another type or version", func(ctx SpecContext) {
 		_, err := open("misnamed").Info(ctx, "fake")
 		Expect(err).To(MatchError(And(ContainSubstring(`adds connection type "fake"`), ContainSubstring(`it says "other"`))))
@@ -214,8 +233,12 @@ var _ = Describe("the conformance check", func() {
 		setenv("FAKE_RELEASED", filepath.Join(GinkgoT().TempDir(), "released"))
 		Expect(check(ctx, "ok")).To(Succeed())
 	})
-	It("catches one that lists a credential, without repeating it", func(ctx SpecContext) {
+	DescribeTable("catches one that lists a credential, without repeating it", func(ctx SpecContext, mode, expected string) {
 		setenv("FAKE_RELEASED", filepath.Join(GinkgoT().TempDir(), "released"))
-		Expect(check(ctx, "leaky")).To(MatchError(And(ContainSubstring("holds a credential"), Not(ContainSubstring(fakePassword)))))
-	})
+		Expect(check(ctx, mode)).To(MatchError(And(ContainSubstring(expected), ContainSubstring("holds a credential"), Not(ContainSubstring(fake{mode}.password())))))
+	},
+		Entry("in a property", "leaky", "entry 0"),
+		Entry("that JSON escapes", "quoted", "entry 0"),
+		Entry("in a child's reference", "misplaced", "child 0 of entry 0"),
+	)
 })

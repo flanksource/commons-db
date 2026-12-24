@@ -3,7 +3,6 @@ package connection
 import (
 	"errors"
 	"fmt"
-	"math/rand"
 	"os"
 	osExec "os/exec"
 	"path/filepath"
@@ -50,8 +49,12 @@ type ExecConnections struct {
 }
 
 func saveConfig(cwd string, configTemplate *textTemplate.Template, view any) (configPath string, resultErr error) {
-	dirPath := filepath.Join(cwd, ".creds", fmt.Sprintf("cred-%d", rand.Intn(10000000)))
-	if err := os.MkdirAll(dirPath, 0700); err != nil {
+	parent := filepath.Join(cwd, ".creds")
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return "", fmt.Errorf("create credentials directory: %w", pathErrorCause(err))
+	}
+	dirPath, err := os.MkdirTemp(parent, "cred-") // this call's own, so cleaning up removes no other's
+	if err != nil {
 		return "", fmt.Errorf("create credentials directory: %w", pathErrorCause(err))
 	}
 	defer func() {

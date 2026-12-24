@@ -112,6 +112,9 @@ func sqlEnv(ctx dbcontext.Context, raw *models.Connection) (*Result, error) {
 	}
 	if password != "" {
 		result.Sensitive = append(result.Sensitive, password)
+		if _, encoded, _ := strings.Cut(url.UserPassword("", password).String(), ":"); hydrated.Type == models.ConnectionTypePostgres && encoded != password {
+			result.Sensitive = append(result.Sensitive, encoded) // as DATABASE_URL spells it
+		}
 	}
 	return result, nil
 }
@@ -125,10 +128,55 @@ func postgresEnv(hydrated *models.Connection, target connection.SQLTarget, passw
 	if password != "" {
 		address.User = url.UserPassword(target.User, password)
 	}
-	var sslmode string
+	options := keywordOptions(hydrated.URL)
 	if given, err := url.Parse(hydrated.URL); err == nil && given.Scheme != "" {
-		address.RawQuery, sslmode = given.RawQuery, given.Query().Get("sslmode")
+		options = given.Query()
 	}
+	address.RawQuery = options.Encode()
+	sslmode := options.Get("sslmode")
 	return map[string]string{"DATABASE_URL": address.String(), "PGHOST": target.Host, "PGPORT": target.Port, "PGDATABASE": target.Database,
 		"PGUSER": target.User, "PGPASSWORD": password, "PGSSLMODE": sslmode}
+}
+
+// keywordOptions are the settings of a libpq keyword DSN, such as
+// host=db sslmode=verify-full, besides the login postgresEnv spells itself. The
+// driver has parsed dsn already, so what is malformed here has been refused.
+func keywordOptions(dsn string) url.Values {
+	options := url.Values{}
+	for rest := strings.TrimSpace(dsn); rest != ""; rest = strings.TrimSpace(rest) {
+		name, after, ok := strings.Cut(rest, "=")
+		if !ok {
+			break
+		}
+		var value string
+		value, rest = keywordValue(strings.TrimLeft(after, " \t\r\n"))
+		switch name = strings.TrimSpace(name); name {
+		case "host", "hostaddr", "port", "user", "password", "dbname", "database":
+		default:
+			options.Set(name, value)
+		}
+	}
+	return options
+}
+
+// keywordValue is the value text starts with, 'quoted' or up to a space, and
+// what follows it. A backslash escapes the next character in either.
+func keywordValue(text string) (value, rest string) {
+	quoted := strings.HasPrefix(text, "'")
+	if quoted {
+		text = text[1:]
+	}
+	var read strings.Builder
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case c == '\\' && i+1 < len(text):
+			i++
+			read.WriteByte(text[i])
+		case quoted && c == '\'', !quoted && strings.IndexByte(" \t\r\n", c) >= 0:
+			return read.String(), text[i+1:]
+		default:
+			read.WriteByte(c)
+		}
+	}
+	return read.String(), ""
 }
