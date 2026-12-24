@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/flanksource/commons-db/types"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -49,6 +50,14 @@ var _ = Describe("HTTPConnection.Transport", func() {
 			Expect(get(trusting, user)).To(Equal(user))
 		}
 		Expect(opened.Load()).To(Equal(int32(1)))
+	})
+
+	It("refuses a certificate that resolves empty, however warm the pool is", func() {
+		_, _ = get(TLSConfig{}, "ann")
+		empty := TLSConfig{}
+		empty.CA.ValueFrom = &types.EnvVarSource{SecretKeyRef: &types.SecretKeySelector{Key: "ca"}}
+		_, err := get(empty, "ann")
+		Expect(err).To(MatchError(ContainSubstring("invalid TLS CA certificate")))
 	})
 
 	It("never reuses it for a connection that verifies the server", func() {

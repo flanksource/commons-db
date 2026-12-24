@@ -87,13 +87,18 @@ var _ = Describe("Flattened tag-field attributes", func() {
 			return `{"nested":{"path":"` + path + `","query":{"bool":{"filter":[{"term":{"` + path + `.key":"` + plan + `"}}` + inner + `]}}}}`
 		}
 
+		// unless is the resource's clause, which counts only where the span has none.
+		unless := func(own, resource string) string {
+			return `{"bool":{"filter":[{"bool":{"minimum_should_match":1,"should":[` + resource + `]}}],"must_not":[` + own + `]}}`
+		}
+
 		It("matches a span or resource attribute through the nested lists", func() {
 			definition, err := layout.Discover(jaegerNestedDiscovery(nil))
 			Expect(err).NotTo(HaveOccurred())
 			condition, err := definition.AttributeCondition(plan, esdsl.OpTerms, "A", "B")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(compiledCondition(condition)).To(MatchJSON(`{"query":{"bool":{"minimum_should_match":1,"should":[` +
-				nested("tags", `,{"terms":{"tags.value":["A","B"]}}`) + `,` + nested("process.tags", `,{"terms":{"process.tags.value":["A","B"]}}`) + `]}}}`))
+				nested("tags", `,{"terms":{"tags.value":["A","B"]}}`) + `,` + unless(nested("tags", ""), nested("process.tags", `,{"terms":{"process.tags.value":["A","B"]}}`)) + `]}}}`))
 		})
 
 		It("matches a span or resource attribute through the flattened tag fields", func() {
@@ -101,7 +106,7 @@ var _ = Describe("Flattened tag-field attributes", func() {
 			Expect(err).NotTo(HaveOccurred())
 			condition, err := definition.AttributeCondition(plan, esdsl.OpPrefix, "AB")
 			Expect(err).NotTo(HaveOccurred())
-			Expect(compiledCondition(condition)).To(MatchJSON(`{"query":{"bool":{"minimum_should_match":1,"should":[{"prefix":{"tag.oipa@plan@guid":"AB"}},{"prefix":{"process.tag.oipa@plan@guid":"AB"}}]}}}`))
+			Expect(compiledCondition(condition)).To(MatchJSON(`{"query":{"bool":{"minimum_should_match":1,"should":[{"prefix":{"tag.oipa@plan@guid":"AB"}},` + unless(`{"exists":{"field":"tag.oipa@plan@guid"}}`, `{"prefix":{"process.tag.oipa@plan@guid":"AB"}}`) + `]}}}`))
 		})
 
 		It("refuses an exact condition on an attribute mapped as a non-keyword field", func() {
@@ -124,7 +129,7 @@ var _ = Describe("Flattened tag-field attributes", func() {
 			Expect(err).To(MatchError(And(ContainSubstring("attributes.http.status_code"), ContainSubstring("long"))))
 			condition, err := definition.AttributeCondition("http.method", esdsl.OpTerm, "GET")
 			Expect(err).NotTo(HaveOccurred())
-			Expect(compiledCondition(condition)).To(MatchJSON(`{"query":{"bool":{"minimum_should_match":1,"should":[{"term":{"tag.http_method":"GET"}},{"term":{"process.tag.http@method":"GET"}}]}}}`))
+			Expect(compiledCondition(condition)).To(MatchJSON(`{"query":{"bool":{"minimum_should_match":1,"should":[{"term":{"tag.http_method":"GET"}},` + unless(`{"exists":{"field":"tag.http_method"}}`, `{"term":{"process.tag.http@method":"GET"}}`) + `]}}}`))
 		})
 
 		It("matches a text field a custom-separator rule names through its keyword subfield", func() {
@@ -136,7 +141,7 @@ var _ = Describe("Flattened tag-field attributes", func() {
 			Expect(err).NotTo(HaveOccurred())
 			condition, err := definition.AttributeCondition("http.method", esdsl.OpTerm, "GET")
 			Expect(err).NotTo(HaveOccurred())
-			Expect(compiledCondition(condition)).To(MatchJSON(`{"query":{"bool":{"minimum_should_match":1,"should":[{"term":{"tag.http_method.keyword":"GET"}},{"term":{"process.tag.http@method":"GET"}}]}}}`))
+			Expect(compiledCondition(condition)).To(MatchJSON(`{"query":{"bool":{"minimum_should_match":1,"should":[{"term":{"tag.http_method.keyword":"GET"}},` + unless(`{"exists":{"field":"tag.http_method.keyword"}}`, `{"term":{"process.tag.http@method":"GET"}}`) + `]}}}`))
 		})
 
 		It("refuses an attribute no source of the layout holds", func() {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/flanksource/clicky/entity"
 	"github.com/flanksource/commons-db/inspect"
+	"github.com/flanksource/commons-db/otel/span/layout"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/esdsl"
 )
@@ -168,6 +169,9 @@ func (s profileSource) options(r Request, siblings SpanFilter, lookup Lookup, as
 			within := s
 			within.ctx = s.ctx.Wrap(ctx)
 			traces, err := within.newest(r, s.ofTrace(r, condition), 0, scopeTraces)
+			if len(traces) == 0 {
+				return &esdsl.Condition{Op: esdsl.OpBool, Conditions: []esdsl.Condition{{Op: esdsl.OpMatchAll, Occur: esdsl.OccurMustNot}}}, err
+			}
 			byID := termsCondition(s.traceIDField, optionValues(traces))
 			return &byID, err
 		}
@@ -209,23 +213,16 @@ func (s profileSource) options(r Request, siblings SpanFilter, lookup Lookup, as
 }
 
 // attributeColumns are where the values of an attribute are read from: the
-// fields mapped for it, else the nested lists that would hold it.
+// scopes that map a field for it or have a nested list that would hold it.
 func (s profileSource) attributeColumns(key string) []string {
-	fields, nested := []string{}, []string{}
+	columns := []string{}
 	for _, scope := range []string{"attributes.", "resource."} {
-		if _, ok := s.definition.Fields[scope+key]; ok {
-			fields = append(fields, scope+key)
-		}
-		for _, list := range s.definition.Nested {
-			if list.Prefix == scope {
-				nested = append(nested, scope+key)
-			}
+		_, mapped := s.definition.Fields[scope+key]
+		if mapped || slices.ContainsFunc(s.definition.Nested, func(list layout.NestedAttributes) bool { return list.Prefix == scope }) {
+			columns = append(columns, scope+key)
 		}
 	}
-	if len(fields) > 0 {
-		return fields
-	}
-	return nested
+	return columns
 }
 
 // attributeKeys are the attributes the index maps a field for, and those its

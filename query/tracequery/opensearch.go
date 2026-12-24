@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -37,6 +38,10 @@ const (
 	// uncounted is the count of what took longer.
 	uncounted = math.MaxInt
 )
+
+// resultWindowRefusal is how OpenSearch refuses a request for more hits than
+// the index's max_result_window.
+const resultWindowRefusal = "Result window is too large"
 
 // errSpanLimit is a read that found more spans than it was allowed.
 var errSpanLimit = errors.New("too many spans")
@@ -99,7 +104,11 @@ func (s profileSource) search(r Request) (SearchResult, error) {
 	for _, summary := range summaries {
 		result.Traces = append(result.Traces, summary.Summary())
 	}
-	slices.SortFunc(result.Traces, newestFirst)
+	// The order the page was found in, by newest matching span: any other would
+	// change which trace comes first with the size of the page.
+	slices.SortFunc(result.Traces, func(a, b Summary) int {
+		return slices.Index(page.ids, a.TraceID) - slices.Index(page.ids, b.TraceID)
+	})
 	return result, nil
 }
 
@@ -136,13 +145,16 @@ func (s profileSource) page(r Request, condition *esdsl.Condition) (found, error
 	}
 	page.ids = optionValues(newest)
 	switch end := r.Offset + len(newest); {
+	case reachable && len(newest) == 0:
+		// Past the last trace: there are at most as many as were skipped.
+		page.total = min(page.total, r.Offset)
 	case !reachable:
 		page.truncated = &Truncation{CheckedTraces: opensearch.MaxResultWindow, CandidateTraces: max(page.total, opensearch.MaxResultWindow)}
 		if page.total == uncounted {
 			page.total, page.atLeast = opensearch.MaxResultWindow, true
 			page.truncated.CandidateTraces = page.total
 		}
-	case len(newest) < r.limit() && (len(newest) > 0 || r.Offset == 0):
+	case len(newest) < r.limit():
 		// The count is an estimate; the last page says exactly.
 		page.total = end
 	case page.total == uncounted:
@@ -336,7 +348,13 @@ func (s profileSource) spans(ids []string, from, until string, limit int) ([]Spa
 	search := *read.Options["search"].(*esdsl.Search)
 	search.Query = &byID
 	read.Options["search"], read.From, read.To = &search, from, until
-	return readOpenSearch(s.ctx, read, limit)
+	spans, err := readOpenSearch(s.ctx, read, limit)
+	if err != nil && strings.Contains(err.Error(), resultWindowRefusal) {
+		// The index allows less than the default max_result_window.
+		read.Batch = 0
+		return readOpenSearch(s.ctx, read, limit)
+	}
+	return spans, err
 }
 
 // around is r's window widened by slack on both sides.

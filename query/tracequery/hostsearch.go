@@ -27,7 +27,7 @@ func searchSummaries(summaries []TraceSummary, r Request, load spanLoader, spanL
 	if candidates, result.Truncated, err = r.keepPassing(candidates, load, spanLimit); err != nil {
 		return result, err
 	}
-	result.Total = len(candidates)
+	result.Total, result.TotalIsMinimum = len(candidates), result.Truncated != nil
 	start := min(r.Offset, len(candidates))
 	for _, trace := range candidates[start:min(start+r.limit(), len(candidates))] {
 		result.Traces = append(result.Traces, trace.Summary())

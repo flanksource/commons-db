@@ -80,6 +80,21 @@ var _ = Describe("connection workspaces", func() {
 		Entry("an opentelemetry connection with the cluster it wraps", []string{"search.example.com: ns/os, spans"},
 			workspaceConnection(search, "ns/os", "https://search.example.com", nil),
 			workspaceConnection(models.ConnectionTypeOpenTelemetry, "spans", "connection://ns/os", nil)),
+		Entry("an opentelemetry connection by the property a run reads, not its own endpoint", []string{"search.example.com: ns/os, spans"},
+			workspaceConnection(search, "ns/os", "https://search.example.com", nil),
+			workspaceConnection(models.ConnectionTypeOpenTelemetry, "spans", "https://otlp.example.com", map[string]string{"connection": "connection://ns/os"})),
+		Entry("one context name in two kubeconfigs", []string{"default: a/k8s", "default: b/k8s"},
+			workspaceConnection(models.ConnectionTypeKubernetes, "a/k8s", "", map[string]string{"kubecontext": "default", "kubeconfig": "/a"}),
+			workspaceConnection(models.ConnectionTypeKubernetes, "b/k8s", "", map[string]string{"kubecontext": "default", "kubeconfig": "/b"})),
+		Entry("two SQL Server instances on one host", []string{"db.example.com:14330: d/sql", `db.example.com\a: a/sql, c/sql`, `db.example.com\b: b/sql`},
+			workspaceConnection(sqlServer, "a/sql", `server=db.example.com\A;database=x`, nil),
+			workspaceConnection(sqlServer, "b/sql", `server=db.example.com\B;database=y`, nil),
+			workspaceConnection(sqlServer, "c/sql", "sqlserver://db.example.com/a?database=z", nil),
+			workspaceConnection(sqlServer, "d/sql", `server=db.example.com\A,14330`, nil)),
+		Entry("a service and the pods of a name", []string{"db.prod: a/sql", "db.prod: b/sql, c/sql"},
+			workspaceConnection(sqlServer, "a/sql", "portforward://db.prod:1433?kind=pod", nil),
+			workspaceConnection(sqlServer, "b/sql", "portforward://db.prod:1433?kind=service", nil),
+			workspaceConnection(sqlServer, "c/sql", "svc://db.prod", nil)),
 		Entry("addresses held in secrets, each on its own", []string{"a-sql: a/a-sql", "b-sql: b/b-sql"},
 			workspaceConnection(sqlServer, "a/a-sql", "sqlserver://$(properties.host)", map[string]string{"host": "secret://db/host"}),
 			workspaceConnection(sqlServer, "b/b-sql", "secret://db/url", nil)),
@@ -89,6 +104,12 @@ var _ = Describe("connection workspaces", func() {
 		Entry("nothing for a type with no workspace", nil,
 			workspaceConnection(models.ConnectionTypeHTTP, "api", "https://example.com", nil)),
 	)
+
+	It("matches the connection an opentelemetry one names by id", func() {
+		wrapped := workspaceConnection(search, "ns/os", "https://search.example.com", nil)
+		spans := workspaceConnection(models.ConnectionTypeOpenTelemetry, "spans", "", map[string]string{"connection": wrapped.ID.String()})
+		Expect(grouped(wrapped, spans)).To(Equal([]string{"search.example.com: ns/os, spans"}))
+	})
 
 	It("describes a workspace without a credential or a guessed stage", func() {
 		connection := workspaceConnection(sqlServer, "uat-a/sql", "sqlserver://sa:hunter2@prod-db.example.com",
@@ -111,10 +132,11 @@ var _ = Describe("connection workspaces", func() {
 			store     cache.Store
 			secrets   *fake.Clientset
 			detected  []string
+			refreshed []bool
 			detection func(*models.Connection) ([]string, error)
 		)
 		BeforeEach(func() {
-			store, detected = cache.NewMemory(), nil
+			store, detected, refreshed = cache.NewMemory(), nil, nil
 			secrets = fake.NewClientset(&corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "a"},
 				Data:       map[string][]byte{"host": []byte("db.example.com"), "password": []byte("hunter2")},
@@ -126,7 +148,8 @@ var _ = Describe("connection workspaces", func() {
 			handler := newConnectionDashboardHandler(connectionDashboardHandlerOptions{
 				Prefix: "/api/v1", Context: dbcontext.New().WithLocalKubernetes(client), Virtual: workspaceCatalog(connections),
 				Cache: store, Next: http.NotFoundHandler(),
-				DetectTools: func(_ context.Context, connection *models.Connection) ([]string, error) {
+				DetectTools: func(_ context.Context, connection *models.Connection, refresh bool) ([]string, error) {
+					refreshed = append(refreshed, refresh)
 					detected = append(detected, connection.Name)
 					return detection(connection)
 				},
@@ -189,6 +212,18 @@ var _ = Describe("connection workspaces", func() {
 			detection = func(*models.Connection) ([]string, error) { return []string{"traces"}, nil }
 			Expect(serve(http.MethodPost, `{"refresh":true}`, denied, allowed)[0].Tools).To(Equal([]string{"traces", "query"}),
 				"the newest answer replaces the one another connection gave")
+			Expect(refreshed).To(Equal([]bool{false, false, true}))
+		})
+
+		It("asks again when the cluster a connection wraps has moved", func() {
+			wrapped := workspaceConnection(search, "ns/os", "https://search.example.com", nil)
+			spans := workspaceConnection(models.ConnectionTypeOpenTelemetry, "spans", "", map[string]string{"connection": "connection://ns/os"})
+			Expect(serve(http.MethodPost, `{"ids":["`+spans.ID.String()+`"]}`, wrapped, spans)[0].ToolsDiscovered).To(BeTrue())
+			moved := *wrapped
+			moved.URL = "https://other.example.com"
+			listed := serve(http.MethodGet, "", &moved, spans)
+			Expect(listed).To(HaveLen(1))
+			Expect(listed[0].ToolsDiscovered).To(BeFalse())
 		})
 
 		It("reports a connection it cannot read on its scope and does not remember the failure", func() {

@@ -394,10 +394,7 @@ func (m *Memo[T]) runFill(
 	defer close(flight.done)
 	delete(m.flights, identifier)
 	if err != nil {
-		m.recordFailureLocked(identifier, finished, err, flight.manual)
-		if entry := m.entries[identifier.key]; entry != nil {
-			entry.loadTook = finished.Sub(started)
-		}
+		m.recordFailureLocked(identifier, started, finished, err, flight.manual)
 		if entry := m.entries[identifier.key]; entry != nil {
 			flight.result = m.resultLocked(identifier.key, entry, finished)
 		} else if !m.hasFlightLocked(identifier.key) {
@@ -434,7 +431,7 @@ func (m *Memo[T]) runFill(
 	flight.result.Cache.Cached = false
 }
 
-func (m *Memo[T]) recordFailureLocked(identifier flightKey, now time.Time, err error, manual bool) {
+func (m *Memo[T]) recordFailureLocked(identifier flightKey, started, now time.Time, err error, manual bool) {
 	if m.generations[identifier.key] != identifier.generation {
 		return
 	}
@@ -443,6 +440,7 @@ func (m *Memo[T]) recordFailureLocked(identifier flightKey, now time.Time, err e
 		return
 	}
 	entry.failures++
+	entry.loadTook = now.Sub(started)
 	entry.lastAttemptAt = now
 	entry.lastRefreshError = err.Error()
 	entry.nextAttemptAt = now.Add(refreshBackoff(entry.failures))

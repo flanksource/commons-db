@@ -213,7 +213,13 @@ func backendConnection(connection *models.Connection, all []*models.Connection) 
 	if connection.Type != models.ConnectionTypeOpenTelemetry {
 		return connection
 	}
-	reference, ok := strings.CutPrefix(cmp.Or(connection.URL, connection.Properties["connection"]), "connection://")
+	named := strings.TrimSpace(cmp.Or(connection.Properties["connection"], connection.URL))
+	if index := slices.IndexFunc(all, func(candidate *models.Connection) bool {
+		return candidate.Type != models.ConnectionTypeOpenTelemetry && strings.EqualFold(candidate.ID.String(), named)
+	}); index >= 0 {
+		return all[index]
+	}
+	reference, ok := strings.CutPrefix(named, "connection://")
 	if !ok {
 		return connection
 	}
@@ -287,7 +293,7 @@ const (
 func addressWith(connection *models.Connection, read func(string) (string, error)) (workspaceAddress, bool) {
 	kubecontext := connection.Properties[dbcontext.KubeContextProperty]
 	if connection.Type == models.ConnectionTypeKubernetes {
-		return workspaceAddress{key: kubecontext, host: kubecontext}, kubecontext != ""
+		return workspaceAddress{key: clusterKey(connection), host: kubecontext}, kubecontext != ""
 	}
 	raw, err := addressURL(connection, read)
 	if err != nil || raw == "" {
@@ -298,7 +304,7 @@ func addressWith(connection *models.Connection, read func(string) (string, error
 		return workspaceAddress{key: path, host: path}, true
 	}
 	if parsed, err := url.Parse(raw); err == nil && slices.Contains(workloadSchemes, parsed.Scheme) {
-		return workloadAddress(parsed, connection, kubecontext)
+		return workloadAddress(parsed, connection)
 	}
 	hostPort, scheme, ok := dialTarget(raw, connection.Type)
 	if !ok || strings.ContainsAny(hostPort, "$({") {
@@ -313,11 +319,18 @@ func addressWith(connection *models.Connection, read func(string) (string, error
 	if port == cmp.Or(defaultPort(scheme), defaultPort(connection.Type)) {
 		address.host = host
 	}
+	if connection.Type == models.ConnectionTypeSQLServer {
+		if instance := sqlServerInstance(raw); instance != "" {
+			address = workspaceAddress{key: host + `\` + instance, host: host + `\` + instance}
+		}
+	}
 	// A loopback address is this machine or a tunnel to somewhere else, and two
 	// tunnels on one port lead to different servers at different times.
 	if ip := net.ParseIP(host); host == "localhost" || ip != nil && ip.IsLoopback() {
-		address.key = strings.Join([]string{hostPort, kubecontext, connection.Namespace}, "|")
-		address.host = hostPort
+		address.key = strings.Join([]string{address.key, clusterKey(connection), connection.Namespace}, "|")
+		if address.host == host {
+			address.host = hostPort
+		}
 	}
 	return address, true
 }
@@ -360,7 +373,46 @@ func isCredentialProperty(name string) bool {
 	return strings.EqualFold(name, "username") || isPasswordCredentialKey(name)
 }
 
-func workloadAddress(parsed *url.URL, connection *models.Connection, kubecontext string) (workspaceAddress, bool) {
+// clusterKey tells the clusters of two connections apart: the same context name
+// in two kubeconfigs is two clusters.
+func clusterKey(connection *models.Connection) string {
+	key := connection.Properties[dbcontext.KubeContextProperty]
+	config := connection.Properties[dbcontext.KubeconfigProperty]
+	if connection.Type == models.ConnectionTypeKubernetes {
+		config = cmp.Or(config, connection.Certificate)
+	}
+	if config == "" {
+		return key
+	}
+	sum := sha256.Sum256([]byte(config))
+	return key + "@" + hex.EncodeToString(sum[:6])
+}
+
+// sqlServerInstance is the named instance a SQL Server address asks for, in
+// lower case. The driver looks its port up, unless the address gives one.
+func sqlServerInstance(raw string) string {
+	if parsed, err := url.Parse(raw); err == nil && parsed.Host != "" {
+		if parsed.Port() != "" {
+			return ""
+		}
+		return strings.ToLower(strings.Trim(parsed.Path, "/"))
+	}
+	instance := ""
+	for part := range strings.SplitSeq(raw, ";") {
+		key, value, _ := strings.Cut(part, "=")
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "port":
+			return ""
+		case "server", "data source", "address", "addr", "network address":
+			if _, name, named := strings.Cut(value, `\`); named && !strings.Contains(value, ",") {
+				instance = strings.ToLower(strings.TrimSpace(name))
+			}
+		}
+	}
+	return instance
+}
+
+func workloadAddress(parsed *url.URL, connection *models.Connection) (workspaceAddress, bool) {
 	name := strings.ToLower(parsed.Hostname())
 	if name == "" {
 		return workspaceAddress{}, false
@@ -370,7 +422,12 @@ func workloadAddress(parsed *url.URL, connection *models.Connection, kubecontext
 	}
 	standard := defaultPort(connection.Type)
 	port := cmp.Or(parsed.Port(), parsed.Query().Get("port"), standard)
-	address := workspaceAddress{key: strings.Join([]string{"workload", kubecontext, name, port}, "|"), host: name}
+	address := workspaceAddress{key: strings.Join([]string{"workload", clusterKey(connection), name, port}, "|"), host: name}
+	// Every scheme reaches the service of that name unless it says otherwise.
+	query := parsed.Query()
+	if kind, selector := strings.ToLower(query.Get("kind")), query.Get("selector"); kind != "" && kind != "service" || selector != "" {
+		address.key = strings.Join([]string{address.key, kind, selector}, "|")
+	}
 	if port != standard {
 		address.host = net.JoinHostPort(name, port)
 	}

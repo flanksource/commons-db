@@ -40,6 +40,18 @@ var _ = ginkgo.Describe("Connection Tests", func() {
 			Expect(wrappedIdentity).To(Equal(changed))
 		})
 
+		ginkgo.It("changes when the connection an opentelemetry one names is edited", func() {
+			wrapper := &models.Connection{ID: uuid.New(), Name: "spans", Type: models.ConnectionTypeOpenTelemetry, Properties: map[string]string{"connection": "connection://search"}}
+			search := &models.Connection{ID: uuid.New(), Name: "search", Type: models.ConnectionTypeOpenSearch, URL: "https://one.example.com"}
+			ctx := NewContext(context.Background()).WithConnectionResolver(func(_ Context, reference string) (*models.Connection, error) {
+				return map[string]*models.Connection{"connection://spans": wrapper, "connection://search": search}[reference], nil
+			})
+			original, err := ctx.ConnectionCacheIdentity("connection://spans")
+			Expect(err).NotTo(HaveOccurred())
+			search.URL = "https://two.example.com"
+			Expect(ctx.ConnectionCacheIdentity("connection://spans")).NotTo(Equal(original))
+		})
+
 		ginkgo.It("hashes inline credentials instead of retaining them in the key", func() {
 			identity, err := NewContext(context.Background()).ConnectionCacheIdentity(
 				"postgres://user:sensitive-password@example.invalid/app",

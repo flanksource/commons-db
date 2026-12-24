@@ -76,21 +76,17 @@ func anyAttribute(definition layout.Definition, exprs []string) (esdsl.Condition
 	should := []esdsl.Condition{}
 	for _, expr := range slices.Sorted(slices.Values(exprs)) {
 		op, key, value := attributeOperator(expr)
-		if key == derivedServiceAttribute {
-			service, err := keywordField(definition, serviceColumn)
-			if err != nil {
-				return esdsl.Condition{}, err
-			}
-			condition := esdsl.Condition{Op: op, Field: service, Occur: esdsl.OccurShould}
-			if op != esdsl.OpExists {
-				condition.Value = esdsl.Literal(value)
-			}
-			should = append(should, condition)
-			continue
-		}
 		values := []string{value}
 		if op == esdsl.OpExists {
 			values = nil
+		}
+		if key == derivedServiceAttribute {
+			condition, err := serviceNameCondition(definition, op, values)
+			if err != nil {
+				return esdsl.Condition{}, err
+			}
+			should = append(should, condition.Conditions...)
+			continue
 		}
 		condition, err := definition.AttributeCondition(key, op, values...)
 		if err != nil {
@@ -120,43 +116,66 @@ func attributeOperator(expr string) (op esdsl.Operator, key, value string) {
 	}
 }
 
-// errorSpellings are the texts span normalization reads as a failed span.
-var errorSpellings = []string{"error", "ERROR", "Error", "true", "2", "STATUS_CODE_ERROR"}
+// serviceNameCondition is op on service.name: the span attribute, or else the
+// span's service, which normalization sets the resource attribute from.
+func serviceNameCondition(definition layout.Definition, op esdsl.Operator, values []string) (esdsl.Condition, error) {
+	field, err := keywordField(definition, serviceColumn)
+	if err != nil {
+		return esdsl.Condition{}, err
+	}
+	service := esdsl.Condition{Op: op, Field: field}
+	if len(values) > 0 {
+		service.Value = esdsl.Literal(values[0])
+	}
+	attribute, err := definition.AttributeSource("attributes."+derivedServiceAttribute, op, values...)
+	if err != nil {
+		return esdsl.Condition{}, err
+	}
+	return layout.FirstOf(attribute, layout.ValueSource{Matches: []esdsl.Condition{service}}), nil
+}
 
-// errorCondition is a failed span: one whose status field, or either tag the
-// status is otherwise normalized from, says so.
+// errorSpellings are the texts span normalization reads as a failed span, in
+// the cases they are written in: it ignores case, which a terms query cannot.
+var errorSpellings = func() []string {
+	spellings := []string{}
+	for _, text := range []string{"error", "true", "2"} {
+		for _, prefix := range []string{"", "status_code_"} {
+			lower := prefix + text
+			spellings = append(spellings, lower, strings.ToUpper(lower), strings.ToUpper(lower[:1])+lower[1:])
+		}
+	}
+	slices.Sort(spellings)
+	return slices.Compact(spellings)
+}()
+
+// errorCondition is a failed span: one the first of its status field and the
+// two tags the status is otherwise normalized from says failed.
 func errorCondition(definition layout.Definition) (esdsl.Condition, error) {
-	should := []esdsl.Condition{}
-	add := func(condition esdsl.Condition) {
-		condition.Occur = esdsl.OccurShould
-		should = append(should, condition)
-	}
-	for _, canonical := range []string{"status", "attributes.error", "attributes.otel.status_code"} {
-		field, mapped := definition.Fields[canonical]
-		if !mapped {
-			continue
-		}
+	sources := []layout.ValueSource{}
+	if field, mapped := definition.Fields["status"]; mapped {
+		source := layout.ValueSource{Holds: []esdsl.Condition{{Op: esdsl.OpExists, Field: field.Source}}}
 		if value, ok := field.Values["error"]; ok {
-			add(esdsl.Condition{Op: esdsl.OpTerm, Field: field.Source, Value: esdsl.Literal(value)})
+			source.Matches = []esdsl.Condition{{Op: esdsl.OpTerm, Field: field.Source, Value: esdsl.Literal(value)}}
 		} else if field.Type == "boolean" {
-			add(esdsl.Condition{Op: esdsl.OpTerm, Field: field.Source, Value: esdsl.Literal(true)})
-		} else if name, err := keywordField(definition, canonical); err == nil {
-			add(termsCondition(name, errorSpellings))
+			source.Matches = []esdsl.Condition{{Op: esdsl.OpTerm, Field: field.Source, Value: esdsl.Literal(true)}}
+		} else if name, err := keywordField(definition, "status"); err == nil {
+			source.Matches = []esdsl.Condition{termsCondition(name, errorSpellings)}
+		} else {
+			return esdsl.Condition{}, err
 		}
+		sources = append(sources, source)
 	}
-	for _, key := range []string{"error", "otel.status_code"} {
-		if condition, err := definition.AttributeCondition(key, esdsl.OpTerms, errorSpellings...); err == nil {
-			for _, clause := range condition.Conditions {
-				if clause.Op == esdsl.OpNested {
-					add(clause)
-				}
-			}
+	for _, canonical := range []string{"attributes.error", "attributes.otel.status_code"} {
+		source, err := definition.AttributeSource(canonical, esdsl.OpTerms, errorSpellings...)
+		if err != nil {
+			return esdsl.Condition{}, fmt.Errorf("the index cannot filter on span status: %w", err)
 		}
+		sources = append(sources, source)
 	}
-	if len(should) == 0 {
+	if !slices.ContainsFunc(sources, func(source layout.ValueSource) bool { return len(source.Matches) > 0 }) {
 		return esdsl.Condition{}, fmt.Errorf("the index holds no span status to filter on")
 	}
-	return esdsl.Condition{Op: esdsl.OpBool, Conditions: should}, nil
+	return layout.FirstOf(sources...), nil
 }
 
 func durationCondition(definition layout.Definition, f SpanFilter) (esdsl.Condition, error) {

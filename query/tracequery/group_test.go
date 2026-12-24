@@ -130,6 +130,61 @@ var _ = Describe("OpenSearch search by groups of span filters", func() {
 		}
 	})
 
+	It("reads each span as normalization does, whichever source holds a value", func() {
+		span := func(id string, process map[string]string, tags ...string) map[string]any {
+			doc := jaegerSpan(id, id, "", "web", at, tags...)
+			entries := []any{}
+			for key, value := range process {
+				entries = append(entries, map[string]any{"key": key, "value": value})
+			}
+			doc["process"].(map[string]any)["tags"] = entries
+			return doc
+		}
+		explicit := span("explicit-ok", nil, "error", "true")
+		explicit["status"] = "ok"
+		index := &jaegerIndex{mapping: mappingOf(nestedTags, map[string]string{"status": "keyword"}), docs: []map[string]any{
+			span("own-plan", map[string]string{"plan": "Y"}, "plan", "X"), span("resource-plan", map[string]string{"plan": "Y"}),
+			span("named-service", nil, "service.name", "worker"), explicit,
+			span("shouted", nil, "error", "TRUE"), span("code", nil, "otel.status_code", "STATUS_CODE_ERROR"),
+			span("overruled", nil, "error", "false", "otel.status_code", "ERROR"),
+		}}
+		ids := []string{"own-plan", "resource-plan", "named-service", "explicit-ok", "shouted", "code", "overruled"}
+		spans, err := jaegerService(index, nil).ReadSpans(context.Background(), window, ReadOptions{IDs: ids})
+		Expect(err).NotTo(HaveOccurred())
+		for _, filter := range []SpanFilter{
+			{Attributes: Modes{"plan=Y": Include}}, {Attributes: Modes{"plan=Y": Exclude}}, {Attributes: Modes{"plan": Exclude}},
+			{Attributes: Modes{"service.name=worker": Include}}, {Attributes: Modes{"service.name=web": Include}}, {Attributes: Modes{"service.name=w*": Include}},
+			{Statuses: Modes{"error": Include}}, {Statuses: Modes{"ok": Include}},
+		} {
+			want, err := Search(spans, window.with(filter))
+			Expect(err).NotTo(HaveOccurred())
+			got := listedIDs(search(index, func(r *Request) { *r = r.with(filter) }).Traces)
+			Expect(slices.Sorted(slices.Values(got))).To(Equal(slices.Sorted(slices.Values(listedIDs(want.Traces)))), toJSON(filter))
+		}
+		Expect(listedIDs(search(index, func(r *Request) { r.Statuses = Modes{"error": Include} }).Traces)).To(ConsistOf("shouted", "code"))
+	})
+
+	It("lists traces in one order whatever the size of the page", func() {
+		index := &jaegerIndex{mapping: mappingOf(nestedTags), docs: []map[string]any{
+			jaegerSpan("long", "long-root", "", "web", at.Add(-time.Hour)), jaegerSpan("long", "long-end", "long-root", "web", at),
+			jaegerSpan("short", "short-root", "", "web", at.Add(-time.Second)),
+		}}
+		for limit, want := range map[int][]string{1: {"long"}, 2: {"long", "short"}} {
+			Expect(listedIDs(search(index, func(r *Request) { r.Limit = limit }).Traces)).To(Equal(want))
+		}
+	})
+
+	It("does not count the traces an offset skipped past the end as matches", func() {
+		result := search(noise(3), func(r *Request) { r.Offset = 100 })
+		Expect([]any{len(result.Traces), result.Total, result.TotalIsMinimum}).To(Equal([]any{0, 3, false}))
+	})
+
+	It("reads an index that allows fewer hits than the default", func() {
+		index := noise(3)
+		index.resultWindow = 1000
+		Expect(search(index, func(*Request) {}).Traces).To(HaveLen(3))
+	})
+
 	Describe("what a filter offers", func() {
 		offer := func(index *jaegerIndex, request Request, lookup Lookup) map[string]int {
 			result, err := jaegerService(index, nil).Lookup(context.Background(), request, lookup)
@@ -153,6 +208,19 @@ var _ = Describe("OpenSearch search by groups of span filters", func() {
 			request := window
 			request.Services, request.And = Modes{"web": Include}, []SpanFilter{{}}
 			Expect(offer(noise(3, checkout()...), request, Lookup{Filter: "services", Group: 1})).To(Equal(map[string]int{"db": 1, "web": 1}))
+		})
+
+		It("is nothing for a further group when the first finds no trace", func() {
+			request := window
+			request.Services, request.And = Modes{"gone": Include}, []SpanFilter{{}}
+			Expect(offer(noise(3, checkout()...), request, Lookup{Filter: "services", Group: 1})).To(BeEmpty())
+		})
+
+		It("has the values of an attribute from both places an index keeps it", func() {
+			field := jaegerSpan("as-field", "as-field", "", "web", at)
+			field["tag"] = map[string]any{"oipa@plan@guid": "A"}
+			index := &jaegerIndex{mapping: bothTagShapes, docs: []map[string]any{field, jaegerSpan("as-list", "as-list", "", "web", at, "oipa.plan.guid", "B")}}
+			Expect(offer(index, window, Lookup{Filter: "attribute:oipa.plan.guid"})).To(Equal(map[string]int{"oipa.plan.guid=A": 1, "oipa.plan.guid=B": 1}))
 		})
 
 		It("is remembered for a relative window, and kept apart from another window's", func() {

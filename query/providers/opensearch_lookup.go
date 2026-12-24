@@ -3,6 +3,7 @@ package providers
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -125,7 +126,52 @@ func (s *openSearchValuesSource) scope(lookup query.FilterValueSearch, options O
 	return nil
 }
 
+// lookupCanonicalFilterValues lists the values of a canonical field. An index
+// may hold an attribute both in a field and in a nested list; it lists both.
 func lookupCanonicalFilterValues(ctx context.Context, searcher *opensearch.Searcher, source openSearchValuesSource, lookup query.FilterValueSearch, resolved *layout.Definition) ([]query.FilterOption, *query.Total, error) {
+	options, total, err := lookupCanonicalField(ctx, searcher, source, lookup, resolved)
+	if _, mapped := resolved.Fields[lookup.Binding.Field]; err != nil || !mapped {
+		return options, total, err
+	}
+	targets, err := resolved.SourceTargets(lookup.Binding.Field)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, target := range targets {
+		if target.Nested == "" {
+			continue
+		}
+		listed := lookup
+		listed.Binding.Field, listed.Binding.Nested, listed.Binding.Where = target.Field, target.Nested, target.Where
+		more, _, err := lookupOpenSearchFilterValues(ctx, searcher, source, listed)
+		if err != nil {
+			return nil, nil, err
+		}
+		options = mergeFilterOptions(options, more, lookup.Limit)
+		total = &query.Total{Value: int64(len(options))}
+	}
+	return options, total, nil
+}
+
+// mergeFilterOptions adds the counts of the values in both lists and keeps the
+// limit most frequent.
+func mergeFilterOptions(first, second []query.FilterOption, limit int) []query.FilterOption {
+	merged := slices.Clone(first)
+	for _, option := range second {
+		if at := slices.IndexFunc(merged, func(known query.FilterOption) bool { return known.Value == option.Value }); at >= 0 {
+			merged[at].Count += option.Count
+		} else {
+			merged = append(merged, option)
+		}
+	}
+	slices.SortStableFunc(merged, func(a, b query.FilterOption) int { return cmp.Compare(b.Count, a.Count) })
+	if limit > 0 && len(merged) > limit {
+		merged = merged[:limit]
+	}
+	return merged
+}
+
+func lookupCanonicalField(ctx context.Context, searcher *opensearch.Searcher, source openSearchValuesSource, lookup query.FilterValueSearch, resolved *layout.Definition) ([]query.FilterOption, *query.Total, error) {
 	canonical := lookup.Binding.Field
 	if lookup.Binding.Nested != "" {
 		return nil, nil, fmt.Errorf("canonical value lookups resolve nested attributes from the span layout, not the column binding")
