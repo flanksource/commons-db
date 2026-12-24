@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/flanksource/clicky"
+	"github.com/flanksource/clicky/cache"
 	"github.com/flanksource/clicky/entity"
 	"github.com/flanksource/commons-db/cmd/query/localfiles"
 	"github.com/flanksource/commons-db/cmd/query/secretcatalog"
@@ -58,6 +59,9 @@ type Options struct {
 	// Plugins add connection types from executables. Nil when the host has them
 	// off, as one serving several tenants must: a plugin resolves as the host.
 	Plugins *plugin.Registry
+	// Cache remembers the hosts and tools discovered for workspaces. Nil keeps
+	// them in memory, until the process ends; a shared store outlives it.
+	Cache cache.Store
 }
 
 type Service struct {
@@ -70,6 +74,7 @@ type Service struct {
 	policy     Policy
 	secrets    *secretcatalog.Options
 	kekStatus  func(context.Context) KEKStatus
+	cache      cache.Store
 	browser    *connectionBrowserHandler
 }
 
@@ -89,8 +94,11 @@ func New(options Options) (*Service, error) {
 	if err := options.Policy.validate(); err != nil {
 		return nil, err
 	}
+	if options.Cache == nil {
+		options.Cache = cache.NewMemory()
+	}
 	return &Service{
-		database: options.Database, context: options.Context,
+		database: options.Database, context: options.Context, cache: options.Cache,
 		decodeBody: options.DecodeBody, profiles: options.Profiles, virtual: options.Virtual,
 		policy: options.Policy, secrets: options.Secrets, kekStatus: options.KEKStatus,
 		plugins: options.Plugins,
@@ -150,6 +158,7 @@ func (s *Service) Handler(prefix string, next http.Handler) http.Handler {
 	health.virtual = s.virtual
 	handler := s.storageHandler(browser.prefix, newConnectionSchemaHandler(browser.prefix, s, newConnectionDashboardHandler(connectionDashboardHandlerOptions{
 		Prefix: prefix, Context: ctx, Profiles: s.profiles, Virtual: s.virtual, Policy: s.policy, Next: health,
+		Cache: s.cache, DetectTools: browser.searchTools,
 	})))
 	if s.secrets == nil {
 		return localfiles.Handler(prefix, handler)
