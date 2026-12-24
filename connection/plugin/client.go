@@ -130,7 +130,8 @@ func (c *client) run(ctx context.Context, do func(*jsonrpc.Process) error) error
 	}
 	go func() {
 		select {
-		case <-done:
+		case err := <-done:
+			logger.Debugf("%s ended a call its caller had given up on: %v", c.binary.Path, err)
 		case <-time.After(c.timeout):
 			c.replace(process)
 		}
