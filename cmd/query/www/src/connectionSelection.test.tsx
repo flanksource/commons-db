@@ -103,6 +103,28 @@ describe("useConnectionSelection", () => {
       return result;
     }
 
+    beforeEach(() => window.history.replaceState(null, "", "/Logs?namespace=tenant-a#rows"));
+
+    it("puts the chosen source in the URL beside the filters, and takes it out on reset", () => {
+      const logs = renderSource("Logs");
+      act(() => logs.current[1](os));
+      expect(window.location.pathname + window.location.hash).toBe("/Logs#rows");
+      expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({
+        namespace: "tenant-a",
+        __connection: os,
+      });
+
+      act(() => logs.current[1](undefined));
+      expect(window.location.search).toBe("?namespace=tenant-a");
+    });
+
+    it("runs against the source a link names, without replacing the reader's own choice", () => {
+      window.localStorage.setItem(profileSourceStorageKey("Logs"), JSON.stringify([os]));
+      window.history.replaceState(null, "", `/Logs?__connection=${encodeURIComponent(gavel)}`);
+      expect(renderSource("Logs").current[0]).toBe(gavel);
+      expect(window.localStorage.getItem(profileSourceStorageKey("Logs"))).toBe(JSON.stringify([os]));
+    });
+
     it("is undefined until a source is chosen, then persists per profile", () => {
       const logs = renderSource("Logs");
       const spans = renderSource("Spans");
