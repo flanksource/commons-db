@@ -20,6 +20,7 @@ import { ConnectionOtel } from "./connectionOtel";
 import { useConnectionTools, type BrowserTab } from "./connectionTools";
 import { connectionProfileTargetOptions } from "./connectionProfileTarget";
 import { connectionLogsSurface } from "./logsProfiles";
+import { DetectedFormats } from "./detectedFormats";
 import { useProfiles } from "./profilesQuery";
 
 /** What a connection's detail page lists its generated logs profile with. */
@@ -173,6 +174,9 @@ function ConnectionBrowserBody({
       ) : null}
       {activeTab === "logs" ? (
         <ConnectionLogs connection={{ name: connectionName, namespace }} {...logs} />
+      ) : null}
+      {activeTab === "browser" && descriptor.provider === "opensearch" ? (
+        <DetectedFormats id={id} client={logs.client} />
       ) : null}
       <div hidden={activeTab !== "browser"}>
         <ConnectionQueryBrowser
