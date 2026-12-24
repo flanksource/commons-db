@@ -12,20 +12,39 @@ import (
 	sqlite "github.com/flanksource/commons-db/internal/gormsqlite"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
+	"github.com/flanksource/commons-db/types"
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
 )
 
+type detectedFormat struct {
+	Format, Signal, Index, Problem string
+	Current                        bool
+	Properties                     map[string]string
+	Profile                        json.RawMessage
+}
+
 var _ = Describe("OpenSearch format detection", func() {
 	mappings := map[string]map[string]string{
 		"spans": {"traceID": "keyword", "spanID": "keyword", "startTimeMillis": "date", "startTime": "long", "operationName": "keyword", "duration": "long"},
 		"podlogs": {"@timestamp": "date", "message": "text", "kubernetes_namespace_name": "text", "kubernetes_namespace_name.keyword": "keyword",
 			"kubernetes_pod_name": "text", "kubernetes_container_name": "text", "log_level": "text"},
-		"metrics": {"@timestamp": "date", "cpu": "double"},
+		"metrics":   {"@timestamp": "date", "cpu": "double"},
+		"workspans": {"traceId": "keyword", "spanId": "keyword", "@timestamp": "date", "duration": "long"},
 	}
-	var get func(path string) *httptest.ResponseRecorder
+	var (
+		save func(models.Connection) uuid.UUID
+		get  func(id uuid.UUID, path string) *httptest.ResponseRecorder
+	)
+	formats := func(id uuid.UUID) []detectedFormat {
+		response := get(id, "formats")
+		Expect(response.Code).To(Equal(http.StatusOK), response.Body.String())
+		var result struct{ Formats []detectedFormat }
+		Expect(json.Unmarshal(response.Body.Bytes(), &result)).To(Succeed())
+		return result.Formats
+	}
 
 	BeforeEach(func() {
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +61,7 @@ var _ = Describe("OpenSearch format detection", func() {
 				return
 			}
 			if strings.Contains(r.URL.Path, "/_resolve/") {
-				_, _ = w.Write([]byte(`{"indices":[{"name":"metrics"},{"name":"podlogs"},{"name":"spans"},{"name":".kibana_1"}]}`))
+				_, _ = w.Write([]byte(`{"indices":[{"name":"metrics"},{"name":"podlogs"},{"name":"spans"},{"name":"workspans"},{"name":".kibana_1"}]}`))
 				return
 			}
 			index := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")[0]
@@ -60,30 +79,28 @@ var _ = Describe("OpenSearch format detection", func() {
 		db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(db.Exec(`CREATE TABLE connections (id TEXT PRIMARY KEY, name TEXT, namespace TEXT, source TEXT, type TEXT, url TEXT, username TEXT, password TEXT, properties TEXT, secrets TEXT, certificate TEXT, insecure_tls NUMERIC, created_at DATETIME, updated_at DATETIME, created_by TEXT)`).Error).To(Succeed())
-		connection := models.Connection{ID: uuid.New(), Name: "search", Type: models.ConnectionTypeOpenSearch, URL: upstream.URL}
-		Expect(db.Create(&connection).Error).To(Succeed())
+		save = func(connection models.Connection) uuid.UUID {
+			connection.ID = uuid.New()
+			if connection.Type != models.ConnectionTypeOpenTelemetry {
+				connection.URL = upstream.URL
+			}
+			Expect(db.Create(&connection).Error).To(Succeed())
+			return connection.ID
+		}
 		handler := newConnectionBrowserHandler("/api/v1", dbcontext.NewContext(context.Background()).WithDB(db, nil), http.NotFoundHandler())
-		get = func(path string) *httptest.ResponseRecorder {
+		get = func(id uuid.UUID, path string) *httptest.ResponseRecorder {
 			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/connection/"+connection.ID.String()+"/browser/"+path, nil))
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/connection/"+id.String()+"/browser/"+path, nil))
 			return response
 		}
 	})
 
 	It("offers what each known index family can be used for", func() {
-		response := get("formats")
-		Expect(response.Code).To(Equal(http.StatusOK), response.Body.String())
-		var result struct {
-			Formats []struct {
-				Format, Signal, Index, Problem string
-				Properties                     map[string]string
-				Profile                        json.RawMessage
-			}
-		}
-		Expect(json.Unmarshal(response.Body.Bytes(), &result)).To(Succeed())
-		Expect(result.Formats).To(HaveLen(2))
+		found := formats(save(models.Connection{Name: "search", Type: models.ConnectionTypeOpenSearch}))
+		Expect(found).To(HaveLen(3))
 
-		logs, spans := result.Formats[0], result.Formats[1]
+		logs, spans := found[0], found[1]
+		Expect(found[2].Problem).To(ContainSubstring("duration has no recognized source unit"))
 		Expect([]any{spans.Format, spans.Signal, spans.Index, spans.Problem, spans.Properties}).To(Equal(
 			[]any{"jaeger", "traces", "spans", "", map[string]string{"index": "spans", "format": "jaeger"}}))
 		Expect([]string{logs.Format, logs.Signal, logs.Index}).To(Equal([]string{"kubernetes-flat", "logs", "podlogs"}))
@@ -100,12 +117,27 @@ var _ = Describe("OpenSearch format detection", func() {
 		Expect(profile.Provider.Options["index"]).To(Equal("podlogs"))
 	})
 
-	It("names a missing trace index with a code the page can act on", func() {
-		response := get("traces?lookback=1h")
-		Expect(response.Code).To(Equal(http.StatusNotFound))
-		var failure struct{ Code, Message string }
+	It("reads an OpenTelemetry connection's formats with the index and span layout its nested connection sets", func() {
+		save(models.Connection{Name: "search", Type: models.ConnectionTypeOpenSearch, Properties: types.JSONStringMap{
+			"index": "workspans", "span_layout": `{"fields":{"duration_ms":{"source":"duration","unit":"us"}}}`,
+		}})
+		found := formats(save(models.Connection{Name: "traces", Type: models.ConnectionTypeOpenTelemetry,
+			Properties: types.JSONStringMap{"connection": "connection://search"}}))
+		Expect(found).To(ContainElement(And(HaveField("Index", "workspans"), HaveField("Problem", ""), HaveField("Current", true))))
+	})
+
+	DescribeTable("names a missing trace index with a code the page can act on", func(connectionType string) {
+		response := get(save(models.Connection{Name: "search", Type: connectionType}), "traces?lookback=1h")
+		Expect(response.Code).To(Equal(http.StatusNotFound), response.Body.String())
+		var failure struct {
+			Code, Message string
+			Context       map[string]any
+		}
 		Expect(json.Unmarshal(response.Body.Bytes(), &failure)).To(Succeed(), response.Body.String())
 		Expect(failure.Code).To(Equal("trace_index_not_found"))
 		Expect(failure.Message).To(ContainSubstring(`no OpenSearch index matches "otel-traces-*"`))
-	})
+		Expect(failure.Context).To(Equal(map[string]any{"index": "otel-traces-*"}))
+	},
+		Entry("on OpenSearch", models.ConnectionTypeOpenSearch),
+		Entry("on Elasticsearch", models.ConnectionTypeElasticSearch))
 })

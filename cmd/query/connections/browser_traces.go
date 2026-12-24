@@ -12,7 +12,7 @@ import (
 )
 
 func (h *connectionBrowserHandler) serveTraces(w http.ResponseWriter, r *http.Request, conn *models.Connection, tail string) {
-	if conn.Type != models.ConnectionTypeOpenSearch && conn.Type != models.ConnectionTypeOpenTelemetry {
+	if !openSearchBacked(conn.Type) {
 		http.Error(w, "connection does not support OpenSearch traces", 400)
 		return
 	}

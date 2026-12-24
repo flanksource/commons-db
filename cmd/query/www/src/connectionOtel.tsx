@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, useRouter } from "@flanksource/clicky-ui";
 import { OtelTraceSearch, OtelTraceDetail, otelSearchParams, readOtelSearchValues, type OtelTrace, type OtelSearchResult, type OtelSearchValues } from "@flanksource/clicky-ui/data";
@@ -24,6 +24,12 @@ export function ConnectionOtel({ id, name }: { id: string; name: string }) {
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
   }, [id]);
+  // What is on screen now, for a save that finishes after the reader moved on.
+  const shown = useRef<{ value: OtelSearchValues; trace: string | null } | null>(null);
+  useEffect(() => {
+    shown.current = { value, trace };
+    return () => { shown.current = null; };
+  }, [value, trace]);
   const base = mountedRoute(`/api/v1/connection/${encodeURIComponent(id)}/browser/traces`);
   const read = async <T,>(url: string, signal: AbortSignal): Promise<T> => {
     const response = await fetch(url, { signal });
@@ -44,20 +50,32 @@ export function ConnectionOtel({ id, name }: { id: string; name: string }) {
     {detail.error && <p role="alert">{detail.error.message}</p>}
     {detail.data && <OtelTraceDetail trace={detail.data} {...(new URLSearchParams(window.location.search).get("span") ? { selectedSpanId: new URLSearchParams(window.location.search).get("span")! } : {})} onSelectSpan={span => navigate(href(trace, span), { replace: true })} />}
   </div>;
-  const change = (next: Partial<OtelSearchValues>) => {
-    const merged = { ...value, ...next, source: id }; setValue(merged);
-    const query = otelSearchParams(merged); query.set("tab", "traces"); navigate(`${pathname}?${query}`, { replace: true });
+  const show = (next: OtelSearchValues) => {
+    setValue(next);
+    const query = otelSearchParams(next); query.set("tab", "traces"); navigate(`${pathname}?${query}`, { replace: true });
+  };
+  const change = (next: Partial<OtelSearchValues>) => show({ ...value, ...next, source: id });
+  const applySavedIndex = () => {
+    const now = shown.current;
+    if (!now || now.trace || now.value.index !== value.index || now.value.format !== value.format) return;
+    // The connection now names the index, so the address must not override it.
+    show({ ...now.value, index: undefined, format: undefined, offset: undefined });
+    void client.invalidateQueries({ queryKey: ["connection-traces", id] });
   };
   // A missing index is answered with what the cluster does have, not with the error.
-  const indexMissing = search.error instanceof RequestError && search.error.code === "trace_index_not_found";
+  const missingIndex = searchedMissingIndex(search.error);
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
-    <OtelTraceSearch value={value} sources={[{ id, name, type: "opensearch" }]} allowRecords={false} {...(search.data ? { result: search.data } : {})} loading={search.isFetching} {...(search.error && !indexMissing ? { error: search.error.message } : {})} onChange={change} onOpen={trace => navigate(href(trace))} href={href} onCancel={() => void client.cancelQueries({ queryKey: ["connection-traces", id] })} onRetry={() => void search.refetch()} />
-    {indexMissing && <TraceFormatsOffer id={id} index={value.index}
+    <OtelTraceSearch value={value} sources={[{ id, name, type: "opensearch" }]} allowRecords={false} {...(search.data ? { result: search.data } : {})} loading={search.isFetching} {...(search.error && !missingIndex ? { error: search.error.message } : {})} onChange={change} onOpen={trace => navigate(href(trace))} href={href} onCancel={() => void client.cancelQueries({ queryKey: ["connection-traces", id] })} onRetry={() => void search.refetch()} />
+    {/* Keyed by the search it answers, so a running save keeps the index and format it started from. */}
+    {missingIndex && <TraceFormatsOffer key={`${value.index}|${value.format}`} id={id} index={missingIndex}
       onUseNow={format => change({ ...format.properties, offset: undefined })}
-      onSaved={() => {
-        // The connection now names the index, so the address must not override it.
-        change({ index: undefined, format: undefined, offset: undefined });
-        void client.invalidateQueries({ queryKey: ["connection-traces", id] });
-      }} />}
+      onSaved={applySavedIndex} />}
   </div>;
+}
+
+/** The index a search failed to find, as the server resolved it. */
+function searchedMissingIndex(error: Error | null): string | undefined {
+  if (!(error instanceof RequestError) || error.code !== "trace_index_not_found") return undefined;
+  const index = error.context?.index;
+  return typeof index === "string" ? index : undefined;
 }

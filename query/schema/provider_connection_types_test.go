@@ -15,6 +15,9 @@ var _ = Describe("ProviderConnectionTypes", func() {
 			Expect(got).To(ConsistOf(want))
 		},
 		Entry("opensearch also reads elasticsearch", "opensearch", []string{models.ConnectionTypeOpenSearch, models.ConnectionTypeElasticSearch}),
+		Entry("opentelemetry reads spans from either search backend", "opentelemetry", []string{
+			models.ConnectionTypeOpenTelemetry, models.ConnectionTypeOpenSearch, models.ConnectionTypeElasticSearch,
+		}),
 		Entry("the generic sql provider accepts any SQL backend", "sql", []string{
 			models.ConnectionTypePostgres, models.ConnectionTypeMySQL, models.ConnectionTypeSQLServer,
 			models.ConnectionTypeClickHouse, models.ConnectionTypeSQLite,

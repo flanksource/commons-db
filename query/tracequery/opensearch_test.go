@@ -16,7 +16,7 @@ import (
 )
 
 var _ = Describe("OpenSearch trace search", func() {
-	DescribeTable("reads mapped spans through the shared provider", func(format, sourceType string) {
+	DescribeTable("reads mapped spans through the shared provider", func(format, sourceType, backendType string) {
 		at := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 		index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer GinkgoRecover()
@@ -63,7 +63,7 @@ var _ = Describe("OpenSearch trace search", func() {
 		DeferCleanup(index.Close)
 		catalog, err := store.New(store.Layer{Name: store.LayerCWD, Dir: GinkgoT().TempDir()})
 		Expect(err).NotTo(HaveOccurred())
-		search, err := crd.FromModel(models.Connection{Name: "search", Type: models.ConnectionTypeOpenSearch, URL: index.URL})
+		search, err := crd.FromModel(models.Connection{Name: "search", Type: backendType, URL: index.URL})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(catalog.Save(store.LayerCWD, search)).To(Succeed())
 		request := Request{Source: "search", Index: "traces-*", Format: DocumentFormat(format)}
@@ -81,5 +81,7 @@ var _ = Describe("OpenSearch trace search", func() {
 		detail, err := service.Trace(context.Background(), request, "trace-search")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(detail.Spans[1].ParentID).To(Equal("root"))
-	}, Entry("flat OpenSearch", "flat", "opensearch"), Entry("Jaeger OpenTelemetry connection", "jaeger", "opentelemetry"))
+	}, Entry("flat OpenSearch", "flat", "opensearch", models.ConnectionTypeOpenSearch),
+		Entry("flat Elasticsearch", "flat", "elasticsearch", models.ConnectionTypeElasticSearch),
+		Entry("Jaeger OpenTelemetry connection", "jaeger", "opentelemetry", models.ConnectionTypeOpenSearch))
 })

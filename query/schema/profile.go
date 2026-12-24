@@ -63,7 +63,7 @@ var providerConnectionTypes = map[string][]string{
 	"prometheus":    {models.ConnectionTypePrometheus},
 	"loki":          {models.ConnectionTypeLoki},
 	"opensearch":    {models.ConnectionTypeOpenSearch, models.ConnectionTypeElasticSearch},
-	"opentelemetry": {models.ConnectionTypeOpenTelemetry, models.ConnectionTypeOpenSearch},
+	"opentelemetry": {models.ConnectionTypeOpenTelemetry, models.ConnectionTypeOpenSearch, models.ConnectionTypeElasticSearch},
 	"jaeger":        {models.ConnectionTypeJaeger},
 
 	"cloudwatch":        {models.ConnectionTypeAWS},

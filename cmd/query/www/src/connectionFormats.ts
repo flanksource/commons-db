@@ -33,25 +33,25 @@ export type FormatsConnection = {
 };
 
 export class RequestError extends Error {
-  constructor(message: string, readonly code?: string) {
+  constructor(message: string, readonly code?: string, readonly context?: Record<string, unknown>) {
     super(message);
     this.name = "RequestError";
   }
 }
 
-/** The server answers a failure with `{code,message}`, `{error}` or plain text. */
+/** The server answers a failure with `{code,message,context}`, `{error}` or plain text. */
 export async function responseError(response: Response): Promise<RequestError> {
   const text = (await response.text()).trim();
   const fallback = new RequestError(text || `request failed: ${response.status}`);
   if (!text.startsWith("{")) return fallback;
-  let body: { code?: unknown; message?: unknown; error?: unknown };
+  let body: { code?: unknown; message?: unknown; error?: unknown; context?: Record<string, unknown> };
   try {
     body = JSON.parse(text) as typeof body;
   } catch {
     return fallback;
   }
   const message = [body.message, body.error].find((item): item is string => typeof item === "string" && item !== "");
-  return message ? new RequestError(message, typeof body.code === "string" ? body.code : undefined) : fallback;
+  return message ? new RequestError(message, typeof body.code === "string" ? body.code : undefined, body.context) : fallback;
 }
 
 async function request<T>(url: string, init: RequestInit): Promise<T> {

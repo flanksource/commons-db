@@ -1,6 +1,6 @@
 # OpenSearch traces
 
-Query exposes a Traces tab on OpenSearch and OpenTelemetry connections. OpenTelemetry connections open the tab by default. Select the index pattern and flat or Jaeger format under Filters. The default is `otel-traces-*`, flat documents, the last hour, 100 traces and at least two spans.
+Query exposes a Traces tab on OpenSearch, Elasticsearch and OpenTelemetry connections. OpenTelemetry connections open the tab by default. Select the index pattern and flat or Jaeger format under Filters. The default is `otel-traces-*`, flat documents, the last hour, 100 traces and at least two spans.
 
 Discovered index groups use wildcard targets such as `jaeger-span-*` in the connection browser and generated profiles. OpenSearch resolves matching indexes when a search starts, including rotations added after catalog discovery. Group counts describe discovered indexes; selecting an individual index queries only that index. Scroll paging keeps its snapshot and sends continuation and cleanup IDs in JSON request bodies so long IDs do not enlarge request URLs.
 
@@ -17,7 +17,7 @@ curl 'http://localhost:8080/api/v1/connection/search/browser/traces?index=otel-t
 curl 'http://localhost:8080/api/v1/connection/search/browser/traces/0123456789abcdef0123456789abcdef?index=otel-traces-*'
 ```
 
-For Jaeger indexes, add `format=jaeger&index=jaeger-span-*`. Request `Accept: application/schema+json` on the search endpoint for the query schema. The server's OpenAPI document includes both result schemas. Limits are applied after grouping; a search never fails for the size of its window. OpenSearch names the matching traces, newest first, and their spans are read until 5,000 have been. A search that stops there reports `truncated` with how many of the matching traces it checked. A search that takes longer than 30 seconds answers `504`.
+For Jaeger indexes, add `format=jaeger&index=jaeger-span-*`. Request `Accept: application/schema+json` on the search endpoint for the query schema. The server's OpenAPI document includes both result schemas. Limits are applied after grouping; a search never fails for the size of its window. OpenSearch names the matching traces, newest first, and their spans are read until 5,000 have been. A search that stops there reports `truncated` with how many of the matching traces it checked. A search that takes longer than 30 seconds answers `504`. A search whose index matches nothing on the cluster answers `404` with code `trace_index_not_found` and the pattern it searched in `context.index`.
 
 ## Traces of a profile
 

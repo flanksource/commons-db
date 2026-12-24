@@ -55,7 +55,11 @@ func (h *connectionBrowserHandler) serveFormats(w http.ResponseWriter, r *http.R
 
 func (h *connectionBrowserHandler) detectFormats(ctx context.Context, conn *models.Connection, refresh bool) (browserFormats, error) {
 	requestCtx := h.ctx.Wrap(ctx)
-	searcher, err := h.inspectionOpenSearchSearcher(requestCtx, conn)
+	backend, err := resolveOpenSearchConnection(requestCtx, conn)
+	if err != nil {
+		return browserFormats{}, err
+	}
+	searcher, err := h.openSearchSearcher(requestCtx, backend)
 	if err != nil {
 		return browserFormats{}, err
 	}
@@ -68,12 +72,14 @@ func (h *connectionBrowserHandler) detectFormats(ctx context.Context, conn *mode
 		return browserFormats{}, err
 	}
 	result := browserFormats{Formats: []browserFormat{}, Truncated: catalog.Truncated, TruncateReason: catalog.TruncateReason}
+	index := providers.ConnectionProperty("index", conn, backend)
+	spanLayout := providers.ConnectionProperty("span_layout", conn, backend)
 	for _, detected := range catalog.Formats {
-		format := browserFormat{DetectedFormat: detected, Current: conn.Properties["index"] == detected.Index}
+		format := browserFormat{DetectedFormat: detected, Current: index == detected.Index}
 		if detected.Signal == opensearchinspect.SignalTraces {
 			format.Properties = map[string]string{"index": detected.Index, "format": traceFormat(detected.Format)}
 			if _, err := providers.DiscoverSpanLayout(requestCtx, providers.SpanLayoutSource{
-				Searcher: searcher, Index: detected.Index, Overrides: conn.Properties["span_layout"], Refresh: refresh,
+				Searcher: searcher, Index: detected.Index, Overrides: spanLayout, Refresh: refresh,
 			}); err != nil {
 				format.Problem = sanitizeConnectionError(err, conn)
 			}

@@ -189,18 +189,24 @@ func sqlBrowserInspection(connectionType string, catalog sqlinspect.Catalog) bro
 }
 
 func (h *connectionBrowserHandler) inspectionOpenSearchSearcher(ctx dbcontext.Context, conn *models.Connection) (*opensearch.Searcher, error) {
+	backend, err := resolveOpenSearchConnection(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	return h.openSearchSearcher(ctx, backend)
+}
+
+// resolveOpenSearchConnection is the connection a searcher for conn is built from: the
+// one an OpenTelemetry connection nests, else conn itself.
+func resolveOpenSearchConnection(ctx dbcontext.Context, conn *models.Connection) (*models.Connection, error) {
 	if openSearchDirect(conn.Type) {
-		return h.openSearchSearcher(ctx, conn)
+		return conn, nil
 	}
 	outer, err := dbconnection.NewOpenTelemetry(conn)
 	if err != nil {
 		return nil, err
 	}
-	nested, err := outer.ResolveOpenSearch(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return h.openSearchSearcher(ctx, nested)
+	return outer.ResolveOpenSearch(ctx)
 }
 
 func (h *connectionBrowserHandler) inspectSQL(ctx context.Context, conn *models.Connection, database string, refresh bool) (sqlinspect.Catalog, error) {

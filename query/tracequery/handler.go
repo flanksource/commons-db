@@ -18,6 +18,7 @@ import (
 
 // TraceIndexNotFound is the error code of a search whose index pattern matches
 // nothing on the cluster, so a client can offer the span indexes that exist.
+// The error's context names the pattern as "index".
 const TraceIndexNotFound = "trace_index_not_found"
 
 const handlerTimeout = 30 * time.Second
@@ -55,8 +56,11 @@ func Handler(service Service, source string) http.Handler {
 		} else {
 			result, err = service.Trace(ctx, request, id)
 		}
-		if errors.Is(err, opensearchinspect.ErrNoIndex) {
-			entity.WriteError(w, entity.NewStatusErrorf(http.StatusNotFound, TraceIndexNotFound, "%s", err))
+		var missing opensearchinspect.NoIndexError
+		if errors.As(err, &missing) {
+			failure := entity.NewStatusError(http.StatusNotFound, TraceIndexNotFound, err.Error())
+			failure.Context = map[string]any{"index": missing.Pattern}
+			entity.WriteError(w, failure)
 			return
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
