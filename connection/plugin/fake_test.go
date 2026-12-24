@@ -133,6 +133,9 @@ func (f fake) Resolve(ctx context.Context, reference plugin.Reference) (plugin.R
 		resolved.Connection = crd.ConnectionSpec{Type: "sql_server", URL: types.EnvVar{ValueStatic: "sqlserver://db." + reference.Name}, Password: types.EnvVar{ValueStatic: f.password()}}
 		resolved.Lease = &plugin.Lease{ID: "lease-" + reference.Name, ExpiresAt: time.Unix(1_800_000_000, 0).UTC()}
 	}
+	if f.mode == "untyped" {
+		resolved.Connection = crd.ConnectionSpec{}
+	}
 	return resolved, nil
 }
 
@@ -156,6 +159,9 @@ func (f full) Request(_ context.Context, _ plugin.Reference, request plugin.Cred
 		resolved.Lease = &plugin.Lease{ID: "unending"}
 	default:
 		resolved.Lease = &plugin.Lease{ID: "minted", ExpiresAt: time.Unix(1_800_000_000+request.TTLSeconds, 0).UTC(), Renewable: true}
+	}
+	if f.mode == "untyped" {
+		resolved.Connection = crd.ConnectionSpec{}
 	}
 	return resolved, nil
 }

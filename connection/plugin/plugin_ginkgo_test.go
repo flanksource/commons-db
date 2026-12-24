@@ -195,6 +195,39 @@ var _ = Describe("a registry", func() {
 		Expect(os.ReadFile(released)).To(BeEquivalentTo("unending\n"))
 	})
 
+	It("releases a credential that is no connection", func(ctx SpecContext) {
+		released := filepath.Join(GinkgoT().TempDir(), "released")
+		setenv("FAKE_RELEASED", released)
+		registry := open("untyped")
+		_, lease, err := registry.Request(ctx, plugin.CredentialRequest{Ref: "connection://fake/kenya"})
+		Expect(err).To(HaveOccurred())
+		Expect(lease).To(BeNil())
+		_, err = registry.Resolve(ctx, plugin.Reference{Type: "fake", Name: "kenya", Child: "db"})
+		Expect(err).To(HaveOccurred())
+		Expect(os.ReadFile(released)).To(BeEquivalentTo("minted\nlease-kenya\n"))
+	})
+
+	It("gives up on a plugin that stops reading, and starts it again", func(ctx SpecContext) {
+		dir := GinkgoT().TempDir()
+		path := filepath.Join(dir, "connection-fake")
+		Expect(os.WriteFile(path, []byte("#!/bin/sh\nif [ -e '"+dir+"/ran' ]; then exec '"+install("fake", "ok")+"'; fi\ntouch '"+dir+"/ran'\nread line\n"+
+			"echo '{\"id\":1,\"result\":{\"protocol\":\"flanksource.connections/v1\",\"type\":\"fake\"}}'\nexec sleep 60\n"), 0o700)).To(Succeed())
+		registry := plugin.Open(plugin.Options{Binaries: []plugin.Binary{{Type: "fake", Path: path}}, Timeout: time.Second})
+		DeferCleanup(func(ctx SpecContext) { _ = registry.Close(ctx) })
+		moreThanAPipeHolds := plugin.ListRequest{Text: strings.Repeat("x", 1<<20)}
+		start := time.Now()
+		_, err := registry.List(ctx, "fake", moreThanAPipeHolds)
+		Expect(err).To(And(MatchError(context.DeadlineExceeded), MatchError(ContainSubstring(path))))
+		short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		_, err = registry.List(short, "fake", plugin.ListRequest{})
+		Expect(err).To(MatchError(context.DeadlineExceeded))
+		Expect(time.Since(start)).To(BeNumerically("<", 3*time.Second))
+		Eventually(ctx, func() (plugin.Entry, error) {
+			return registry.Describe(ctx, plugin.Reference{Type: "fake", Name: "kenya"})
+		}).WithTimeout(20 * time.Second).Should(HaveField("Name", "kenya"))
+	}, SpecTimeout(40*time.Second))
+
 	It("grants nothing once closed, when no one would release it", func(ctx SpecContext) {
 		registry := open("ok")
 		Expect(registry.Close(ctx)).To(Succeed())

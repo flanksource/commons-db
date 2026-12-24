@@ -136,7 +136,8 @@ type Mode string
 const (
 	// ModeDirect gives the command the credential.
 	ModeDirect Mode = "direct"
-	// ModeProxied gives the command a placeholder and a proxy that swaps it.
+	// ModeProxied gives the command a placeholder and a proxy that swaps it. The
+	// host makes both from what resolve answers, and does not ask to inject.
 	ModeProxied Mode = "proxied"
 )
 

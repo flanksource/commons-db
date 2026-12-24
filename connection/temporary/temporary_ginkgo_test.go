@@ -2,7 +2,11 @@ package temporary
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
@@ -142,6 +146,22 @@ var _ = Describe("minting", func() {
 		_, err := (&Minter{}).Request(resolving(ctx, stored), Request{Reference: "connection://gcp", Scope: json.RawMessage(`{"scopes":["https://www.googleapis.com/auth/logging.read"]}`)})
 		Expect(err).To(MatchError(ContainSubstring("store a service account key")))
 	})
+
+	It("stops asking google for a token when its caller does", func(ctx SpecContext) {
+		asking, done := make(chan struct{}), make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { close(asking); <-done }))
+		DeferCleanup(server.Close)
+		DeferCleanup(func() { close(done) })
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		Expect(err).NotTo(HaveOccurred())
+		account, err := json.Marshal(map[string]string{"type": "service_account", "client_email": "reader@example.com", "token_uri": server.URL,
+			"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))})
+		Expect(err).NotTo(HaveOccurred())
+		caller, cancel := context.WithCancel(ctx)
+		go func() { <-asking; cancel() }()
+		_, err = (&Minter{}).Request(resolving(caller, map[string]models.Connection{"gcp": {Name: "gcp", Type: models.ConnectionTypeGCP, Certificate: string(account)}}), Request{Reference: "connection://gcp"})
+		Expect(err).To(MatchError(ContainSubstring(context.Canceled.Error())))
+	}, SpecTimeout(10*time.Second))
 
 	It("mints a kubeconfig that holds only the service account's token", func(ctx SpecContext) {
 		var path, login string

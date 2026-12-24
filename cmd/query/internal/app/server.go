@@ -91,9 +91,7 @@ func (a *App) Serve(parent context.Context, root *cobra.Command, configDir strin
 		return err
 	}
 	defer func() { _ = a.snapshots.Close() }()
-	if err := a.Runtime.SetContext(dbcontext.NewContext(ctx).
-		WithConnectionResolver(a.connectionCatalog.files.Attach(dbcontext.NewContext(ctx).WithConnectionResolver(a.traces.resolveConnection(a.snapshots.ResolveConnection))).ConnectionResolver()).
-		WithConnectionLeaseResolver(a.snapshots.AcquireConnection)); err != nil {
+	if err := a.Runtime.SetContext(a.resolveConnections(dbcontext.NewContext(ctx))); err != nil {
 		return err
 	}
 	a.Runtime.SetDatabaseOptions(database)

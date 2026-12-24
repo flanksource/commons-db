@@ -8,7 +8,6 @@ import (
 
 	"github.com/flanksource/clicky"
 	"github.com/flanksource/commons-db/cmd/query/internal/app"
-	"github.com/flanksource/commons-db/cmd/query/profiles"
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/projections"
 	"github.com/spf13/cobra"
@@ -51,32 +50,37 @@ func (o projectionOptions) options(profiles projections.ProfileRunner) (projecti
 // projectionProfiles opens the query application only when a profile source
 // runs, so verify and exec/http projections never load profiles or a database.
 type projectionProfiles struct {
-	options Options
-	once    sync.Once
-	service *profiles.Service
-	err     error
+	options     Options
+	once        sync.Once
+	application *app.App
+	err         error
+}
+
+func (p *projectionProfiles) close() error {
+	if p.application == nil {
+		return nil
+	}
+	return p.application.Close()
 }
 
 func (p *projectionProfiles) RunProfile(ctx dbcontext.Context, request projections.ProfileRunRequest) (projections.ProfileRunResult, error) {
 	p.once.Do(func() {
-		var application *app.App
-		application, p.err = app.New(app.Options{
+		p.application, p.err = app.New(app.Options{
 			Args: p.options.Args, Stdout: p.options.Stdout, Stderr: p.options.Stderr,
 			Database: app.ResolveDatabaseOptions(p.options.Args),
 		})
 		if p.err != nil {
 			p.err = fmt.Errorf("initialize query application for profile sources: %w", p.err)
-			return
 		}
-		p.service = application.Profiles
 	})
 	if p.err != nil {
 		return projections.ProfileRunResult{}, p.err
 	}
-	return p.service.RunProfile(ctx, request)
+	return p.application.Profiles.RunProfile(ctx, request)
 }
 
-func newProjections(options Options) *cobra.Command {
+// newProjections also returns what closes the application its commands opened.
+func newProjections(options Options) (*cobra.Command, func() error) {
 	runner := &projectionProfiles{options: options}
 	root := &cobra.Command{Use: "projections", Short: "Project exec, HTTP or Query profile source rows into local YAML"}
 	clicky.BindAllFlags(root.PersistentFlags(), "format", "tasks")
@@ -112,7 +116,7 @@ func newProjections(options Options) *cobra.Command {
 	})
 	root.AddCommand(&cobra.Command{Use: "syntax", Short: "Complete Projection syntax and runnable examples"})
 	documentProjections(root)
-	return root
+	return root, runner.close
 }
 
 func requestsProjections(args []string) bool {

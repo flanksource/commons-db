@@ -20,25 +20,25 @@ type Options struct {
 }
 
 func New(options Options) (*Root, error) {
-	root, capture, err := newTree(options)
+	root, err := newTree(options)
 	if err != nil {
 		return nil, err
 	}
-	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error { return capture.arm(cmd) }
-	return &Root{Command: root, capture: capture}, nil
+	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error { return root.capture.arm(cmd) }
+	return root, nil
 }
 
 // newTree binds every global flag before any profile command is built, so a
 // profile's params and filters can see which names they must not shadow.
-func newTree(options Options) (*cobra.Command, *httpCapture, error) {
+func newTree(options Options) (*Root, error) {
 	if options.BuildInfo.Version == "" {
-		return nil, nil, fmt.Errorf("query build version is required")
+		return nil, fmt.Errorf("query build version is required")
 	}
 	if options.BuildInfo.Commit == "" {
-		return nil, nil, fmt.Errorf("query build commit is required")
+		return nil, fmt.Errorf("query build commit is required")
 	}
 	if options.BuildInfo.Date == "" {
-		return nil, nil, fmt.Errorf("query build date is required")
+		return nil, fmt.Errorf("query build date is required")
 	}
 	root := &cobra.Command{
 		Use:   "query",
@@ -55,19 +55,21 @@ func newTree(options Options) (*cobra.Command, *httpCapture, error) {
 	root.PersistentFlags().String("db", app.ResolveDBURL(options.Args),
 		"PostgreSQL DSN, which also stores profiles; \"embedded\" uses the cluster the web app shares and keeps profiles in --profiles-dir; empty runs without a database")
 	root.PersistentFlags().String("data-dir", app.ResolveDataDir(options.Args), "Embedded postgres data directory (default: <config-dir>/postgres)")
-	capture := bindCaptureFlags(root)
+	tree := &Root{Command: root, capture: bindCaptureFlags(root)}
 	// Version reporting must remain available when profile configuration is invalid.
 	if requestsVersion(options.Args) {
-		return root, capture, nil
+		return tree, nil
 	}
 	if requestsProjections(options.Args) {
-		root.AddCommand(newProjections(options))
-		return root, capture, nil
+		projections, close := newProjections(options)
+		root.AddCommand(projections)
+		tree.close = close
+		return tree, nil
 	}
 	clicky.BindAllFlags(root.PersistentFlags(), "format", "tasks")
 	root.AddCommand(newConnections(options.Args))
 	if requestsConnections(options.Args) {
-		return root, capture, nil
+		return tree, nil
 	}
 
 	database := app.ResolveDatabaseOptions(options.Args)
@@ -78,16 +80,18 @@ func newTree(options Options) (*cobra.Command, *httpCapture, error) {
 		Args: options.Args, Stdout: options.Stdout, Stderr: options.Stderr, Database: database,
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("initialize query application: %w", err)
+		return nil, fmt.Errorf("initialize query application: %w", err)
 	}
+	tree.close = application.Close
 	root.AddCommand(newServe(application), newSchema(), newTrace(application), newTop(application))
 
 	if err := application.RegisterEntities(context.Background()); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	clicky.GenerateCLI(root)
 	if requestsMetadataOnly(options.Args) {
-		root.AddCommand(newProjections(options))
+		projections, _ := newProjections(options) // only described, so there is nothing to close
+		root.AddCommand(projections)
 	}
 	// projections is reserved even when absent: `query projections` always
 	// reaches the built-in (requestsProjections returns before this point), so
@@ -95,9 +99,9 @@ func newTree(options Options) (*cobra.Command, *httpCapture, error) {
 	if err := application.Profiles.ExposeCommands(root, profiles.ExposeOptions{
 		Reserved: []string{"help", "completion", "projections"},
 	}); err != nil {
-		return nil, nil, fmt.Errorf("expose profile commands: %w", err)
+		return nil, fmt.Errorf("expose profile commands: %w", err)
 	}
-	return root, capture, nil
+	return tree, nil
 }
 
 // flagsWithValues are the persistent flags whose value would otherwise be read

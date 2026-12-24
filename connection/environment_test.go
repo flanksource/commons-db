@@ -82,6 +82,17 @@ var _ = Describe("Connection environment setup", func() {
 		})
 	})
 
+	It("does not follow a link in the working directory out of it", func() {
+		workDir, outside := GinkgoT().TempDir(), GinkgoT().TempDir()
+		Expect(os.Symlink(outside, filepath.Join(workDir, ".creds"))).To(Succeed())
+		aws := ExecConnections{AWS: &AWSConnection{AccessKey: types.EnvVar{ValueStatic: "linked-access-key"}, SecretKey: types.EnvVar{ValueStatic: "linked-secret-key"}}}
+
+		_, err := SetupConnection(dbcontext.New(), aws, &exec.Cmd{Dir: workDir})
+
+		Expect(err).To(MatchError(And(ContainSubstring("create credentials directory"), Not(ContainSubstring(workDir)))))
+		Expect(os.ReadDir(outside)).To(BeEmpty())
+	})
+
 	It("removes credentials when a later connection setup fails", func() {
 		workDir := GinkgoT().TempDir()
 		GinkgoT().Setenv("PATH", "")

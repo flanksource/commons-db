@@ -132,7 +132,8 @@ func prepare(ctx dbcontext.Context, options Options, use Use) (*Result, error) {
 	if use.Mode == plugin.ModeProxied && len(use.Env) > 0 {
 		return nil, errors.New("env maps credentials into the command, which mode: proxied keeps from it")
 	}
-	if reference, ok := options.Plugins.Owns(use.Reference); ok && reference.Child == "" && len(use.Env) == 0 && use.Connection == nil {
+	// A plugin is not asked for a proxied one: what it answers goes to the command.
+	if reference, ok := options.Plugins.Owns(use.Reference); ok && use.Mode != plugin.ModeProxied && reference.Child == "" && len(use.Env) == 0 && use.Connection == nil {
 		return pluginInjection(ctx, options, use)
 	}
 	raw := use.Connection
@@ -160,10 +161,7 @@ func prepare(ctx dbcontext.Context, options Options, use Use) (*Result, error) {
 // pluginInjection is what the plugin of a type commons-db does not know says a
 // command needs, its files written beneath options.Dir.
 func pluginInjection(ctx dbcontext.Context, options Options, use Use) (*Result, error) {
-	request := plugin.InjectRequest{Ref: use.Reference, Mode: use.Mode, Target: options.Target, Cluster: options.Cluster}
-	if request.Mode == "" {
-		request.Mode = plugin.ModeDirect
-	}
+	request := plugin.InjectRequest{Ref: use.Reference, Mode: plugin.ModeDirect, Target: options.Target, Cluster: options.Cluster}
 	if request.Target == "" {
 		request.Target = plugin.TargetHost
 	}

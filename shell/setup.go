@@ -332,6 +332,9 @@ func SetupEnv(ctx context.Context, exec *Exec) (*SetupResult, error) {
 		if cmd.Dir, err = filepath.Abs(exec.CredentialsDir); err != nil {
 			return nil, cleanupSetupFailure(fmt.Errorf("error getting absolute path for credentials directory: %w", err), workspaceCleanup)
 		}
+		if err := os.MkdirAll(cmd.Dir, 0o700); err != nil {
+			return nil, cleanupSetupFailure(fmt.Errorf("create credentials directory: %w", err), workspaceCleanup)
+		}
 	}
 	cmd.Env = envs
 
@@ -415,8 +418,9 @@ func defaultCommandDir(exec Exec) (string, error) {
 
 func prepareEnvironment(ctx context.Context, exec *Exec) (*commandContext, func() error, error) {
 	result := commandContext{
-		extra: make(map[string]any),
-		envs:  slices.Clone(exec.PublicEnv),
+		extra:           make(map[string]any),
+		envs:            slices.Clone(exec.PublicEnv),
+		sensitiveValues: slices.Clone(exec.Sensitive),
 	}
 
 	for _, env := range exec.EnvVars {

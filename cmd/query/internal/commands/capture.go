@@ -14,15 +14,20 @@ import (
 )
 
 // Root is the query command tree. Execute also writes the --har archive, so a
-// failing command still leaves the requests that explain the failure.
+// failing command still leaves the requests that explain the failure, and
+// closes the application the command ran.
 type Root struct {
 	*cobra.Command
 	capture *httpCapture
+	close   func() error
 }
 
 func (r *Root) Execute() error {
-	err := r.Command.Execute()
-	return errors.Join(err, r.capture.write())
+	err := errors.Join(r.Command.Execute(), r.capture.write())
+	if r.close != nil {
+		err = errors.Join(err, r.close())
+	}
+	return err
 }
 
 // httpCapture arms every provider and projection request of one command with a
