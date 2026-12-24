@@ -127,13 +127,31 @@ var _ = Describe("pull request client", func() {
 
 		Expect(client.SetStatus(ctx, 7, "head", status)).To(Succeed())
 		f.Provider.With(func(p *pullrequeststest.Provider) { p.StatusErr = errors.New("commit refused") })
-		Expect(client.SetStatus(ctx, 7, "head", status)).To(MatchError(ContainSubstring("commit refused")))
+		Expect(client.SetStatus(ctx, 7, "head", status)).To(And(MatchError(ContainSubstring("commit refused")),
+			MatchError(pullrequests.ErrCommitStatus), Not(MatchError(pullrequests.ErrPullRequestStatus))))
+		f.Provider.With(func(p *pullrequeststest.Provider) {
+			p.StatusErr, p.PullStatusErr = nil, errors.New("pull request refused")
+		})
+		Expect(client.SetStatus(ctx, 7, "head", status)).To(And(MatchError(ContainSubstring("pull request refused")),
+			MatchError(pullrequests.ErrPullRequestStatus), Not(MatchError(pullrequests.ErrCommitStatus))))
 
 		check := git.PullRequestCheckOptions{Number: 7, Kind: git.PullRequestCheckAzureStatus, HeadSHA: "head", Status: status, AllowSupersededHead: true}
 		statuses, _ := f.Provider.Recorded()
-		Expect(statuses).To(HaveLen(2))
-		Expect(f.Provider.PullStatuses).To(Equal([]git.PullRequestCheckOptions{check, check}))
+		Expect(statuses).To(HaveLen(3))
+		Expect(f.Provider.PullStatuses).To(Equal([]git.PullRequestCheckOptions{check, check, check}))
 	})
+
+	DescribeTable("posts no status without the commit it was evaluated on", func(ctx SpecContext, sha string) {
+		f := pullrequeststest.New(GinkgoT(), pullrequeststest.Options{ProviderType: models.ConnectionTypeAzureDevops})
+		Expect(f.Client(ctx).SetStatus(ctx, 7, sha, git.CommitStatus{State: git.CommitStateSuccess, Context: "oipa"})).
+			To(MatchError(ContainSubstring("needs a commit sha")))
+		statuses, _ := f.Provider.Recorded()
+		Expect(statuses).To(BeEmpty())
+		Expect(f.Provider.PullStatuses).To(BeEmpty())
+	},
+		Entry("empty", ""),
+		Entry("blank", " "),
+	)
 
 	It("refuses capabilities the provider lacks, except review state outside Azure DevOps", func(ctx SpecContext) {
 		w := newWorld(pullrequests.Options{})

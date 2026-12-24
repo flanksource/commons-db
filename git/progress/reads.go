@@ -13,47 +13,66 @@ import (
 // for a few files takes milliseconds, and an operation does it many times.
 const quietRead = time.Second
 
-// Reads shows the object reads that take longer than quietRead, or fail.
-func Reads(options TaskOptions) git.ReadObserver { return reads(options, time.Now) }
+// objectRead is an unfinished read: its latest event, and its step once shown.
+type objectRead struct {
+	event git.ReadProgress
+	step  *task.Step
+	// show shows the read when its quiet period ends, as a blocked read reports nothing.
+	show *time.Timer
+}
 
-func reads(options TaskOptions, now func() time.Time) git.ReadObserver {
+// Reads shows the object reads that take longer than quietRead, or fail.
+func Reads(options TaskOptions) git.ReadObserver { return reads(options, quietRead) }
+
+func reads(options TaskOptions, quiet time.Duration) git.ReadObserver {
 	var mu sync.Mutex
-	steps := map[string]*task.Step{}
-	started := map[string]time.Time{}
+	open := map[string]*objectRead{}
 	return func(ctx context.Context, event git.ReadProgress) {
 		mu.Lock()
 		defer mu.Unlock()
-		step := steps[event.ID]
-		if step == nil {
-			if _, ok := started[event.ID]; !ok {
-				started[event.ID] = now()
-			}
-			if event.Err == nil && now().Sub(started[event.ID]) < quietRead {
-				if event.Done {
-					delete(started, event.ID)
+		read := open[event.ID]
+		if read == nil {
+			read = &objectRead{}
+			open[event.ID] = read
+			read.show = time.AfterFunc(quiet, func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if open[event.ID] == read && read.step == nil {
+					read.report(ctx, options)
 				}
-				return
-			}
-			delete(started, event.ID)
-			group := task.GroupFromContext(ctx)
-			if group == nil && options.Group != nil {
-				group = options.Group(ctx)
-			}
-			if group == nil {
-				group = task.StartGroup[any]("["+repositoryName(event.Repository)+"] Read objects", task.WithGroupContext(ctx)).Group
-			}
-			step = group.StartStep(taskName(event.Repository, "Read objects", event.Ref), task.WithContext(ctx))
-			step.Task().SetLabels(map[string]string{"repository": repositoryName(event.Repository), "ref": event.Ref, "operation": "cat-file"})
-			steps[event.ID] = step
+			})
 		}
-		step.Task().SetProgress(int(event.Current), int(event.Total))
-		step.Task().SetProgressMetrics(task.ProgressMetrics{Unit: "objects", Bytes: event.Bytes, BytesPerSecond: event.BytesPerSecond})
+		read.event = event
 		if event.Done {
-			step.Task().SetDescription("")
-			step.Finish(event.Err)
-			delete(steps, event.ID)
-			return
+			read.show.Stop()
+			delete(open, event.ID)
 		}
-		step.Task().SetDescription("Reading objects")
+		if read.step != nil || event.Err != nil {
+			read.report(ctx, options)
+		}
 	}
+}
+
+// report brings the read's step up to its latest event, starting it if needed.
+func (r *objectRead) report(ctx context.Context, options TaskOptions) {
+	event := r.event
+	if r.step == nil {
+		group := task.GroupFromContext(ctx)
+		if group == nil && options.Group != nil {
+			group = options.Group(ctx)
+		}
+		if group == nil {
+			group = task.StartGroup[any]("["+repositoryName(event.Repository)+"] Read objects", task.WithGroupContext(ctx)).Group
+		}
+		r.step = group.StartStep(taskName(event.Repository, "Read objects", event.Ref), task.WithContext(ctx))
+		r.step.Task().SetLabels(map[string]string{"repository": repositoryName(event.Repository), "ref": event.Ref, "operation": "cat-file"})
+	}
+	r.step.Task().SetProgress(int(event.Current), int(event.Total))
+	r.step.Task().SetProgressMetrics(task.ProgressMetrics{Unit: "objects", Bytes: event.Bytes, BytesPerSecond: event.BytesPerSecond})
+	if event.Done {
+		r.step.Task().SetDescription("")
+		r.step.Finish(event.Err)
+		return
+	}
+	r.step.Task().SetDescription("Reading objects")
 }

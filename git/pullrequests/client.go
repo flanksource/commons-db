@@ -4,10 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/flanksource/commons-db/models"
 
 	"github.com/flanksource/commons-db/git"
+)
+
+// The writes of SetStatus, matched by its error when they are not confirmed.
+var (
+	ErrCommitStatus      = errors.New("commit status not confirmed")
+	ErrPullRequestStatus = errors.New("pull request status not confirmed")
 )
 
 // Client is one repository's pull requests: its reads from L0 (Reader), and
@@ -109,14 +116,22 @@ func (cl *Client) Metadata(ctx context.Context, pull git.PullRequest, baseSHA st
 // SetStatus posts status on commit sha, a head of pull request number. Azure
 // DevOps shows and enforces only pull request statuses, so there it is posted
 // on the pull request's iteration of sha too, whether or not it is the latest.
+//
+// Either write is attempted when the other fails. The error matches
+// ErrCommitStatus, ErrPullRequestStatus or both, for the writes to retry
+// through Repo.Provider; without a sha neither is attempted and it matches none.
 func (cl *Client) SetStatus(ctx context.Context, number int, sha string, status git.CommitStatus) error {
+	if strings.TrimSpace(sha) == "" {
+		// Azure DevOps would take a status without a sha as one on every iteration.
+		return fmt.Errorf("status %s on pull request #%d of %s needs a commit sha", status.Context, number, cl.Scope)
+	}
 	var problems []error
 	if err := cl.Repo.Provider.SetCommitStatus(ctx, cl.Repo.URL, sha, status); err != nil {
-		problems = append(problems, fmt.Errorf("set commit status %s on %s of %s: %w", status.Context, sha, cl.Scope, err))
+		problems = append(problems, fmt.Errorf("%w: set commit status %s on %s of %s: %w", ErrCommitStatus, status.Context, sha, cl.Scope, err))
 	}
 	if cl.Repo.URL.Provider == models.ConnectionTypeAzureDevops {
 		if err := cl.setAzureStatus(ctx, number, sha, status); err != nil {
-			problems = append(problems, fmt.Errorf("set status %s on pull request #%d of %s: %w", status.Context, number, cl.Scope, err))
+			problems = append(problems, fmt.Errorf("%w: set status %s on pull request #%d of %s: %w", ErrPullRequestStatus, status.Context, number, cl.Scope, err))
 		}
 	}
 	return errors.Join(problems...)

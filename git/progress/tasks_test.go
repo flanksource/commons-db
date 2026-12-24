@@ -103,21 +103,44 @@ var _ = Describe("fetch progress line", func() {
 })
 
 var _ = Describe("read progress", func() {
-	It("describes a read once it has run a while and drops the description once it finishes", func() {
+	It("shows a read still blocked when the quiet period ends and drops the description once it finishes", func() {
 		group := task.StartGroup[bool]("reads", task.WithConcurrency(1))
-		clock := time.Unix(0, 0)
-		observe := reads(TaskOptions{Group: func(context.Context) *task.Group { return group.Group }}, func() time.Time { return clock })
+		observe := reads(TaskOptions{Group: func(context.Context) *task.Group { return group.Group }}, 50*time.Millisecond)
 		event := git.ReadProgress{ID: "read", Repository: "https://dev.azure.com/acme/tenant-x/_git/rules", Ref: "29be68a64244", Current: 3, Total: 10}
 		observe(group.Context(), event)
-		Expect(group.GetTasks()).To(BeEmpty())
-		clock = clock.Add(quietRead)
-		observe(group.Context(), event)
-		Expect(task.SnapshotTask(group.GetTasks()[0].GetTask(), group.Group).Description).To(Equal("Reading objects"))
+		Eventually(func(g Gomega) {
+			g.Expect(group.GetTasks()).To(HaveLen(1))
+			snap := task.SnapshotTask(group.GetTasks()[0].GetTask(), group.Group)
+			g.Expect(snap.Description).To(Equal("Reading objects"))
+			g.Expect(snap.Progress).To(Equal(3))
+		}).Should(Succeed())
 		event.Current, event.Done = 10, true
 		observe(group.Context(), event)
 		snap := task.SnapshotTask(group.GetTasks()[0].GetTask(), group.Group)
 		Expect(snap.Description).To(BeEmpty())
 		Expect(snap.Status).To(BeEquivalentTo(task.StatusSuccess))
+	})
+
+	It("never shows a read that finishes within the quiet period", func() {
+		group := task.StartGroup[bool]("reads", task.WithConcurrency(1))
+		observe := reads(TaskOptions{Group: func(context.Context) *task.Group { return group.Group }}, 100*time.Millisecond)
+		event := git.ReadProgress{ID: "quick", Repository: "file:///work/acme/rules", Ref: "main", Total: 4}
+		observe(group.Context(), event)
+		event.Current, event.Done = 4, true
+		observe(group.Context(), event)
+		Consistently(group.GetTasks, 300*time.Millisecond).Should(BeEmpty())
+	})
+
+	It("shows a failure within the quiet period at once, in a single task", func() {
+		group := task.StartGroup[bool]("reads", task.WithConcurrency(1))
+		observe := reads(TaskOptions{Group: func(context.Context) *task.Group { return group.Group }}, 100*time.Millisecond)
+		event := git.ReadProgress{ID: "failing", Repository: "file:///work/acme/rules", Ref: "main", Total: 4}
+		observe(group.Context(), event)
+		event.Done, event.Err = true, errors.New("object is missing")
+		observe(group.Context(), event)
+		Expect(group.GetTasks()).To(HaveLen(1))
+		Expect(task.SnapshotTask(group.GetTasks()[0].GetTask(), group.Group).Status).To(BeEquivalentTo(task.StatusFailed))
+		Consistently(group.GetTasks, 300*time.Millisecond).Should(HaveLen(1))
 	})
 
 	It("shows no task for a quick read, but one that fails", func() {
