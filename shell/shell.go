@@ -75,7 +75,8 @@ type Exec struct {
 	Chroot    string
 	BaseDir   string
 	// CredentialsDir is where connection credential files are written; empty
-	// writes them into the command's working directory.
+	// writes them into the command's working directory. It is created if missing;
+	// the directory above it must exist.
 	CredentialsDir string
 
 	PassthroughEnv   []string
