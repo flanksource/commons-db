@@ -111,6 +111,8 @@ type ExecOptions struct {
 	connections connection.ExecConnections
 	// public are the host's variables that hold no credential (given).
 	public []string
+	// sensitive are the credentials in the host's variables.
+	sensitive []string
 }
 
 // requestOptions decodes the request's options and the connection, if any, the
@@ -252,6 +254,7 @@ func runCommand(ctx context.Context, opts ExecOptions, stdout io.Writer) (string
 		Connections:    opts.connections,
 		EnvVars:        opts.Env,
 		PublicEnv:      opts.public,
+		Sensitive:      opts.sensitive,
 		PassthroughEnv: opts.PassthroughEnv,
 		Chroot:         dir,
 		CaptureLimit:   captureLimit,
@@ -269,7 +272,7 @@ func runCommand(ctx context.Context, opts ExecOptions, stdout io.Writer) (string
 }
 
 func (o ExecOptions) hasEnv() bool {
-	return len(o.Env) > 0 || len(o.PassthroughEnv) > 0
+	return len(o.Env) > 0 || len(o.PassthroughEnv) > 0 || len(o.sensitive) > 0
 }
 
 // workingDir is dir when set, else a fresh temporary directory that cleanup removes.

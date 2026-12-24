@@ -366,6 +366,12 @@ spec:
 			Entry("that is part of it", "db://ada:hunter2-example@db.example"),
 		)
 
+		DescribeTable("refuses output holding only the secret in a longer value", func(format string) {
+			_, err := runGiven(execprovider.Environment{Vars: map[string]string{"SITE": "db://ada:hunter2-example@db.example"}, Sensitive: []string{"hunter2-example"}},
+				map[string]any{"command": "sh", "format": format, "args": []string{"-c", `rest=${SITE#*ada:}; printf '{"site":"%s"}\n' "${rest%@*}"`}})
+			Expect(err).To(MatchError(And(ContainSubstring("redacted by the shell runner"), Not(ContainSubstring("hunter2")))))
+		}, Entry(nil, "json"), Entry(nil, "ndjson"))
+
 		It("prefers them to the environment's, and the profile's to them", func() {
 			GinkgoT().Setenv("SITE", "from-the-environment")
 			rows, err := runGiven(execprovider.Environment{Vars: map[string]string{"SITE": "given", "OWN": "given"}}, map[string]any{

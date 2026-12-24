@@ -72,6 +72,7 @@ func (o *ExecOptions) given(ctx context.Context) {
 		o.public = append(o.public, name+"="+value)
 	}
 	o.Env = append(secret, o.Env...)
+	o.sensitive = environment.Sensitive
 }
 
 func (execProvider) PagesForRequest(ctx context.Context, req query.ProviderRequest, page query.PageRequest) (iter.Seq2[query.Page, error], bool) {

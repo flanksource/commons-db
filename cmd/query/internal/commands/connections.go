@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 
@@ -16,11 +17,12 @@ import (
 )
 
 func newConnections(args []string) *cobra.Command {
-	return connectioncli.New(connectioncli.Options{Open: func(commandContext context.Context, source string) (connectioncli.Backend, func() error, error) {
-		close := func() error { return nil }
+	return connectioncli.New(connectioncli.Options{Plugins: app.OpenPlugins, Open: func(commandContext context.Context, source string) (connectioncli.Backend, func() error, error) {
+		plugins := app.OpenPlugins()
+		close := func() error { return app.ClosePlugins(plugins) }
 		ctx := dbcontext.NewContext(commandContext)
 		options := connections.Options{
-			Context: func() dbcontext.Context { return ctx }, DecodeBody: app.DecodeBody,
+			Context: func() dbcontext.Context { return ctx }, DecodeBody: app.DecodeBody, Plugins: plugins,
 			Profiles: func(context.Context) ([]query.Profile, error) { return nil, nil },
 		}
 		if source == "file" {
@@ -38,19 +40,19 @@ func newConnections(args []string) *cobra.Command {
 				return nil, close, err
 			}
 			options.Virtual = provider
-			ctx = files.Attach(ctx)
+			ctx = plugins.Attach(files.Attach(ctx))
 		} else {
 			fileStore, err := profiles.NewFileStore(filepath.Join(app.ResolveConfigDir(args), "profiles"))
 			if err != nil {
 				return nil, close, err
 			}
-			runtime, err := app.NewRuntime(ctx, fileStore, app.ResolveDatabaseOptions(args))
+			runtime, err := app.NewRuntime(plugins.Attach(ctx), fileStore, app.ResolveDatabaseOptions(args))
 			if err != nil {
 				return nil, close, err
 			}
 			options.Database = runtime.Database
 			options.Context = runtime.Context
-			close = runtime.Close
+			close = func() error { return errors.Join(app.ClosePlugins(plugins), runtime.Close()) }
 		}
 		service, err := connections.New(options)
 		return service, close, err

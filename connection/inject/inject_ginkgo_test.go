@@ -48,13 +48,13 @@ func (acme) Describe(context.Context, plugin.Reference) (plugin.Entry, error) {
 }
 
 func (acme) Resolve(_ context.Context, reference plugin.Reference) (plugin.Resolved, error) {
+	if reference.Name == "web" {
+		return plugin.Resolved{Connection: crd.ConnectionSpec{Type: "http", URL: types.EnvVar{ValueStatic: "https://web.example.com"}, Properties: map[string]string{"bearer": "acme-token"}}}, nil
+	}
 	return plugin.Resolved{Connection: crd.ConnectionSpec{Type: "sql_server", URL: types.EnvVar{ValueStatic: "sqlserver://" + reference.Name}}}, nil
 }
 
 func (acme) Inject(_ context.Context, reference plugin.Reference, request plugin.InjectRequest) (plugin.Injection, error) {
-	if request.Mode == plugin.ModeProxied {
-		return plugin.Injection{}, plugin.Refuse(plugin.ReasonUnsupported, "acme has no proxy")
-	}
 	path := "config/context.yaml"
 	if reference.Name == "escape" {
 		path = "../context.yaml"
@@ -241,14 +241,24 @@ var _ = Describe("injecting connections", func() {
 			Expect(files()).To(BeEmpty())
 		})
 
-		It("cannot write outside its directory, and says what it does not support", func() {
+		It("is proxied by the host, whatever the plugin would inject", func() {
+			registry := plugins()
+			options := inject.Options{Dir: dir, Plugins: registry}
+			result, err := inject.Prepare(registry.Attach(ctx), options, []inject.Use{{Reference: "connection://acme/web", Mode: plugin.ModeProxied}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Env).To(BeEmpty())
+			Expect(files()).To(BeEmpty())
+			Expect(result.Headers).To(Equal([]inject.Header{{Origin: "https://web.example.com", Name: "Authorization", Prefix: "Bearer ", Value: "acme-token"}}))
+			_, err = inject.Prepare(registry.Attach(ctx), options, []inject.Use{{Reference: "connection://acme/uat", Mode: plugin.ModeProxied}})
+			Expect(err).To(MatchError(ContainSubstring("mode: proxied is not possible for a sql_server connection")))
+		})
+
+		It("cannot write outside its directory", func() {
 			registry := plugins()
 			options := inject.Options{Dir: dir, Plugins: registry}
 			_, err := inject.Prepare(registry.Attach(ctx), options, []inject.Use{use("acme/escape")})
 			Expect(err).To(MatchError(ContainSubstring("outside its directory")))
 			Expect(files()).To(BeEmpty())
-			_, err = inject.Prepare(registry.Attach(ctx), options, []inject.Use{{Reference: "connection://acme/uat", Mode: plugin.ModeProxied}})
-			Expect(plugin.ReasonOf(err)).To(Equal(plugin.ReasonUnsupported))
 		})
 	})
 })

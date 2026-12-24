@@ -2,6 +2,7 @@ package temporary
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -131,9 +132,11 @@ func mintGCP(ctx dbcontext.Context, stored *models.Connection, _ time.Duration, 
 	if err := gcpNarrows(gcp.Credentials); err != nil {
 		return nil, err
 	}
-	// The source outlives ctx and does not end with it, so the request itself is bounded.
-	bounded := ctx.WithValue(oauth2.HTTPClient, &http.Client{Timeout: tokenTimeout})
-	source, err := gcp.TokenSource(bounded, scope.Scopes...)
+	bounded, cancel := context.WithTimeout(ctx, tokenTimeout)
+	defer cancel()
+	// The source does not end with the context it is made with, so its one
+	// request is bound to it here.
+	source, err := gcp.TokenSource(ctx.WithValue(oauth2.HTTPClient, &http.Client{Transport: within{bounded}}), scope.Scopes...)
 	if err != nil {
 		return nil, err
 	}
@@ -146,6 +149,13 @@ func mintGCP(ctx dbcontext.Context, stored *models.Connection, _ time.Duration, 
 
 // tokenTimeout bounds a request to Google for one token.
 const tokenTimeout = 30 * time.Second
+
+// within sends requests that end when ctx does.
+type within struct{ ctx context.Context }
+
+func (w within) RoundTrip(request *http.Request) (*http.Response, error) {
+	return http.DefaultTransport.RoundTrip(request.WithContext(w.ctx))
+}
 
 // gcpNarrows refuses a login whose token ignores the scopes asked for: a user's
 // always has all the user granted, which would be more than was asked.

@@ -156,7 +156,11 @@ func (r *Registry) Resolve(ctx context.Context, reference Reference) (*models.Co
 		return nil, err
 	}
 	r.track(reference.Type, resolved.Lease)
-	return model(reference, resolved)
+	connection, err := model(reference, resolved)
+	if err != nil {
+		return nil, r.refuse(ctx, reference.Type, resolved.Lease, err)
+	}
+	return connection, nil
 }
 
 // Request mints a short-lived credential. The caller releases its lease; one
@@ -181,13 +185,22 @@ func (r *Registry) Request(ctx context.Context, request CredentialRequest) (*mod
 	r.track(reference.Type, resolved.Lease)
 	if resolved.Lease == nil || resolved.Lease.ExpiresAt.IsZero() {
 		problem := fmt.Errorf("%s: its temporary credential for %s has no expiry", r.clients[reference.Type].binary.Path, reference)
-		if resolved.Lease != nil && resolved.Lease.ID != "" {
-			problem = errors.Join(problem, r.Release(ctx, reference.Type, resolved.Lease.ID))
-		}
-		return nil, nil, problem
+		return nil, nil, r.refuse(ctx, reference.Type, resolved.Lease, problem)
 	}
 	connection, err := model(reference, resolved)
-	return connection, resolved.Lease, err
+	if err != nil {
+		return nil, nil, r.refuse(ctx, reference.Type, resolved.Lease, err)
+	}
+	return connection, resolved.Lease, nil
+}
+
+// refuse is problem with a credential that is not handed out, whose lease it
+// releases. One that is not released stays tracked, for Close to try again.
+func (r *Registry) refuse(ctx context.Context, typ string, lease *Lease, problem error) error {
+	if lease == nil || lease.ID == "" {
+		return problem
+	}
+	return errors.Join(problem, r.Release(ctx, typ, lease.ID))
 }
 
 // Inject is what a command needs to use the connection request names.
@@ -240,7 +253,7 @@ func (r *Registry) Close(ctx context.Context) error {
 		}
 	}
 	for _, client := range r.clients {
-		problems = append(problems, client.process.Close())
+		problems = append(problems, client.close())
 	}
 	return errors.Join(problems...)
 }

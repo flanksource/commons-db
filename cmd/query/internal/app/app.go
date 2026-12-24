@@ -15,6 +15,7 @@ import (
 	"github.com/flanksource/commons-db/cmd/query/secretcatalog"
 	"github.com/flanksource/commons-db/cmd/query/sessions"
 	"github.com/flanksource/commons-db/cmd/query/snapshots"
+	"github.com/flanksource/commons-db/connection/plugin"
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
@@ -32,21 +33,24 @@ type Options struct {
 }
 
 type App struct {
-	Runtime           *Runtime
-	Connections       *connections.Service
-	Profiles          *profiles.Service
-	Schedules         *schedules.Service
-	Sessions          *sessions.Runner
-	fileStore         *profiles.FileStore
-	snapshots         *snapshots.Manager
-	profileStore      profiles.StoreProvider
-	scheduleStore     schedules.StoreProvider
-	scheduleRunner    *schedules.Runner
-	scheduler         *task.Scheduler
-	traces            *tracePlugins
-	connectionCatalog *connectionCatalog
-	stdout            io.Writer
-	stderr            io.Writer
+	Runtime        *Runtime
+	Connections    *connections.Service
+	Profiles       *profiles.Service
+	Schedules      *schedules.Service
+	Sessions       *sessions.Runner
+	fileStore      *profiles.FileStore
+	snapshots      *snapshots.Manager
+	profileStore   profiles.StoreProvider
+	scheduleStore  schedules.StoreProvider
+	scheduleRunner *schedules.Runner
+	scheduler      *task.Scheduler
+	traces         *tracePlugins
+	plugins        *plugin.Registry
+	// resolveConnections makes a context resolve plugin, file, trace and
+	// snapshot connections.
+	resolveConnections func(dbcontext.Context) dbcontext.Context
+	stdout             io.Writer
+	stderr             io.Writer
 }
 
 func New(options Options) (*App, error) {
@@ -107,14 +111,18 @@ func New(options Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := runtime.SetContext(runtime.Context().
-		WithConnectionResolver(catalog.files.Attach(runtime.Context().WithConnectionResolver(tracePlugins.resolveConnection(snapshotManager.ResolveConnection))).ConnectionResolver()).
-		WithConnectionLeaseResolver(snapshotManager.AcquireConnection)); err != nil {
+	plugins := OpenPlugins()
+	resolveConnections := func(ctx dbcontext.Context) dbcontext.Context {
+		ctx = ctx.WithConnectionResolver(tracePlugins.resolveConnection(snapshotManager.ResolveConnection)).
+			WithConnectionLeaseResolver(snapshotManager.AcquireConnection)
+		return plugins.Attach(catalog.files.Attach(ctx))
+	}
+	if err := runtime.SetContext(resolveConnections(runtime.Context())); err != nil {
 		return nil, err
 	}
 	connectionService, err = connections.New(connections.Options{
 		Database: runtime.Database, Context: runtime.Context, DecodeBody: DecodeBody,
-		Virtual: catalog,
+		Virtual: catalog, Plugins: plugins,
 		Secrets: &secretcatalog.Options{},
 		Profiles: func(ctx context.Context) ([]query.Profile, error) {
 			store, err := profileStore()
@@ -175,7 +183,7 @@ func New(options Options) (*App, error) {
 	return &App{
 		Runtime: runtime, Connections: connectionService, Profiles: profileService,
 		Schedules: scheduleService, Sessions: runner,
-		fileStore: fileStore, snapshots: snapshotManager, profileStore: profileStore, connectionCatalog: catalog,
+		fileStore: fileStore, snapshots: snapshotManager, profileStore: profileStore, plugins: plugins, resolveConnections: resolveConnections,
 		scheduleStore: scheduleStore, scheduleRunner: scheduleRunner, scheduler: scheduler, traces: tracePlugins,
 		stdout: options.Stdout, stderr: options.Stderr,
 	}, nil

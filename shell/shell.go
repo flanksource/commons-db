@@ -68,6 +68,9 @@ type Exec struct {
 	// PublicEnv are NAME=value variables that hold no credential, so that the
 	// output may show them. EnvVars win over them.
 	PublicEnv []string
+	// Sensitive are credentials to redact beside the values of EnvVars, such as
+	// one that is only part of a value.
+	Sensitive []string
 	DotEnv    []string
 	Chroot    string
 	BaseDir   string

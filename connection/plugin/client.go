@@ -2,12 +2,14 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/flanksource/clicky/jsonrpc"
+	"github.com/flanksource/commons/logger"
 )
 
 // inherited are the variables every plugin sees besides its own (ownVariables):
@@ -21,28 +23,33 @@ var inherited = []string{
 // client is one plugin.
 type client struct {
 	binary  Binary
-	process *jsonrpc.Process
+	host    string
+	idle    time.Duration
 	timeout time.Duration
 
-	mu   sync.Mutex
-	info Info
+	mu      sync.Mutex
+	process *jsonrpc.Process
+	closed  bool
+	info    Info
 }
 
 func newClient(binary Binary, options Options) *client {
-	c := &client{binary: binary, timeout: options.Timeout}
+	c := &client{binary: binary, host: options.Host, idle: options.Idle, timeout: options.Timeout}
+	c.process = c.newProcess()
+	return c
+}
+
+func (c *client) newProcess() *jsonrpc.Process {
 	process, err := jsonrpc.NewProcess(jsonrpc.ProcessOptions{
-		Command: []string{binary.Path},
-		Env:     jsonrpc.InheritEnv(inherited, append(ownVariables(binary.Type), "XDG_")),
-		Idle:    options.Idle,
-		Initialize: func(ctx context.Context, call jsonrpc.Call) error {
-			return c.initialize(ctx, call, options.Host)
-		},
+		Command:    []string{c.binary.Path},
+		Env:        jsonrpc.InheritEnv(inherited, append(ownVariables(c.binary.Type), "XDG_")),
+		Idle:       c.idle,
+		Initialize: c.initialize,
 	})
 	if err != nil {
-		panic(fmt.Sprintf("connection plugin %+v: %v", binary, err)) // only an empty path is refused
+		panic(fmt.Sprintf("connection plugin %+v: %v", c.binary, err)) // only an empty path is refused
 	}
-	c.process = process
-	return c
+	return process
 }
 
 // ownVariables are the prefixes of the variables for typ: ACME_*, and
@@ -53,9 +60,9 @@ func ownVariables(typ string) []string {
 	return []string{name + "_", name + "CONFIG", name + "CONTEXT"}
 }
 
-func (c *client) initialize(ctx context.Context, call jsonrpc.Call, host string) error {
+func (c *client) initialize(ctx context.Context, call jsonrpc.Call) error {
 	var info Info
-	if err := call(ctx, MethodInitialize, InitializeRequest{Protocol: Protocol, Host: host}, &info); err != nil {
+	if err := call(ctx, MethodInitialize, InitializeRequest{Protocol: Protocol, Host: c.host}, &info); err != nil {
 		return fromRPC(err)
 	}
 	if major(info.Protocol) != major(Protocol) {
@@ -81,7 +88,7 @@ func major(protocol string) string {
 func (c *client) describe(ctx context.Context) (Info, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	if err := c.process.Start(ctx); err != nil {
+	if err := c.run(ctx, func(process *jsonrpc.Process) error { return process.Start(ctx) }); err != nil {
 		return Info{}, err
 	}
 	c.mu.Lock()
@@ -92,5 +99,60 @@ func (c *client) describe(ctx context.Context) (Info, error) {
 func (c *client) call(ctx context.Context, method string, params, result any) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	return fromRPC(c.process.Call(ctx, method, params, result))
+	// answer is the call's own, which may outlive this one: see run.
+	var answer json.RawMessage
+	if err := c.run(ctx, func(process *jsonrpc.Process) error { return process.Call(ctx, method, params, &answer) }); err != nil {
+		return fromRPC(err)
+	}
+	if result == nil {
+		return nil
+	}
+	if err := json.Unmarshal(answer, result); err != nil {
+		// Neither the answer nor err, which may quote it, is shown: it may hold a credential.
+		return fmt.Errorf("%s: its answer to %s, %d bytes, does not decode as %T", c.binary.Path, method, len(answer), result)
+	}
+	return nil
+}
+
+// run is do with the plugin's process, returning when ctx ends even if do does
+// not: a write to a plugin that has stopped reading ends only with its process.
+// One still stuck a timeout later has its process replaced.
+func (c *client) run(ctx context.Context, do func(*jsonrpc.Process) error) error {
+	c.mu.Lock()
+	process := c.process
+	c.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- do(process) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	go func() {
+		select {
+		case <-done:
+		case <-time.After(c.timeout):
+			c.replace(process)
+		}
+	}()
+	return fmt.Errorf("%s: %w", c.binary.Path, ctx.Err())
+}
+
+func (c *client) replace(stuck *jsonrpc.Process) {
+	c.mu.Lock()
+	if c.process == stuck && !c.closed {
+		c.process = c.newProcess()
+	}
+	c.mu.Unlock()
+	if err := stuck.Close(); err != nil {
+		logger.Debugf("stop %s, which had stopped reading: %v", c.binary.Path, err)
+	}
+}
+
+func (c *client) close() error {
+	c.mu.Lock()
+	c.closed = true
+	process := c.process
+	c.mu.Unlock()
+	return process.Close()
 }

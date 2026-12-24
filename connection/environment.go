@@ -1,12 +1,15 @@
 package connection
 
 import (
+	"cmp"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
 	osExec "os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/types"
@@ -48,41 +51,52 @@ type ExecConnections struct {
 	OpenSearch *OpenSearchConnection `yaml:"opensearch,omitempty" json:"opensearch,omitempty"`
 }
 
-func saveConfig(cwd string, configTemplate *textTemplate.Template, view any) (configPath string, resultErr error) {
-	parent := filepath.Join(cwd, ".creds")
-	if err := os.MkdirAll(parent, 0700); err != nil {
-		return "", fmt.Errorf("create credentials directory: %w", pathErrorCause(err))
+// credentialsDir makes a directory of its own beneath cwd/.creds. It is named
+// relative to root, which keeps a link in cwd, such as one a checkout brings,
+// from leading credentials out of it. remove deletes the directory and closes root.
+func credentialsDir(cwd, kind string) (root *os.Root, name string, remove func() error, err error) {
+	if root, err = os.OpenRoot(cmp.Or(cwd, ".")); err != nil {
+		return nil, "", nil, fmt.Errorf("create credentials directory: %w", pathErrorCause(err))
 	}
-	dirPath, err := os.MkdirTemp(parent, "cred-") // this call's own, so cleaning up removes no other's
+	name = filepath.Join(".creds", kind+"-"+rand.Text())
+	if err := root.MkdirAll(name, 0o700); err != nil {
+		_ = root.Close()
+		return nil, "", nil, fmt.Errorf("create credentials directory: %w", pathErrorCause(err))
+	}
+	return root, name, sync.OnceValue(func() error { return errors.Join(root.RemoveAll(name), root.Close()) }), nil
+}
+
+func saveConfig(cwd string, configTemplate *textTemplate.Template, view any) (configPath string, remove func() error, resultErr error) {
+	root, dir, remove, err := credentialsDir(cwd, "cred")
 	if err != nil {
-		return "", fmt.Errorf("create credentials directory: %w", pathErrorCause(err))
+		return "", nil, err
 	}
 	defer func() {
 		if resultErr == nil {
 			return
 		}
-		if cleanupErr := os.RemoveAll(dirPath); cleanupErr != nil {
+		if cleanupErr := remove(); cleanupErr != nil {
 			resultErr = errors.Join(resultErr, fmt.Errorf("failed to cleanup partial credentials"))
 		}
 	}()
 
-	configPath = fmt.Sprintf("%s/credentials", dirPath)
+	name := filepath.Join(dir, "credentials")
 	logger.Tracef("Creating temporary credentials file")
 
-	file, err := os.OpenFile(configPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	file, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return configPath, fmt.Errorf("create credentials file: %w", pathErrorCause(err))
+		return "", nil, fmt.Errorf("create credentials file: %w", pathErrorCause(err))
 	}
 
 	if err := configTemplate.Execute(file, view); err != nil {
 		_ = file.Close()
-		return configPath, err
+		return "", nil, err
 	}
 	if err := file.Close(); err != nil {
-		return configPath, fmt.Errorf("close credentials file: %w", pathErrorCause(err))
+		return "", nil, fmt.Errorf("close credentials file: %w", pathErrorCause(err))
 	}
 
-	return configPath, nil
+	return filepath.Join(root.Name(), name), remove, nil
 }
 
 func pathErrorCause(err error) error {
@@ -223,12 +237,6 @@ func SetupConnection(ctx context.Context, connections ExecConnections, cmd *osEx
 	return &output, nil
 }
 
-func removeConfigDir(configPath string) func() error {
-	return func() error {
-		return os.RemoveAll(filepath.Dir(configPath))
-	}
-}
-
 func setupKubernetesConnection(ctx context.Context, conn *KubernetesConnection, cmd *osExec.Cmd, output *ConnectionSetupResult) (func() error, error) {
 	_, config, err := conn.Populate(ctx, true)
 	if err != nil {
@@ -243,11 +251,10 @@ func setupKubernetesConnection(ctx context.Context, conn *KubernetesConnection, 
 	}
 	resolved := *conn
 	resolved.Kubeconfig = &types.EnvVar{ValueStatic: string(data)}
-	configPath, err := saveConfig(cmd.Dir, kubernetesConfigTemplate, &resolved)
+	configPath, cleaner, err := saveConfig(cmd.Dir, kubernetesConfigTemplate, &resolved)
 	if err != nil {
 		return nil, fmt.Errorf("failed to store kubernetes credentials: %w", err)
 	}
-	cleaner := removeConfigDir(configPath)
 
 	output.ApiServer = config.Host
 
@@ -277,7 +284,7 @@ func setupAWSConnection(ctx context.Context, conn *AWSConnection, cmd *osExec.Cm
 		return nil, fmt.Errorf("aws connection %q: %w", conn.ConnectionName, err)
 	}
 	output.Sources = append(output.Sources, fmt.Sprintf("awsConnection: %s", conn.ConnectionName))
-	configPath, err := saveConfig(cmd.Dir, awsConfigTemplate, conn)
+	configPath, cleaner, err := saveConfig(cmd.Dir, awsConfigTemplate, conn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to store AWS credentials: %w", err)
 	}
@@ -287,7 +294,7 @@ func setupAWSConnection(ctx context.Context, conn *AWSConnection, cmd *osExec.Cm
 	if conn.Region != "" {
 		cmd.Env = append(cmd.Env, fmt.Sprintf("AWS_DEFAULT_REGION=%s", conn.Region))
 	}
-	return removeConfigDir(configPath), nil
+	return cleaner, nil
 }
 
 func setupAzureConnection(ctx context.Context, conn *AzureConnection, cmd *osExec.Cmd, output *ConnectionSetupResult) (func() error, error) {
@@ -322,11 +329,10 @@ func setupGCPConnection(ctx context.Context, conn *GCPConnection, cmd *osExec.Cm
 
 	output.Sources = append(output.Sources, fmt.Sprintf("gcpConnection: %s", conn.ConnectionName))
 
-	configPath, err := saveConfig(cmd.Dir, gcloudConfigTemplate, conn)
+	configPath, cleaner, err := saveConfig(cmd.Dir, gcloudConfigTemplate, conn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to store gcloud credentials: %w", err)
 	}
-	cleaner := removeConfigDir(configPath)
 	cacheCleanup, err := isolateCloudConfig(cmd, "CLOUDSDK_CONFIG")
 	if err != nil {
 		return cleaner, err
@@ -346,11 +352,7 @@ func setupGCPConnection(ctx context.Context, conn *GCPConnection, cmd *osExec.Cm
 }
 
 func isolateCloudConfig(cmd *osExec.Cmd, variable string) (func() error, error) {
-	base := filepath.Join(cmd.Dir, ".creds")
-	if err := os.MkdirAll(base, 0700); err != nil {
-		return nil, err
-	}
-	dir, err := os.MkdirTemp(base, strings.ToLower(variable)+"-")
+	root, dir, remove, err := credentialsDir(cmd.Dir, strings.ToLower(variable))
 	if err != nil {
 		return nil, err
 	}
@@ -359,8 +361,8 @@ func isolateCloudConfig(cmd *osExec.Cmd, variable string) (func() error, error) 
 			cmd.Env = append(cmd.Env[:i], cmd.Env[i+1:]...)
 		}
 	}
-	cmd.Env = append(cmd.Env, variable+"="+dir)
-	return func() error { return os.RemoveAll(dir) }, nil
+	cmd.Env = append(cmd.Env, variable+"="+filepath.Join(root.Name(), dir))
+	return remove, nil
 }
 
 func cleanupConnectionFiles(cleaners []func() error) error {
