@@ -101,13 +101,14 @@ func (d Definition) AttributeCondition(key string, op esdsl.Operator, values ...
 // value at all.
 type ValueSource struct{ Matches, Holds []esdsl.Condition }
 
-// AttributeSource is op on canonical, attributes.<key> or resource.<key>: one
-// clause per place the layout holds it, none when it holds it nowhere.
+// AttributeSource is op on canonical, attributes.<key> or resource.<key>, in
+// each place the layout holds it, none when it holds it nowhere. A value counts
+// only where no earlier place has one, as normalization reads it.
 func (d Definition) AttributeSource(canonical string, op esdsl.Operator, values ...string) (ValueSource, error) {
 	if err := attributeOperands(op, values); err != nil {
 		return ValueSource{}, fmt.Errorf("%s: %w", canonical, err)
 	}
-	source := ValueSource{}
+	places, source := []ValueSource{}, ValueSource{}
 	for _, target := range d.attributeTargets(canonical) {
 		matches, err := d.targetCondition(canonical, target, op, values)
 		if err != nil {
@@ -117,7 +118,11 @@ func (d Definition) AttributeSource(canonical string, op esdsl.Operator, values 
 		if err != nil {
 			return ValueSource{}, err
 		}
-		source.Matches, source.Holds = append(source.Matches, matches), append(source.Holds, holds)
+		places = append(places, ValueSource{Matches: []esdsl.Condition{matches}, Holds: []esdsl.Condition{holds}})
+		source.Holds = append(source.Holds, holds)
+	}
+	if source.Matches = source.Holds; op != esdsl.OpExists {
+		source.Matches = firstMatches(places)
 	}
 	return source, nil
 }
@@ -125,6 +130,10 @@ func (d Definition) AttributeSource(canonical string, op esdsl.Operator, values 
 // FirstOf matches a value read from the first of sources that holds one, as
 // normalization reads it: a later source counts only where no earlier one does.
 func FirstOf(sources ...ValueSource) esdsl.Condition {
+	return anyOf(firstMatches(sources))
+}
+
+func firstMatches(sources []ValueSource) []esdsl.Condition {
 	should, earlier := []esdsl.Condition{}, []esdsl.Condition{}
 	for _, source := range sources {
 		if len(earlier) == 0 {
@@ -137,7 +146,7 @@ func FirstOf(sources ...ValueSource) esdsl.Condition {
 			earlier = append(earlier, holds)
 		}
 	}
-	return anyOf(should)
+	return should
 }
 
 func anyOf(conditions []esdsl.Condition) esdsl.Condition {
@@ -163,10 +172,14 @@ func (d Definition) targetCondition(canonical string, target Target, op esdsl.Op
 	if err := esdsl.ValidateFieldName(target.Field); err != nil {
 		return esdsl.Condition{}, fmt.Errorf("%s: %w", canonical, err)
 	}
+	// A nested entry holds text, whatever a scalar field beside it is mapped as.
+	if target.Nested != "" {
+		return nestedCondition(target, op, values), nil
+	}
 	// A flattened rule with its own separator names a field Discover keys under
 	// a different canonical name, so the mapping is found by the field itself.
 	field, mapped := d.Fields[canonical]
-	if !mapped && target.Nested == "" {
+	if !mapped {
 		field, mapped = d.fieldBySource(target.Field)
 	}
 	if mapped && field.Type == "boolean" && (op == esdsl.OpTerm || op == esdsl.OpTerms) {
@@ -177,13 +190,14 @@ func (d Definition) targetCondition(canonical string, target Target, op esdsl.Op
 	if mapped && op != esdsl.OpExists && field.Type != "keyword" && field.Query == "" {
 		return esdsl.Condition{}, fmt.Errorf("%s is mapped as %s; only a keyword field takes an exact %s condition", canonical, field.Type, op)
 	}
-	if target.Nested == "" {
-		// A text field is matched exactly through its keyword subfield.
-		if mapped {
-			target.Field = field.queryField()
-		}
-		return valueCondition(op, target.Field, values), nil
+	// A text field is matched exactly through its keyword subfield.
+	if mapped {
+		target.Field = field.queryField()
 	}
+	return valueCondition(op, target.Field, values), nil
+}
+
+func nestedCondition(target Target, op esdsl.Operator, values []string) esdsl.Condition {
 	conditions := []esdsl.Condition{}
 	for _, key := range slices.Sorted(maps.Keys(target.Where)) {
 		conditions = append(conditions, esdsl.Condition{Op: esdsl.OpTerm, Field: key, Value: esdsl.Literal(target.Where[key])})
@@ -191,7 +205,26 @@ func (d Definition) targetCondition(canonical string, target Target, op esdsl.Op
 	if op != esdsl.OpExists {
 		conditions = append(conditions, valueCondition(op, target.Field, values))
 	}
-	return esdsl.Condition{Op: esdsl.OpNested, Path: target.Nested, Conditions: conditions}, nil
+	return esdsl.Condition{Op: esdsl.OpNested, Path: target.Nested, Conditions: conditions}
+}
+
+// IgnoringCase is condition with every terms clause in it matching text in any
+// case. A boolean field has no case, and OpenSearch refuses to ignore it.
+func (d Definition) IgnoringCase(condition esdsl.Condition) esdsl.Condition {
+	condition.Conditions = slices.Clone(condition.Conditions)
+	for i := range condition.Conditions {
+		condition.Conditions[i] = d.IgnoringCase(condition.Conditions[i])
+	}
+	if field, mapped := d.fieldBySource(condition.Field); condition.Op != esdsl.OpTerms || mapped && field.Type == "boolean" {
+		return condition
+	}
+	ignore, terms := true, []esdsl.Condition{}
+	for i := range condition.Values {
+		terms = append(terms, esdsl.Condition{Op: esdsl.OpTerm, Field: condition.Field, Value: &condition.Values[i], CaseInsensitive: &ignore})
+	}
+	either := anyOf(terms)
+	either.Occur = condition.Occur
+	return either
 }
 
 func (d Definition) fieldBySource(name string) (Field, bool) {

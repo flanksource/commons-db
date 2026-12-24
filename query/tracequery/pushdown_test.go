@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -113,17 +114,27 @@ func (x *jaegerIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Expect(json.NewEncoder(w).Encode(map[string]any{"took": 1, "_shards": shards, "hits": map[string]any{"hits": []any{}}, "aggregations": x.aggregate(aggs, body["query"])})).To(Succeed())
 		return
 	}
+	refused := func(hits int) bool {
+		if x.resultWindow <= 0 || hits <= x.resultWindow {
+			return false
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		Expect(json.NewEncoder(w).Encode(map[string]any{"status": 400, "error": map[string]any{"type": "illegal_argument_exception",
+			"reason": fmt.Sprintf("Result window is too large, from + size must be less than or equal to: [%d] but was [%d].", x.resultWindow, hits)}})).To(Succeed())
+		return true
+	}
 	if body["collapse"] != nil {
+		size, _ := strconv.Atoi(r.URL.Query().Get("size"))
+		if refused(int(body["from"].(float64)) + size) {
+			return
+		}
 		x.mu.Lock()
 		x.queries = append(x.queries, body["query"])
 		x.mu.Unlock()
-		size, _ := strconv.Atoi(r.URL.Query().Get("size"))
 		Expect(json.NewEncoder(w).Encode(map[string]any{"took": 1, "_shards": shards, "hits": map[string]any{"hits": x.collapse(body, size)}})).To(Succeed())
 		return
 	}
-	if size, _ := body["size"].(float64); x.resultWindow > 0 && int(size) > x.resultWindow {
-		w.WriteHeader(http.StatusBadRequest)
-		Expect(json.NewEncoder(w).Encode(map[string]any{"status": 400, "error": map[string]any{"type": "illegal_argument_exception", "reason": "Result window is too large, from + size must be less than or equal to: [1000]"}})).To(Succeed())
+	if size, _ := body["size"].(float64); refused(int(size)) {
 		return
 	}
 	after, _ := body["search_after"].([]any)
@@ -315,6 +326,11 @@ func matches(clause map[string]any, doc map[string]any) bool {
 			got := lookup(doc, field)
 			switch op {
 			case "term":
+				if options, ok := want.(map[string]any); ok {
+					Expect(options["case_insensitive"]).To(BeTrue())
+					text, _ := got.(string)
+					return strings.EqualFold(text, options["value"].(string))
+				}
 				return got == want
 			case "terms":
 				return slices.Contains(want.([]any), got)
@@ -451,8 +467,8 @@ var _ = Describe("OpenSearch trace pushdown", func() {
 		Entry("a bare key as a tag field exists", plan, mappingOf(tagsAsFields),
 			either(`{"exists":{"field":"tag.oipa@plan@guid"}}`, `{"exists":{"field":"process.tag.oipa@plan@guid"}}`)),
 		Entry("key=value as either shape on an index holding both", plan+"=X", bothTagShapes,
-			`{"bool":{"minimum_should_match":1,"should":[{"term":{"tag.oipa@plan@guid":"X"}},`+nestedTag("tags", `,{"term":{"tags.value":"X"}}`)+
-				`,`+unless(`{"exists":{"field":"tag.oipa@plan@guid"}},`+nestedTag("tags", ""), `{"term":{"process.tag.oipa@plan@guid":"X"}},`+nestedTag("process.tags", `,{"term":{"process.tags.value":"X"}}`))+`]}}`),
+			`{"bool":{"minimum_should_match":1,"should":[{"term":{"tag.oipa@plan@guid":"X"}},`+unless(`{"exists":{"field":"tag.oipa@plan@guid"}}`, nestedTag("tags", `,{"term":{"tags.value":"X"}}`))+
+				`,`+unless(`{"exists":{"field":"tag.oipa@plan@guid"}},`+nestedTag("tags", ""), `{"term":{"process.tag.oipa@plan@guid":"X"}},`+unless(`{"exists":{"field":"process.tag.oipa@plan@guid"}}`, nestedTag("process.tags", `,{"term":{"process.tags.value":"X"}}`)))+`]}}`),
 	)
 
 	It("asks for every part of a filter at once, exclusions and wildcards too", func() {

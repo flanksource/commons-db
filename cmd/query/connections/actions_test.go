@@ -66,6 +66,18 @@ func TestRedactConnectionURLKeyValueDSN(t *testing.T) {
 	}
 }
 
+func TestRedactConnectionURLQuotedPassword(t *testing.T) {
+	for _, raw := range []string{`server=mssql.lab;password="first;canary";database=x`, `odbc:server=mssql.lab;password={first;canary};database=x`} {
+		got := redactConnectionURL(raw)
+		if strings.Contains(got, "canary") {
+			t.Fatalf("a quoted password should be redacted whole, got %q", got)
+		}
+		if !strings.Contains(got, "server=mssql.lab") || !strings.HasSuffix(got, ";database=x") {
+			t.Fatalf("the other fields should be preserved, got %q", got)
+		}
+	}
+}
+
 func TestRedactConnectionURLHostlessUserinfo(t *testing.T) {
 	got := redactConnectionURL("https://user:secret@?token=secret-token")
 	if strings.Contains(got, "user:secret") || strings.Contains(got, "secret-token") {
@@ -106,6 +118,10 @@ func TestDialTarget(t *testing.T) {
 		{"ado without port", "server=mssql.lab;database=x", "sql_server", "mssql.lab:1433", true},
 		{"ado server,port", "data source=mssql.lab,31433;database=x", "sql_server", "mssql.lab:31433", true},
 		{"ado tcp prefix and instance", "server=tcp:mssql.lab\\SQLEXPRESS,1433", "sql_server", "mssql.lab:1433", true},
+		{"ado quoted password naming a server", `server=mssql.lab;password="a"";server=x\canary"`, "sql_server", "mssql.lab:1433", true},
+		{"ado quoted server", `server="mssql.lab";database=x`, "sql_server", "mssql.lab:1433", true},
+		{"odbc braced password naming a server", `odbc:server=mssql.lab;password={a}};server=x\canary}`, "sql_server", "mssql.lab:1433", true},
+		{"odbc brace within a bare password", `odbc:password=a{b;server=mssql.lab`, "sql_server", "mssql.lab:1433", true},
 		{"unparseable", "not a url or dsn", "sql_server", "", false},
 	}
 	for _, tc := range cases {

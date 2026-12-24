@@ -71,18 +71,26 @@ var _ = Describe("trace search of a profile with a host-set filter", func() {
 	})
 
 	It("never offers one environment the values found for another", func() {
-		for _, environment := range []string{"env-a-oipa", "env-b-oipa"} {
-			services := environment
-			of := Service{Profile: func(ctx context.Context, r Request) (dbcontext.Context, query.Profile, error) {
-				queryContext, profile, err := service.Profile(ctx, r)
-				return queryContext.WithTemplateValues(func(dbcontext.Context) (map[string]any, error) {
-					return map[string]any{"environment": map[string]any{"services": services}}, nil
-				}), profile, err
+		// One context, so that both read through the same connection and cache.
+		shared, profile, err := service.Profile(context.Background(), Request{})
+		Expect(err).NotTo(HaveOccurred())
+		offers := func(environment string) {
+			GinkgoHelper()
+			of := Service{Profile: func(context.Context, Request) (dbcontext.Context, query.Profile, error) {
+				return shared.WithTemplateValues(func(dbcontext.Context) (map[string]any, error) {
+					return map[string]any{"environment": map[string]any{"services": environment}}, nil
+				}), profile, nil
 			}}
 			offered, err := of.Lookup(context.Background(), Request{Source: "environment"}, Lookup{Filter: "services"})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(offered.Filters["services"].Counts).To(Equal(map[string]int{environment: 1}))
 		}
+		offers("env-a-oipa")
+		asked := len(index.queries)
+		offers("env-a-oipa")
+		Expect(index.queries).To(HaveLen(asked), "a repeated lookup answers from the cache")
+		offers("env-b-oipa")
+		Expect(len(index.queries)).To(BeNumerically(">", asked))
 	})
 
 	It("opens a trace with a span of its own, and no other", func() {

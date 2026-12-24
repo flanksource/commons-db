@@ -144,6 +144,23 @@ var _ = Describe("Flattened tag-field attributes", func() {
 			Expect(compiledCondition(condition)).To(MatchJSON(`{"query":{"bool":{"minimum_should_match":1,"should":[{"term":{"tag.http_method.keyword":"GET"}},` + unless(`{"exists":{"field":"tag.http_method.keyword"}}`, `{"term":{"process.tag.http@method":"GET"}}`) + `]}}}`))
 		})
 
+		It("matches a nested entry as text beside a scalar field mapped as a boolean", func() {
+			discovery := jaegerNestedDiscovery(nil)
+			discovery.Fields = jaegerFlattenedFields(discovery.Fields)
+			discovery.Fields["tag.error"] = "boolean"
+			definition, err := layout.Discover(discovery)
+			Expect(err).NotTo(HaveOccurred())
+			source, err := definition.AttributeSource("attributes.error", esdsl.OpTerms, "error", "true")
+			Expect(err).NotTo(HaveOccurred())
+			matching := func(inner string) string {
+				return `{"query":{"bool":{"minimum_should_match":1,"should":[{"terms":{"tag.error":["true"]}},` +
+					unless(`{"exists":{"field":"tag.error"}}`, `{"nested":{"path":"tags","query":{"bool":{"filter":[{"term":{"tags.key":"error"}},`+inner+`]}}}}`) + `]}}}`
+			}
+			Expect(compiledCondition(layout.FirstOf(source))).To(MatchJSON(matching(`{"terms":{"tags.value":["error","true"]}}`)))
+			Expect(compiledCondition(definition.IgnoringCase(layout.FirstOf(source)))).To(MatchJSON(matching(`{"bool":{"minimum_should_match":1,"should":[` +
+				`{"term":{"tags.value":{"value":"error","case_insensitive":true}}},{"term":{"tags.value":{"value":"true","case_insensitive":true}}}]}}`)))
+		})
+
 		It("refuses an attribute no source of the layout holds", func() {
 			definition, err := layout.Discover(layout.Discovery{Fields: map[string]string{"traceID": "keyword", "spanID": "keyword", "startTimeMillis": "long", "duration": "long"}})
 			Expect(err).NotTo(HaveOccurred())

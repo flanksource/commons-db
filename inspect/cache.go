@@ -171,7 +171,7 @@ type memoEntry[T any] struct {
 	lastChangedAt      time.Time
 	lastAttemptAt      time.Time
 	nextAttemptAt      time.Time
-	lastRefreshError   string
+	lastRefreshError   error
 	unchangedRefreshes int
 	failures           int
 	loadTook           time.Duration
@@ -336,7 +336,15 @@ func (m *Memo[T]) get(ctx context.Context, options GetOptions[T]) (Result[T], er
 		m.mu.Unlock()
 		return result, nil
 	}
-	flight := m.startLocked(ctx, flightKey{key: options.Key, generation: m.generations[options.Key]}, false, options.Load)
+	identifier := flightKey{key: options.Key, generation: m.generations[options.Key]}
+	if entry != nil && now.Before(entry.nextAttemptAt) && m.flights[identifier] == nil {
+		// Too stale to serve, but the last load failed: another would ask what
+		// failed again on every read.
+		result, err := m.resultLocked(options.Key, entry, now), entry.lastRefreshError
+		m.mu.Unlock()
+		return result, err
+	}
+	flight := m.startLocked(ctx, identifier, false, options.Load)
 	m.mu.Unlock()
 	return waitForFlight(ctx, flight)
 }
@@ -442,7 +450,7 @@ func (m *Memo[T]) recordFailureLocked(identifier flightKey, started, now time.Ti
 	entry.failures++
 	entry.loadTook = now.Sub(started)
 	entry.lastAttemptAt = now
-	entry.lastRefreshError = err.Error()
+	entry.lastRefreshError = err
 	entry.nextAttemptAt = now.Add(refreshBackoff(entry.failures))
 	if manual && entry.freshUntil.After(now) {
 		entry.freshUntil = now
@@ -477,8 +485,11 @@ func (m *Memo[T]) resultLocked(key string, entry *memoEntry[T], now time.Time) R
 		Refreshing: m.flights[flightKey{key: key, generation: m.generations[key]}] != nil,
 		LoadedAt:   entry.loadedAt, FreshUntil: entry.freshUntil,
 		LastChangedAt: entry.lastChangedAt, UnchangedRefreshes: entry.unchangedRefreshes,
-		LastRefreshError: entry.lastRefreshError, LoadMS: entry.loadTook.Milliseconds(),
-		AgeMS: max(int64(0), now.Sub(entry.loadedAt).Milliseconds()),
+		LoadMS: entry.loadTook.Milliseconds(),
+		AgeMS:  max(int64(0), now.Sub(entry.loadedAt).Milliseconds()),
+	}
+	if entry.lastRefreshError != nil {
+		metadata.LastRefreshError = entry.lastRefreshError.Error()
 	}
 	if !lastAttempt.IsZero() {
 		metadata.LastRefreshAttempt = &lastAttempt

@@ -46,7 +46,6 @@ type Workspace struct {
 	Health   connectionHealthState `json:"health,omitempty"`
 	// DiscoveredAt is when the backend was last asked, absent when it never was.
 	DiscoveredAt *time.Time `json:"discoveredAt,omitempty"`
-	toolsAt      time.Time
 }
 
 // WorkspaceScope is one connection into a workspace: the database, index or
@@ -147,7 +146,7 @@ func buildWorkspaces(options buildWorkspacesOptions) []Workspace {
 			workspace.Host, workspace.Resolved = address.host, true
 		}
 		workspace.Stage = cmp.Or(workspace.Stage, strings.TrimSpace(connection.Properties[stageProperty]))
-		workspace.discovered(options.Known[connection.ID.String()])
+		workspace.discovered(options.Known[connection.ID.String()], address.key)
 		workspace.Health = betterHealth(workspace.Health, connection)
 		workspace.Scopes = append(workspace.Scopes, workspaceScope(connection, options.Problems))
 	}
@@ -163,21 +162,25 @@ func buildWorkspaces(options buildWorkspacesOptions) []Workspace {
 	return workspaces
 }
 
-// discovered folds in what one connection learned about the shared backend.
-func (w *Workspace) discovered(discovery workspaceDiscovery) {
-	if discovery.DiscoveredAt.IsZero() {
-		return
+// discovered folds in what one connection learned about the shared backend at
+// address. Each connection sees only the indexes it is allowed to, so the
+// workspace has what any of them found.
+func (w *Workspace) discovered(discovery workspaceDiscovery, address string) {
+	at := discovery.AddressAt
+	if tools, ok := discovery.toolsAt(address); ok {
+		if discovery.ToolsAt.After(at) {
+			at = discovery.ToolsAt
+		}
+		found := slices.Concat(tools, []string{"query"})
+		if w.ToolsDiscovered {
+			found = append(found, w.Tools...)
+		}
+		w.ToolsDiscovered = true
+		w.Tools = slices.DeleteFunc(slices.Clone(workspaceTools[w.Kind]), func(tool string) bool { return !slices.Contains(found, tool) })
 	}
-	if w.DiscoveredAt == nil || discovery.DiscoveredAt.After(*w.DiscoveredAt) {
-		w.DiscoveredAt = &discovery.DiscoveredAt
+	if !at.IsZero() && (w.DiscoveredAt == nil || at.After(*w.DiscoveredAt)) {
+		w.DiscoveredAt = &at
 	}
-	// Connections share the backend, so the newest answer replaces older ones.
-	if !discovery.ToolsKnown || !discovery.DiscoveredAt.After(w.toolsAt) {
-		return
-	}
-	found := slices.Concat(discovery.Tools, []string{"query"})
-	w.ToolsDiscovered, w.toolsAt = true, discovery.DiscoveredAt
-	w.Tools = slices.DeleteFunc(slices.Clone(workspaceTools[w.Kind]), func(tool string) bool { return !slices.Contains(found, tool) })
 }
 
 func workspaceScope(connection *models.Connection, problems map[string]string) WorkspaceScope {
@@ -397,19 +400,11 @@ func sqlServerInstance(raw string) string {
 		}
 		return strings.ToLower(strings.Trim(parsed.Path, "/"))
 	}
-	instance := ""
-	for part := range strings.SplitSeq(raw, ";") {
-		key, value, _ := strings.Cut(part, "=")
-		switch strings.ToLower(strings.TrimSpace(key)) {
-		case "port":
-			return ""
-		case "server", "data source", "address", "addr", "network address":
-			if _, name, named := strings.Cut(value, `\`); named && !strings.Contains(value, ",") {
-				instance = strings.ToLower(strings.TrimSpace(name))
-			}
-		}
+	_, instance, port := parseKeyValueDSN(raw)
+	if port != "" {
+		return ""
 	}
-	return instance
+	return strings.ToLower(instance)
 }
 
 func workloadAddress(parsed *url.URL, connection *models.Connection) (workspaceAddress, bool) {

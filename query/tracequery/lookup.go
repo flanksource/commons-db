@@ -177,6 +177,8 @@ func (s profileSource) options(r Request, siblings SpanFilter, lookup Lookup, as
 		}
 	}
 	columns, label, value := []string{}, func(value string) string { return value }, func(value string) string { return value }
+	// own are the spans with the attribute itself, whose resource's is not theirs.
+	var own layout.ValueSource
 	switch key := strings.TrimPrefix(lookup.Filter, attributePrefix); lookup.Filter {
 	case "services":
 		columns = append(columns, serviceColumn)
@@ -186,17 +188,23 @@ func (s profileSource) options(r Request, siblings SpanFilter, lookup Lookup, as
 		return s.attributeKeys(r, scope, lookup.Query)
 	case attributePrefix + key:
 		value = func(value string) string { return key + "=" + value }
-		if key == derivedServiceAttribute {
-			columns = append(columns, serviceColumn)
-			break
-		}
 		columns = s.attributeColumns(key)
 		if len(columns) == 0 {
 			return nil, fmt.Errorf("the index holds no attribute %q", key)
 		}
+		if own, err = s.definition.AttributeSource("attributes."+key, esdsl.OpExists); err != nil {
+			return nil, err
+		}
 	}
 	counts := map[string]int64{}
 	for _, column := range columns {
+		scope := scope
+		if !strings.HasPrefix(column, "attributes.") {
+			for _, holds := range own.Holds {
+				holds.Occur = esdsl.OccurMustNot
+				scope.Where = esdsl.AllOf(scope.Where, &holds)
+			}
+		}
 		found, _, err := s.values(spanLookup{column: column, from: r.From, until: r.Until, search: lookup.Query, limit: maxOptions, FilterValueScope: scope})
 		if err != nil {
 			return nil, err
@@ -213,10 +221,15 @@ func (s profileSource) options(r Request, siblings SpanFilter, lookup Lookup, as
 }
 
 // attributeColumns are where the values of an attribute are read from: the
-// scopes that map a field for it or have a nested list that would hold it.
+// scopes that map a field for it or have a nested list that would hold it. The
+// resource's service.name is the span's service.
 func (s profileSource) attributeColumns(key string) []string {
 	columns := []string{}
 	for _, scope := range []string{"attributes.", "resource."} {
+		if key == derivedServiceAttribute && scope == "resource." {
+			columns = append(columns, serviceColumn)
+			continue
+		}
 		_, mapped := s.definition.Fields[scope+key]
 		if mapped || slices.ContainsFunc(s.definition.Nested, func(list layout.NestedAttributes) bool { return list.Prefix == scope }) {
 			columns = append(columns, scope+key)

@@ -135,18 +135,8 @@ func serviceNameCondition(definition layout.Definition, op esdsl.Operator, value
 }
 
 // errorSpellings are the texts span normalization reads as a failed span, in
-// the cases they are written in: it ignores case, which a terms query cannot.
-var errorSpellings = func() []string {
-	spellings := []string{}
-	for _, text := range []string{"error", "true", "2"} {
-		for _, prefix := range []string{"", "status_code_"} {
-			lower := prefix + text
-			spellings = append(spellings, lower, strings.ToUpper(lower), strings.ToUpper(lower[:1])+lower[1:])
-		}
-	}
-	slices.Sort(spellings)
-	return slices.Compact(spellings)
-}()
+// any case.
+var errorSpellings = []string{"2", "error", "status_code_2", "status_code_error", "status_code_true", "true"}
 
 // errorCondition is a failed span: one the first of its status field and the
 // two tags the status is otherwise normalized from says failed.
@@ -175,7 +165,7 @@ func errorCondition(definition layout.Definition) (esdsl.Condition, error) {
 	if !slices.ContainsFunc(sources, func(source layout.ValueSource) bool { return len(source.Matches) > 0 }) {
 		return esdsl.Condition{}, fmt.Errorf("the index holds no span status to filter on")
 	}
-	return layout.FirstOf(sources...), nil
+	return definition.IgnoringCase(layout.FirstOf(sources...)), nil
 }
 
 func durationCondition(definition layout.Definition, f SpanFilter) (esdsl.Condition, error) {

@@ -52,6 +52,41 @@ var _ = ginkgo.Describe("Connection Tests", func() {
 			Expect(ctx.ConnectionCacheIdentity("connection://spans")).NotTo(Equal(original))
 		})
 
+		ginkgo.DescribeTable("follows an opentelemetry connection to what its reference resolves to", func(property, secret string) {
+			envCache.Flush()
+			search := &models.Connection{ID: uuid.New(), Name: "search", Type: models.ConnectionTypeOpenSearch, URL: "https://one.example.com"}
+			ctx := cacheTestContext("https://cluster", "principal", secret, "").WithConnectionResolver(func(_ Context, reference string) (*models.Connection, error) {
+				return map[string]*models.Connection{
+					"connection://spans": {
+						Name: "spans", Namespace: "prod", Type: models.ConnectionTypeOpenTelemetry, Properties: map[string]string{"connection": property},
+					},
+					"connection://search": search,
+				}[reference], nil
+			})
+			original, err := ctx.ConnectionCacheIdentity("connection://spans")
+			Expect(err).NotTo(HaveOccurred())
+			search.URL = "https://two.example.com"
+			Expect(ctx.ConnectionCacheIdentity("connection://spans")).NotTo(Equal(original))
+		},
+			ginkgo.Entry("a secret", "secret://database/password", " connection://search\n"),
+			ginkgo.Entry("a bare name", "search", ""),
+		)
+
+		ginkgo.It("tells apart the inline URLs an opentelemetry connection names, without retaining them", func() {
+			identity := func(nested string) string {
+				ctx := NewContext(context.Background()).WithConnectionResolver(func(Context, string) (*models.Connection, error) {
+					return &models.Connection{Name: "spans", Type: models.ConnectionTypeOpenTelemetry, Properties: map[string]string{"connection": nested}}, nil
+				}).WithConnectionCacheScope("test")
+				identity, err := ctx.ConnectionCacheIdentity("connection://spans")
+				Expect(err).NotTo(HaveOccurred())
+				return identity
+			}
+			one := identity("opensearch://user:sensitive@one.example.com")
+			Expect(one).NotTo(ContainSubstring("sensitive"))
+			Expect(identity("opensearch://user:sensitive@one.example.com")).To(Equal(one))
+			Expect(identity("opensearch://user:sensitive@two.example.com")).NotTo(Equal(one))
+		})
+
 		ginkgo.It("hashes inline credentials instead of retaining them in the key", func() {
 			identity, err := NewContext(context.Background()).ConnectionCacheIdentity(
 				"postgres://user:sensitive-password@example.invalid/app",

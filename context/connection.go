@@ -146,17 +146,43 @@ func (ctx Context) ConnectionCacheIdentity(connectionString string) (string, err
 	identity := fmt.Sprintf("%s:connection:%s:%d", scope, connection.ID, connection.UpdatedAt.UnixNano())
 	// An opentelemetry connection reads what the one it names reaches, which can
 	// be edited without it.
-	if nested := strings.TrimSpace(connection.Properties["connection"]); connection.Type == models.ConnectionTypeOpenTelemetry && nested != "" {
-		backend, err := FindConnectionByURL(ctx, nested)
+	if connection.Type == models.ConnectionTypeOpenTelemetry && connection.Properties["connection"] != "" {
+		backend, err := namedBackend(ctx, connection)
 		if err != nil {
 			return "", fmt.Errorf("resolve connection cache identity: %w", err)
-		}
-		if backend == nil {
-			return "", fmt.Errorf("connection %q not found", nested)
 		}
 		identity += ":" + ConnectionFingerprint(*backend)
 	}
 	return identity, nil
+}
+
+// namedBackend is the connection an opentelemetry one names, found as
+// HydrateConnection and HydrateConnectionByURL find it but not hydrated. An
+// inline URL is a connection with nothing but that URL.
+func namedBackend(ctx Context, connection *models.Connection) (*models.Connection, error) {
+	cluster, err := ctx.WithConnectionKubernetes(connection)
+	if err != nil {
+		return nil, err
+	}
+	property := connection.Properties["connection"]
+	reference, err := GetEnvStringFromCache(cluster, property, connection.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	reference = strings.TrimSpace(reference)
+	if !IsValidConnectionURL(reference) {
+		if resolver := ctx.connectionResolver(); resolver != nil && !strings.Contains(reference, "://") {
+			if backend, err := resolver(ctx, "connection://"+reference); err != nil || backend != nil {
+				return backend, err
+			}
+		}
+		return &models.Connection{URL: reference}, nil
+	}
+	backend, err := FindConnectionByURL(ctx, reference)
+	if err == nil && backend == nil {
+		return nil, fmt.Errorf("connection %q not found", property)
+	}
+	return backend, err
 }
 
 // fingerprintKey keys the hashes of connection details, some of which can hold

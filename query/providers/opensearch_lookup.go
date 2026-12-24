@@ -3,6 +3,7 @@ package providers
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -127,7 +128,8 @@ func (s *openSearchValuesSource) scope(lookup query.FilterValueSearch, options O
 }
 
 // lookupCanonicalFilterValues lists the values of a canonical field. An index
-// may hold an attribute both in a field and in a nested list; it lists both.
+// may hold an attribute both in a field and in a nested list; it lists both,
+// the list only for documents without the field, which is read first.
 func lookupCanonicalFilterValues(ctx context.Context, searcher *opensearch.Searcher, source openSearchValuesSource, lookup query.FilterValueSearch, resolved *layout.Definition) ([]query.FilterOption, *query.Total, error) {
 	options, total, err := lookupCanonicalField(ctx, searcher, source, lookup, resolved)
 	if _, mapped := resolved.Fields[lookup.Binding.Field]; err != nil || !mapped {
@@ -139,23 +141,42 @@ func lookupCanonicalFilterValues(ctx context.Context, searcher *opensearch.Searc
 	}
 	for _, target := range targets {
 		if target.Nested == "" {
+			source = source.without(target.Field)
 			continue
 		}
 		listed := lookup
 		listed.Binding.Field, listed.Binding.Nested, listed.Binding.Where = target.Field, target.Nested, target.Where
-		more, _, err := lookupOpenSearchFilterValues(ctx, searcher, source, listed)
+		more, listedTotal, err := lookupOpenSearchFilterValues(ctx, searcher, source, listed)
 		if err != nil {
 			return nil, nil, err
 		}
-		options = mergeFilterOptions(options, more, lookup.Limit)
-		total = &query.Total{Value: int64(len(options))}
+		options = mergeFilterOptions(options, more)
+		// How many values the two share is unknown past the limit, so this is the
+		// fewest there can be.
+		total = &query.Total{Value: max(total.Value, listedTotal.Value, int64(len(options)))}
+		if lookup.Limit > 0 && len(options) > lookup.Limit {
+			options = options[:lookup.Limit]
+		}
 	}
 	return options, total, nil
 }
 
-// mergeFilterOptions adds the counts of the values in both lists and keeps the
-// limit most frequent.
-func mergeFilterOptions(first, second []query.FilterOption, limit int) []query.FilterOption {
+// without is s narrowed to the documents that have no field.
+func (s openSearchValuesSource) without(field string) openSearchValuesSource {
+	narrowed := map[string]any{"must_not": []any{map[string]any{"exists": map[string]any{"field": field}}}}
+	if existing, ok := s.Body["query"]; ok {
+		narrowed["filter"] = []any{existing}
+	}
+	body := map[string]any{}
+	maps.Copy(body, s.Body)
+	body["query"] = map[string]any{"bool": narrowed}
+	s.Body = body
+	return s
+}
+
+// mergeFilterOptions adds the counts of the values in both lists, most frequent
+// first.
+func mergeFilterOptions(first, second []query.FilterOption) []query.FilterOption {
 	merged := slices.Clone(first)
 	for _, option := range second {
 		if at := slices.IndexFunc(merged, func(known query.FilterOption) bool { return known.Value == option.Value }); at >= 0 {
@@ -165,9 +186,6 @@ func mergeFilterOptions(first, second []query.FilterOption, limit int) []query.F
 		}
 	}
 	slices.SortStableFunc(merged, func(a, b query.FilterOption) int { return cmp.Compare(b.Count, a.Count) })
-	if limit > 0 && len(merged) > limit {
-		merged = merged[:limit]
-	}
 	return merged
 }
 

@@ -76,6 +76,24 @@ var _ = Describe("a cache that keeps values by what they cost", func() {
 		Expect(get(ctx, 0).LoadMS).To(Equal(int64(2000)))
 	})
 
+	It("waits before it loads a value too old to serve again, once a load failed", func(ctx SpecContext) {
+		get(ctx, time.Second)
+		clock.Advance(3 * time.Hour)
+		busy, attempts := errors.New("busy"), 0
+		fail := func() error {
+			_, err := memo.Get(ctx, inspection.GetOptions[string]{Key: key, Load: func(context.Context) (string, error) {
+				attempts++
+				return "", busy
+			}})
+			return err
+		}
+		Expect(fail()).To(MatchError(busy))
+		Expect(fail()).To(MatchError(busy))
+		Expect(attempts).To(Equal(1))
+		clock.Advance(5 * time.Minute)
+		Expect(get(ctx, 0).State).To(Equal(inspection.CacheStateFresh))
+	})
+
 	It("serves a stale value while it reloads, but makes the reader of a much older one wait", func(ctx SpecContext) {
 		get(ctx, time.Second)
 		clock.Advance(2 * time.Minute)
