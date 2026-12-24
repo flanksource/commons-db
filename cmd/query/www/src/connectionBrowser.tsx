@@ -145,33 +145,16 @@ function ConnectionBrowserBody({
   >({});
   const [selectedQuery, setSelectedQuery] = useState<string>();
   const { activeTab, tabs, selectTab } = useConnectionTools(descriptor.provider);
-  const profileOptions = useMemo(
-    () => connectionProfileTargetOptions(descriptor, selectedOptions),
-    [descriptor, selectedOptions],
-  );
-  const hasTraceTab = descriptor.provider === "sqlserver";
-  const profileQuery = selectedQuery ?? descriptor.defaultQuery;
-  const profileAction =
-    descriptor.provider && renderProfileAction
-      ? renderProfileAction({
-          connectionName,
-          providerType: descriptor.provider,
-          ...(profileOptions ? { providerOptions: profileOptions } : {}),
-          ...(profileQuery ? { profileQuery } : {}),
-        })
-      : null;
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      {profileAction ? (
-        <div className="flex flex-wrap items-center gap-2">{profileAction}</div>
-      ) : null}
-      {tabs.length > 1 ? (
-        <ConnectionToolTabs
-          activeTab={activeTab}
-          tabs={tabs}
-          onSelect={selectTab}
-        />
-      ) : null}
+      <ConnectionProfileAction
+        connectionName={connectionName}
+        descriptor={descriptor}
+        selectedOptions={selectedOptions}
+        query={selectedQuery ?? descriptor.defaultQuery}
+        render={renderProfileAction}
+      />
+      <ConnectionToolTabs activeTab={activeTab} tabs={tabs} onSelect={selectTab} />
       {activeTab === "logs" ? (
         <ConnectionLogs connection={{ name: connectionName, namespace }} {...logs} />
       ) : null}
@@ -188,20 +171,45 @@ function ConnectionBrowserBody({
         />
       </div>
       {activeTab === "traces" && <ConnectionOtel id={id} name={connectionName} />}
-      {hasTraceTab ? (
+      {tabs.includes("trace") ? (
         <div hidden={activeTab !== "trace"}>
-          <ConnectionTrace
-            id={id}
-            defaultDatabase={
-              typeof descriptor.initialOptions?.database === "string"
-                ? descriptor.initialOptions.database
-                : undefined
-            }
-          />
+          <ConnectionTrace id={id} defaultDatabase={initialDatabase(descriptor)} />
         </div>
       ) : null}
     </div>
   );
+}
+
+function initialDatabase({ initialOptions }: BrowserDescriptor): string | undefined {
+  const database = initialOptions?.database;
+  return typeof database === "string" ? database : undefined;
+}
+
+function ConnectionProfileAction({
+  connectionName,
+  descriptor,
+  selectedOptions,
+  query,
+  render,
+}: {
+  connectionName: string;
+  descriptor: BrowserDescriptor;
+  selectedOptions: Record<string, unknown>;
+  query: string | undefined;
+  render: ConnectionProfileActionRenderer | undefined;
+}) {
+  const providerOptions = useMemo(
+    () => connectionProfileTargetOptions(descriptor, selectedOptions),
+    [descriptor, selectedOptions],
+  );
+  if (!descriptor.provider || !render) return null;
+  const action = render({
+    connectionName,
+    providerType: descriptor.provider,
+    ...(providerOptions ? { providerOptions } : {}),
+    ...(query ? { profileQuery: query } : {}),
+  });
+  return action ? <div className="flex flex-wrap items-center gap-2">{action}</div> : null;
 }
 
 function ConnectionToolTabs({
@@ -213,6 +221,7 @@ function ConnectionToolTabs({
   tabs: readonly BrowserTab[];
   onSelect: (tab: BrowserTab) => void;
 }) {
+  if (tabs.length < 2) return null;
   return (
     <div
       className="flex gap-1 border-b"

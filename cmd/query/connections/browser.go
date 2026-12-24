@@ -316,7 +316,7 @@ func withBrowserConnection(ctx dbcontext.Context, conn *models.Connection) dbcon
 // openSearchDirect reports whether a searcher is built straight from this
 // connection. Elasticsearch is included because logs/opensearch speaks both
 // wire protocols; OpenTelemetry is not, because it resolves a nested connection
-// first — see inspectionOpenSearchSearcher.
+// first — see resolveOpenSearchConnection.
 func openSearchDirect(connType string) bool {
 	return connType == models.ConnectionTypeOpenSearch || connType == models.ConnectionTypeElasticSearch
 }

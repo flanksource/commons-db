@@ -136,10 +136,8 @@ var _ = Describe("the per-run __connection override", func() {
 		})
 	})
 
-	// The opentelemetry provider reads spans straight from an OpenSearch
-	// connection, or from the one an opentelemetry connection nests; an
-	// Elasticsearch connection it would hand to the opentelemetry wrapper, which
-	// cannot read it.
+	// The opentelemetry provider reads spans straight from an OpenSearch or
+	// Elasticsearch connection, or from the one an opentelemetry connection nests.
 	Describe("for an opentelemetry profile", func() {
 		spans := query.Profile{Name: "spans", Provider: query.ProviderConfig{Type: "opentelemetry"}}
 
@@ -151,12 +149,13 @@ var _ = Describe("the per-run __connection override", func() {
 			},
 			Entry("an opentelemetry connection", "connection://traces"),
 			Entry("an OpenSearch connection holding the spans itself", "connection://opensearch/OS"),
+			Entry("an Elasticsearch connection holding the spans itself", "connection://es"),
 		)
 
-		It("refuses an Elasticsearch connection", func() {
-			_, err := OverrideConnection(ctx, spans, "connection://es")
+		It("refuses a connection that holds no spans", func() {
+			_, err := OverrideConnection(ctx, spans, "connection://gavel")
 			Expect(err).To(MatchError(ContainSubstring(
-				`has type "elasticsearch"; provider "opentelemetry" needs one of [opentelemetry opensearch]`)))
+				`has type "postgres"; provider "opentelemetry" needs one of [opentelemetry opensearch elasticsearch]`)))
 		})
 	})
 })

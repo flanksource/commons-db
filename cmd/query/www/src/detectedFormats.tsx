@@ -12,8 +12,6 @@ import {
 import { DetectedFormatsList } from "./detectedFormatsList";
 import { connectionReference } from "./profileConnectionFilter";
 
-const DEFAULT_TRACE_INDEX = "otel-traces-*";
-
 /**
  * The connection page's list of the log and trace formats the cluster holds. It
  * only offers: nothing is switched or saved until the reader asks.
@@ -91,28 +89,20 @@ export function TraceFormatsOffer({
   onSaved,
 }: {
   id: string;
-  /** The index the address names; unset when the connection's own was searched. */
-  index: string | undefined;
+  /** The index the server searched and did not find. */
+  index: string;
   onUseNow: (format: DetectedFormat) => void;
   onSaved: () => void;
 }) {
   const formats = useDetectedFormats(id);
   const connection = useFormatsConnection(id);
   const save = useSaveFormat(id, onSaved);
-
-  if (connection.isPending) return <p role="status">Reading the connection…</p>;
-  const searched = index || connection.data?.properties?.index || DEFAULT_TRACE_INDEX;
-  const missing = (
-    <>
-      No traces at <code>{searched}</code>.
-    </>
-  );
   const traces = formats.data?.formats.filter((format) => format.signal === "traces");
 
   return (
     <div className="space-y-2">
       <p className="text-sm">
-        {missing}
+        No traces at <code>{index}</code>.
         {traces?.length ? " This cluster has:" : null}
         {traces?.length === 0 ? " No known span format was found on this cluster." : null}
       </p>

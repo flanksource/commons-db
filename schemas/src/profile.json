@@ -1466,7 +1466,8 @@
                 ],
                 "opentelemetry": [
                   "opentelemetry",
-                  "opensearch"
+                  "opensearch",
+                  "elasticsearch"
                 ],
                 "postgres": [
                   "postgres"

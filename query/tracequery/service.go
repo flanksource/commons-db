@@ -6,7 +6,6 @@ import (
 	"time"
 
 	dbcontext "github.com/flanksource/commons-db/context"
-	"github.com/flanksource/commons-db/models"
 )
 
 const (
@@ -34,7 +33,7 @@ func (s Service) Sources() ([]Source, error) {
 		return nil, err
 	}
 	for _, c := range connections {
-		if c.Type == models.ConnectionTypeOpenTelemetry || c.Type == models.ConnectionTypeOpenSearch {
+		if holdsSpans(c.Type) {
 			name := c.Name
 			if c.Namespace != "" {
 				name = c.Namespace + "/" + name

@@ -3,7 +3,6 @@ package opensearchinspect
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -29,8 +28,12 @@ type LatestIndex struct {
 	Created time.Time `json:"created"`
 }
 
-// ErrNoIndex reports a target no index is behind.
-var ErrNoIndex = errors.New("no OpenSearch index matches")
+// NoIndexError reports a target no index is behind.
+type NoIndexError struct{ Pattern string }
+
+func (e NoIndexError) Error() string {
+	return fmt.Sprintf("no OpenSearch index matches %q", e.Pattern)
+}
 
 // clock is the inspection caches' time source.
 var clock = time.Now
@@ -110,7 +113,7 @@ func (i *Inspector) loadLatestIndex(ctx context.Context, pattern string) (Latest
 		}
 	}
 	if latest.Index == "" {
-		return LatestIndex{}, fmt.Errorf("%w %q", ErrNoIndex, pattern)
+		return LatestIndex{}, NoIndexError{Pattern: pattern}
 	}
 	return latest, nil
 }

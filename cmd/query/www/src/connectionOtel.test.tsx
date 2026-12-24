@@ -43,7 +43,7 @@ it("searches every trace when the address sets no span-count floor", async () =>
 });
 
 describe("when the searched trace index does not exist", () => {
-  const missing = { code: "trace_index_not_found", message: 'no OpenSearch index matches "otel-traces-*"' };
+  const missing = (index: string) => ({ code: "trace_index_not_found", message: `no OpenSearch index matches "${index}"`, context: { index } });
   const empty = { traces: [], total: 0, services: [], attributes: [], rootOperations: [] };
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -51,7 +51,7 @@ describe("when the searched trace index does not exist", () => {
     formats?: unknown;
     connection?: Record<string, unknown>;
     search?: () => Response;
-    save?: () => Response;
+    save?: () => Response | Promise<Response>;
   };
 
   async function render({ formats = { formats: [jaeger, kubernetesLogs, dataPrepper] }, connection = {}, search, save }: Server = {}) {
@@ -63,13 +63,13 @@ describe("when the searched trace index does not exist", () => {
       if (init?.method === "PUT") {
         const body = JSON.parse(String(init.body)) as { properties: { index: string } };
         saved.push({ url, body });
-        const response = save?.() ?? json({});
+        const response = (await save?.()) ?? json({});
         if (response.ok) index = body.properties.index;
         return response;
       }
       if (pathname.endsWith("/browser/formats")) return json(formats);
       if (pathname.endsWith("/browser/traces"))
-        return search?.() ?? (searchParams.get("index") || index ? json(empty) : json(missing, 404));
+        return search?.() ?? (searchParams.get("index") || index ? json(empty) : json(missing("otel-traces-*"), 404));
       return json({ id: "search", name: "Search", ...connection });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -104,9 +104,44 @@ describe("when the searched trace index does not exist", () => {
     expect(buttons("Retry")).toHaveLength(0);
   });
 
-  it("names the index the connection is set to when that is the missing one", async () => {
-    await render({ connection: { properties: { index: "gone-*" } } });
+  it("names the index the server searched, which only it can resolve through a nested connection", async () => {
+    await render({ connection: { properties: { connection: "connection://nested" } }, search: () => json(missing("gone-*"), 404) });
     await vi.waitFor(() => expect(container.textContent).toContain("No traces at gone-*. This cluster has:"));
+  });
+
+  describe("a save that finishes late", () => {
+    const delayedSave = () => {
+      let finish!: () => void;
+      const response = new Promise<Response>(resolve => { finish = () => resolve(json({})); });
+      return { finish: () => act(async () => { finish(); await new Promise(resolve => setTimeout(resolve, 20)); }), save: () => response };
+    };
+
+    it("keeps the format the reader picked in the meantime", async () => {
+      const { finish, save } = delayedSave();
+      const { saved, searches } = await render({ save });
+      await vi.waitFor(() => expect(buttons("Save to connection")).toHaveLength(2));
+      await press(row("otel-v1-apm-span-*"), "Save to connection");
+      await press(row("jaeger-span-*"), "Use now");
+      await vi.waitFor(() => expect(container.textContent).not.toContain("This cluster has:"));
+      const before = searches().length;
+      await finish();
+      expect(saved).toHaveLength(1);
+      const address = new URLSearchParams(window.location.search);
+      expect([address.get("index"), address.get("format")]).toEqual(["jaeger-span-*", "jaeger"]);
+      expect(searches()).toHaveLength(before);
+    });
+
+    it("leaves the address alone once the tab is closed", async () => {
+      const { finish, save } = delayedSave();
+      const { saved } = await render({ save });
+      await vi.waitFor(() => expect(buttons("Save to connection")).toHaveLength(2));
+      await press(row("jaeger-span-*"), "Save to connection");
+      await act(async () => root.render(null));
+      window.history.replaceState(null, "", "/connection/search?tab=browser");
+      await finish();
+      expect(saved).toHaveLength(1);
+      expect(window.location.search).toBe("?tab=browser");
+    });
   });
 
   it("offers only Use now on a read-only connection", async () => {

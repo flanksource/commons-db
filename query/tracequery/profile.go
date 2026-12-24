@@ -32,13 +32,22 @@ type profileSource struct {
 	traceIDField, spanIDField string
 }
 
+// holdsSpans reports whether the opentelemetry provider reads a connection type.
+func holdsSpans(connectionType string) bool {
+	switch connectionType {
+	case models.ConnectionTypeOpenTelemetry, models.ConnectionTypeOpenSearch, models.ConnectionTypeElasticSearch:
+		return true
+	}
+	return false
+}
+
 // ConnectionProfile is the profile of every span in the index of c, which
 // reference names and r may point at another index or format.
 func ConnectionProfile(c *models.Connection, r Request) (query.Profile, error) {
 	if c == nil {
 		return query.Profile{}, fmt.Errorf("source connection %q is required", r.Source)
 	}
-	if c.Type != models.ConnectionTypeOpenSearch && c.Type != models.ConnectionTypeOpenTelemetry {
+	if !holdsSpans(c.Type) {
 		return query.Profile{}, fmt.Errorf("source %q has unsupported type %q", r.Source, c.Type)
 	}
 	options := map[string]any{}

@@ -288,16 +288,16 @@ func openTelemetrySearchClient(ctx context.Context, req query.ProviderRequest) (
 	// The request's options win, then the opentelemetry connection's own
 	// properties, then those of the OpenSearch connection it wraps.
 	if req.Options["index"] == nil {
-		options.Index = connectionProperty("index", outer, nested)
+		options.Index = ConnectionProperty("index", outer, nested)
 	}
 	if req.Options["format"] == nil {
-		options.Format = connectionProperty("format", outer, nested)
+		options.Format = ConnectionProperty("format", outer, nested)
 		if err := options.Validate(); err != nil {
 			return openTelemetryRuntime{}, fmt.Errorf("connection %q: %w", req.Connection, err)
 		}
 	}
 	options.withDefaults()
-	spanLayout := connectionProperty("span_layout", outer, nested)
+	spanLayout := ConnectionProperty("span_layout", outer, nested)
 	options.Layout, err = resolveSpanLayout(ctx, runtime.searcher, options.Index, req, spanLayout)
 	if err != nil {
 		return openTelemetryRuntime{}, err
@@ -305,9 +305,9 @@ func openTelemetrySearchClient(ctx context.Context, req query.ProviderRequest) (
 	return openTelemetryRuntime{searcher: runtime.searcher, sampler: runtime.sampler, options: options, paging: policy.mode, threshold: policy.threshold, spanLayout: spanLayout}, nil
 }
 
-// openTelemetryConnections hydrates reference and the OpenSearch connection
-// holding its spans: the nested one an opentelemetry connection names, or the
-// connection itself when it is OpenSearch.
+// openTelemetryConnections hydrates reference and the search connection holding
+// its spans: the nested one an opentelemetry connection names, or the connection
+// itself when it is OpenSearch or Elasticsearch.
 func openTelemetryConnections(ctx context.Context, reference string) (outer, nested *models.Connection, err error) {
 	outer, err = ctx.HydrateConnectionByURL(reference)
 	if err != nil {
@@ -316,7 +316,7 @@ func openTelemetryConnections(ctx context.Context, reference string) (outer, nes
 	if outer == nil {
 		return nil, nil, fmt.Errorf("trace connection %q not found", reference)
 	}
-	if outer.Type == models.ConnectionTypeOpenSearch {
+	if outer.Type == models.ConnectionTypeOpenSearch || outer.Type == models.ConnectionTypeElasticSearch {
 		return outer, outer, nil
 	}
 	wrapper, err := dbconnection.NewOpenTelemetry(outer)
@@ -327,7 +327,9 @@ func openTelemetryConnections(ctx context.Context, reference string) (outer, nes
 	return outer, nested, err
 }
 
-func connectionProperty(key string, outer, nested *models.Connection) string {
+// ConnectionProperty is a trace connection's own property, else that of the
+// connection holding its spans.
+func ConnectionProperty(key string, outer, nested *models.Connection) string {
 	if value := outer.Properties[key]; value != "" {
 		return value
 	}
@@ -337,7 +339,8 @@ func connectionProperty(key string, outer, nested *models.Connection) string {
 // SpanLayoutRequest names the index whose span layout is resolved: the one an
 // opentelemetry read of Connection with Options would search.
 type SpanLayoutRequest struct {
-	// Connection is an opentelemetry or opensearch connection reference.
+	// Connection is an opentelemetry, opensearch or elasticsearch connection
+	// reference.
 	Connection string
 	// Options are the opentelemetry provider's options; their index wins over
 	// the connection's.
