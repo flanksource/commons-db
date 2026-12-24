@@ -15,7 +15,8 @@ type PullRequestCommentEdit struct {
 	Body string
 }
 
-// PullRequestCommentEditor rewrites a comment. Providers refuse another author's with an APIError.
+// PullRequestCommentEditor rewrites a comment. The provider's permissions decide whether another
+// author's may be edited (GitHub and GitLab let privileged users); a refusal is an APIError.
 type PullRequestCommentEditor interface {
 	EditPullRequestComment(ctx context.Context, repo RepoURL, number int, edit PullRequestCommentEdit) error
 }

@@ -38,7 +38,7 @@ type Provider struct {
 	Review     map[int]git.PullRequestReview
 	ChecksFunc func(git.PullRequest) ([]git.PullRequestCheck, error)
 
-	ListErr, GetErr, ActivityErr, ReviewErr, LabelsErr, StatusErr, CommentErr error
+	ListErr, GetErr, ActivityErr, ReviewErr, LabelsErr, StatusErr, PullStatusErr, CommentErr error
 
 	Lists    []git.ListPullRequestsOptions
 	Gets     []int
@@ -222,7 +222,7 @@ func (p *Provider) SetPullRequestCheck(_ context.Context, _ git.RepoURL, options
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.PullStatuses = append(p.PullStatuses, options)
-	return git.PullRequestCheckResult{ID: int64(len(p.PullStatuses))}, p.StatusErr
+	return git.PullRequestCheckResult{ID: int64(len(p.PullStatuses))}, p.PullStatusErr
 }
 
 func (p *Provider) CommentPullRequest(_ context.Context, _ git.RepoURL, number int, body string) (string, error) {
