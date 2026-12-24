@@ -160,6 +160,27 @@ var _ = Describe("latest index inspection", func() {
 		Expect(cluster.paths()).To(Equal([]string{"/_cat/indices/spans-*"}))
 	})
 
+	DescribeTable("reports a concrete index the cluster rejects", func(status int, errorType string, missing bool) {
+		cluster := &fakeCluster{fieldCaps: func(w http.ResponseWriter, _ int) {
+			w.WriteHeader(status)
+			_, _ = fmt.Fprintf(w, `{"error":{"root_cause":[{"type":%[1]q,"reason":"rejected [spans-1]"}],"type":%[1]q,"reason":"rejected [spans-1]"},"status":%[2]d}`, errorType, status)
+		}}
+		server, client := startCluster(cluster)
+		inspector, err := New(client, Options{CacheKey: "rejected:" + server.URL})
+		Expect(err).NotTo(HaveOccurred())
+
+		_, err = inspector.Fields(context.Background(), timeFieldRequest(Target{Name: "spans-1", Kind: "index"}))
+		if missing {
+			Expect(err).To(MatchError(NoIndexError{Pattern: "spans-1"}))
+			return
+		}
+		Expect(err).To(MatchError(ContainSubstring(errorType)))
+		Expect(errors.As(err, new(NoIndexError))).To(BeFalse())
+	},
+		Entry("as missing when it does not exist", http.StatusNotFound, "index_not_found_exception", true),
+		Entry("with the cluster's own error otherwise", http.StatusForbidden, "security_exception", false),
+	)
+
 	It("reuses one inspection within the TTL and resolves the newest index again after it", func() {
 		cluster := &fakeCluster{indices: []catIndex{{name: "spans-2026-11-29", created: 1_000}}}
 		server, client := startCluster(cluster)
