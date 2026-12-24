@@ -28,7 +28,7 @@ require (
 	github.com/emersion/go-smtp v0.25.0
 	github.com/exaring/otelpgx v0.11.1
 	github.com/fergusstrange/embedded-postgres v1.34.0
-	github.com/flanksource/clicky v1.21.139-0.20261224063640-2a2d4c80327b
+	github.com/flanksource/clicky v1.21.139
 	github.com/flanksource/commons v1.65.0
 	github.com/flanksource/deps v1.0.53
 	github.com/flanksource/deps/start v1.0.53
