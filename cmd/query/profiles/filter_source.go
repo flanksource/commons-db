@@ -30,17 +30,22 @@ func (source profileFilterSource) CountedOptions(fc entity.FilterContext, search
 	if err != nil {
 		return entity.FilterOptions{}, err
 	}
-	input := filterLookupParams(resolved.Profile, fc.Params)
-	release, err := source.service.prepareRead(fc.Ctx(), resolved.Profile, input)
+	queryContext := source.service.queryContext(fc.Ctx(), store)
+	profile, err := lookupConnection(queryContext, resolved.Profile)
+	if err != nil {
+		return entity.FilterOptions{}, err
+	}
+	input := filterLookupParams(profile, fc.Params)
+	release, err := source.service.prepareRead(fc.Ctx(), profile, input)
 	if err != nil {
 		return entity.FilterOptions{}, prepareStatusError(err)
 	}
 	defer release()
 
 	options, total, err := query.LookupFilterValues(
-		source.service.queryContext(fc.Ctx(), store),
+		queryContext,
 		query.FilterValueLookupRequest{
-			Profile: resolved.Profile, Input: input,
+			Profile: profile, Input: input,
 			Key: source.key, Search: search, Limit: limit,
 		},
 	)
