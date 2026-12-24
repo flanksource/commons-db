@@ -82,10 +82,10 @@ type jaegerIndex struct {
 	countTakes time.Duration
 	// resultWindow is the most hits a request may ask for, when positive.
 	resultWindow int
-	mapping    map[string]string
-	docs       []map[string]any
-	mu         sync.Mutex
-	queries    []any
+	mapping      map[string]string
+	docs         []map[string]any
+	mu           sync.Mutex
+	queries      []any
 	// reads are the queries among them that returned span documents.
 	reads []any
 	// delay holds every answer back; failedShards is reported in each.

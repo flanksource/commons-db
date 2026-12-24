@@ -1,6 +1,8 @@
 package context
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -157,14 +159,21 @@ func (ctx Context) ConnectionCacheIdentity(connectionString string) (string, err
 	return identity, nil
 }
 
-// ConnectionFingerprint identifies what a connection reaches and as whom. It
-// leaves the password and certificate out: UpdatedAt says when those changed.
+// fingerprintKey keys the hashes of connection details, some of which can hold
+// a credential, so that one cannot be guessed from its hash.
+var fingerprintKey = []byte(rand.Text())
+
+// ConnectionFingerprint identifies what a connection reaches and as whom, for
+// the life of this process. It leaves the password and certificate out:
+// UpdatedAt says when those changed.
 func ConnectionFingerprint(connection models.Connection) string {
 	encoded, err := json.Marshal([]any{connection.ID, connection.Type, connection.URL, connection.Username, connection.Properties, connection.InsecureTLS, connection.UpdatedAt})
 	if err != nil {
 		panic(fmt.Sprintf("encode connection fingerprint: %v", err))
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(encoded))
+	digest := hmac.New(sha256.New, fingerprintKey)
+	_, _ = digest.Write(encoded)
+	return fmt.Sprintf("%x", digest.Sum(nil))
 }
 
 // FindConnectionByURL retrieves a connection from the given connection string.
