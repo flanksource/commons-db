@@ -1,0 +1,289 @@
+import {
+  Button,
+  DropdownMenu,
+  EntitySurface,
+  Select,
+  Workspace as WorkspaceLayout,
+  useRouter,
+  type OperationsApiClient,
+  type ResultRenderer,
+} from "@flanksource/clicky-ui";
+import type { ConnectionProfileActionRenderer } from "@flanksource/clicky-ui/profiles";
+import { UiDatabase } from "@flanksource/clicky-ui/icons";
+import { useMemo } from "react";
+import { ConnectionBrowser } from "./connectionBrowser";
+import { useConnectionRows } from "./connectionRowsQuery";
+import type { BrowserTab } from "./connectionTools";
+import { DetectedFormats } from "./detectedFormats";
+import { useProfiles } from "./profilesQuery";
+import type { ProfileDocument } from "./reconcileModel";
+import { SourceBreadcrumb } from "./sourceBreadcrumb";
+import { CONNECTION_OVERRIDE_PARAM } from "./surfaceLockedValues";
+import {
+  compatibleViews,
+  logsView,
+  needsDiscovery,
+  scopeNoun,
+  scopeOptions,
+  sourceHref,
+  sourceRoute,
+  toolLabel,
+  viewsByConnection,
+  workspaceOf,
+  workspaceViews,
+  type SavedView,
+  type Workspace,
+  type WorkspaceScope,
+  type WorkspaceTool,
+} from "./workspacesModel";
+import { useDiscoverWorkspaces, useWorkspaces } from "./workspacesQuery";
+import { toolKey, viewKey, WorkspacesTree } from "./workspacesTree";
+
+/** How the page renders what it embeds: the explorer's own views. */
+export type SourceRendering = {
+  client: OperationsApiClient;
+  resultRenderer: ResultRenderer;
+  paginationMode: (surfaceKey: string) => "paged" | undefined;
+  renderProfileAction: ConnectionProfileActionRenderer;
+};
+
+/** Every server and cluster by host name, with its tools and saved views. */
+export function WorkspacesPage(rendering: SourceRendering) {
+  const { pathname, navigate } = useRouter();
+  const workspaces = useWorkspaces();
+  const discover = useDiscoverWorkspaces();
+  const { data: profiles = [] } = useProfiles();
+  const { data: connections = [] } = useConnectionRows();
+  const views = useMemo(() => viewsByConnection(profiles, connections), [profiles, connections]);
+  const pending = useMemo(
+    () => new Set(discover.isPending ? discover.variables.ids : []),
+    [discover.isPending, discover.variables],
+  );
+  const all = workspaces.data ?? [];
+  const route = sourceRoute(pathname);
+  const workspace = route && workspaceOf(all, route.connectionId);
+  const scope = workspace?.scopes.find((item) => item.connectionId === route!.connectionId);
+  const openView =
+    route && "view" in route && scope
+      ? compatibleViews(profiles, scope).find((view) => view.surfaceKey === route.view)
+      : undefined;
+  const unknown = all.filter((item) => !item.resolved && needsDiscovery(item));
+
+  /** Stay on the environment being read when moving within its host. */
+  const connectionIn = (target: Workspace) =>
+    target.id === workspace?.id ? route!.connectionId : target.scopes[0]!.connectionId;
+
+  const tree = workspaces.isPending ? (
+    <p role="status" className="p-3 text-sm text-muted-foreground">Loading data sources…</p>
+  ) : (
+    <WorkspacesTree
+      workspaces={all}
+      views={views}
+      openView={openView}
+      selectedKey={
+        workspace && route
+          ? "view" in route
+            ? viewKey(workspace, route.view)
+            : toolKey(workspace, route.tool)
+          : undefined
+      }
+      selectedConnection={route?.connectionId}
+      pending={pending}
+      onSelect={(node) => {
+        if (node.type === "tool")
+          navigate(sourceHref({ connectionId: connectionIn(node.workspace), tool: node.tool }));
+        if (node.type === "view")
+          navigate(sourceHref({ connectionId: node.view.connectionId, view: node.view.surfaceKey }));
+      }}
+      onOpen={(opened) => {
+        if (needsDiscovery(opened) && !discover.isPending)
+          discover.mutate({ ids: opened.scopes.map((item) => item.connectionId) });
+      }}
+    />
+  );
+  const error = workspaces.error ?? discover.error;
+
+  return (
+    <WorkspaceLayout
+      className="h-full"
+      storageKey="query:sources:layout"
+      panes={[
+        {
+          id: "sources",
+          label: "Data sources",
+          icon: <UiDatabase />,
+          location: "left",
+          width: 320,
+          content: (
+            <div className="h-full overflow-auto">
+              {error ? <p role="alert" className="p-3 text-sm text-destructive">{error.message}</p> : null}
+              {unknown.length > 0 ? (
+                <div className="px-2 pt-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-full"
+                    disabled={discover.isPending}
+                    title="Reads each host name from its connection's secret. No password is read."
+                    onClick={() =>
+                      discover.mutate({ ids: unknown.flatMap((item) => item.scopes.map((s) => s.connectionId)) })
+                    }
+                  >
+                    {discover.isPending ? "Looking up…" : `Look up ${unknown.length} unknown hosts`}
+                  </Button>
+                </div>
+              ) : null}
+              {tree}
+            </div>
+          ),
+        },
+        {
+          id: "tool",
+          label: "Tool",
+          location: "center",
+          showHeader: false,
+          collapsible: false,
+          content:
+            route && workspace && scope ? (
+              <SourceView
+                // One environment's search, open trace and unsaved query are not another's.
+                key={pathname}
+                workspace={workspace}
+                scope={scope}
+                route={route}
+                openView={openView}
+                profiles={profiles}
+                views={workspaceViews(workspace, views)}
+                rendering={rendering}
+              />
+            ) : (
+              <p className="p-6 text-sm text-muted-foreground">
+                {route && workspaces.isSuccess
+                  ? "This connection no longer exists. Pick another data source."
+                  : "Open a data source, then pick Logs, Traces, Query or a saved view."}
+              </p>
+            ),
+        },
+      ]}
+    />
+  );
+}
+
+type SourceViewProps = {
+  workspace: Workspace;
+  scope: WorkspaceScope;
+  route: NonNullable<ReturnType<typeof sourceRoute>>;
+  openView: SavedView | undefined;
+  profiles: readonly ProfileDocument[];
+  /** The views stored in this workspace. */
+  views: SavedView[];
+  rendering: SourceRendering;
+};
+
+function SourceView({ workspace, scope, route, openView, profiles, views, rendering }: SourceViewProps) {
+  const { navigate } = useRouter();
+  const viewing = "view" in route;
+  const title = viewing ? (openView?.name ?? route.view) : toolLabel(route.tool, workspace.kind);
+  const others = compatibleViews(profiles, scope).filter(
+    (view) => !viewing || view.surfaceKey !== route.view,
+  );
+  const scoped = workspace.scopes.length > 1;
+  const host = workspace.stage ? `${workspace.host}, ${workspace.stage}` : workspace.host;
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-3 p-4">
+      <SourceBreadcrumb host={host} title={title}>
+        {scoped || others.length > 0 ? (
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 pr-20">
+            {scoped ? (
+              <label className="flex items-center gap-2 text-sm capitalize">
+                {scopeNoun(workspace.kind)}
+                <Select
+                  className="w-52"
+                  value={scope.connectionId}
+                  options={scopeOptions(workspace)}
+                  onChange={(event) => navigate(sourceHref({ ...route, connectionId: event.target.value }))}
+                />
+              </label>
+            ) : null}
+            {others.length > 0 ? (
+              <DropdownMenu
+                label="Open a saved view"
+                items={others.map((view) => ({
+                  label: view.name,
+                  onSelect: () => navigate(sourceHref({ connectionId: scope.connectionId, view: view.surfaceKey })),
+                }))}
+              />
+            ) : null}
+          </div>
+        ) : null}
+        <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+          {viewing ? (
+            <PinnedSurface surfaceKey={route.view} scope={scope} rendering={rendering} />
+          ) : (
+            <ToolView tool={route.tool} workspace={workspace} scope={scope} profiles={profiles} views={views} rendering={rendering} />
+          )}
+        </div>
+      </SourceBreadcrumb>
+    </div>
+  );
+}
+
+function PinnedSurface({ surfaceKey, scope, rendering }: { surfaceKey: string; scope: WorkspaceScope; rendering: SourceRendering }) {
+  const paginationMode = rendering.paginationMode(surfaceKey);
+  return (
+    <EntitySurface
+      client={rendering.client}
+      surfaceKey={surfaceKey}
+      resultRenderer={rendering.resultRenderer}
+      lockedValues={useMemo(() => ({ [CONNECTION_OVERRIDE_PARAM]: scope.reference }), [scope.reference])}
+      {...(paginationMode ? { paginationMode } : {})}
+    />
+  );
+}
+
+const TOOL_TAB: Record<WorkspaceTool, BrowserTab> = {
+  logs: "logs",
+  traces: "traces",
+  query: "browser",
+  activity: "trace",
+};
+
+function ToolView({
+  tool,
+  workspace,
+  scope,
+  profiles,
+  views,
+  rendering,
+}: Pick<SourceViewProps, "workspace" | "scope" | "profiles" | "views" | "rendering"> & { tool: WorkspaceTool }) {
+  // A Kubernetes connection has a logs profile generated for it; a search
+  // cluster's logs are read through one someone saved.
+  if (tool === "logs" && workspace.kind === "opensearch") {
+    const logs = logsView(profiles, views, scope);
+    if (logs) return <PinnedSurface surfaceKey={logs.surfaceKey} scope={scope} rendering={rendering} />;
+    return (
+      <div className="space-y-3">
+        <p className="text-sm">No saved view reads logs yet. Create one from a format this cluster holds.</p>
+        <DetectedFormats id={scope.connectionId} client={rendering.client} />
+      </div>
+    );
+  }
+  const [namespace, name] = splitReference(scope.reference);
+  return (
+    <ConnectionBrowser
+      id={scope.connectionId}
+      connectionName={name}
+      namespace={namespace}
+      fallback={<p className="text-sm text-muted-foreground">This connection has no {toolLabel(tool, workspace.kind).toLowerCase()} view.</p>}
+      renderProfileAction={rendering.renderProfileAction}
+      logs={{ client: rendering.client, resultRenderer: rendering.resultRenderer }}
+      tool={TOOL_TAB[tool]}
+    />
+  );
+}
+
+function splitReference(reference: string): [string | undefined, string] {
+  const path = reference.replace("connection://", "");
+  const slash = path.indexOf("/");
+  return slash < 0 ? [undefined, path] : [path.slice(0, slash), path.slice(slash + 1)];
+}

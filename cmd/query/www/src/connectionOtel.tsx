@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, useRouter } from "@flanksource/clicky-ui";
-import { OtelTraceSearch, OtelTraceDetail, otelSearchParams, readOtelSearchValues, type OtelTrace, type OtelSearchResult, type OtelSearchValues } from "@flanksource/clicky-ui/data";
+import { OtelTraceSearch, OtelTraceDetail, useTraceLookup, otelSearchParams, readOtelSearchValues, type OtelTrace, type OtelSearchResult, type OtelSearchValues } from "@flanksource/clicky-ui/data";
 import { responseError, RequestError } from "./connectionFormats";
 import { TraceFormatsOffer } from "./detectedFormats";
 import { mountedRoute } from "./mount";
+import { useHostedTraceTitle } from "./sourceBreadcrumb";
 
 const SEARCH_DEFAULTS: OtelSearchValues = { lookback: "1h", limit: 100 };
 
-export function ConnectionOtel({ id, name }: { id: string; name: string }) {
+export function ConnectionOtel({ id, name, embedded = false }: { id: string; name: string; embedded?: boolean }) {
   const { navigate, pathname } = useRouter();
+  const hostedTitle = useHostedTraceTitle();
   const client = useQueryClient();
   const params = new URLSearchParams(window.location.search);
   const trace = params.get("trace");
@@ -38,6 +40,7 @@ export function ConnectionOtel({ id, name }: { id: string; name: string }) {
   };
   const search = useQuery({ queryKey: ["connection-traces", id, value], queryFn: ({ signal }) => read<OtelSearchResult>(`${base}?${otelSearchParams(value)}`, signal), enabled: !trace, placeholderData: keepPreviousData, retry: false });
   const detail = useQuery({ queryKey: ["connection-trace", id, value.index, value.format, trace], queryFn: ({ signal }) => read<OtelTrace>(`${base}/${encodeURIComponent(trace!)}?${otelSearchParams({ index: value.index, format: value.format })}`, signal), enabled: !!trace, retry: false });
+  const lookup = useTraceLookup(base, value);
   const href = (trace?: string, span?: string) => {
     const query = otelSearchParams(value); query.set("tab", "traces");
     if (trace) query.set("trace", trace);
@@ -45,10 +48,10 @@ export function ConnectionOtel({ id, name }: { id: string; name: string }) {
     return `${pathname}?${query}`;
   };
   if (trace) return <div className="min-w-0 space-y-3">
-    <Button variant="link" onClick={() => navigate(href())}>Back to trace search</Button>
+    {!hostedTitle && <Button variant="link" onClick={() => navigate(href())}>Back to trace search</Button>}
     {detail.isPending && <p role="status">Loading trace…</p>}
     {detail.error && <p role="alert">{detail.error.message}</p>}
-    {detail.data && <OtelTraceDetail trace={detail.data} {...(new URLSearchParams(window.location.search).get("span") ? { selectedSpanId: new URLSearchParams(window.location.search).get("span")! } : {})} onSelectSpan={span => navigate(href(trace, span), { replace: true })} />}
+    {detail.data && <OtelTraceDetail trace={detail.data} {...(new URLSearchParams(window.location.search).get("span") ? { selectedSpanId: new URLSearchParams(window.location.search).get("span")! } : {})} onSelectSpan={span => navigate(href(trace, span), { replace: true })} {...(hostedTitle ? { renderTitle: hostedTitle } : {})} />}
   </div>;
   const show = (next: OtelSearchValues) => {
     setValue(next);
@@ -65,7 +68,7 @@ export function ConnectionOtel({ id, name }: { id: string; name: string }) {
   // A missing index is answered with what the cluster does have, not with the error.
   const missingIndex = searchedMissingIndex(search.error);
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
-    <OtelTraceSearch value={value} sources={[{ id, name, type: "opensearch" }]} allowRecords={false} {...(search.data ? { result: search.data } : {})} loading={search.isFetching} {...(search.error && !missingIndex ? { error: search.error.message } : {})} onChange={change} onOpen={trace => navigate(href(trace))} href={href} onCancel={() => void client.cancelQueries({ queryKey: ["connection-traces", id] })} onRetry={() => void search.refetch()} />
+    <OtelTraceSearch value={value} sources={[{ id, name, type: "opensearch" }]} allowRecords={false} lookup={lookup} embedded={embedded} {...(search.data ? { result: search.data } : {})} loading={search.isFetching} {...(search.error && !missingIndex ? { error: search.error.message } : {})} onChange={change} onOpen={trace => navigate(href(trace))} href={href} onCancel={() => void client.cancelQueries({ queryKey: ["connection-traces", id] })} onRetry={() => void search.refetch()} />
     {/* Keyed by the search it answers, so a running save keeps the index and format it started from. */}
     {missingIndex && <TraceFormatsOffer key={`${value.index}|${value.format}`} id={id} index={missingIndex}
       onUseNow={format => change({ ...format.properties, offset: undefined })}
