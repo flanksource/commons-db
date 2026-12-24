@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flanksource/clicky/cache"
 	"github.com/flanksource/clicky/rpc"
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
@@ -30,16 +31,23 @@ type connectionDashboardHandlerOptions struct {
 	Profiles ProfileProvider
 	Virtual  VirtualConnectionProvider
 	Policy   Policy
-	Next     http.Handler
+	// Cache remembers what workspace discovery found; nil keeps it in memory.
+	Cache cache.Store
+	// DetectTools asks a search cluster which tools it has data for.
+	DetectTools toolDetector
+	Next        http.Handler
 }
 
 type connectionDashboardHandler struct {
-	path     string
-	ctx      dbcontext.Context
-	profiles ProfileProvider
-	virtual  VirtualConnectionProvider
-	policy   Policy
-	next     http.Handler
+	path string
+	// workspacesPath serves the same connections grouped by what they reach.
+	workspacesPath string
+	discoverer     *workspaceDiscoverer
+	ctx            dbcontext.Context
+	profiles       ProfileProvider
+	virtual        VirtualConnectionProvider
+	policy         Policy
+	next           http.Handler
 }
 
 type connectionDashboardResponse struct {
@@ -85,17 +93,26 @@ type connectionDashboardHealth struct {
 }
 
 func newConnectionDashboardHandler(options connectionDashboardHandlerOptions) http.Handler {
+	if options.Cache == nil {
+		options.Cache = cache.NewMemory()
+	}
 	return &connectionDashboardHandler{
-		path:     strings.TrimRight(options.Prefix, "/") + "/connections/dashboard",
-		ctx:      options.Context,
-		profiles: options.Profiles,
-		virtual:  options.Virtual,
-		policy:   options.Policy,
-		next:     options.Next,
+		path:           strings.TrimRight(options.Prefix, "/") + "/connections/dashboard",
+		workspacesPath: strings.TrimRight(options.Prefix, "/") + "/connections/workspaces",
+		discoverer:     &workspaceDiscoverer{ctx: options.Context, store: options.Cache, detect: options.DetectTools},
+		ctx:            options.Context,
+		profiles:       options.Profiles,
+		virtual:        options.Virtual,
+		policy:         options.Policy,
+		next:           options.Next,
 	}
 }
 
 func (h *connectionDashboardHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == h.workspacesPath && (r.Method == http.MethodGet || r.Method == http.MethodPost) {
+		h.serveWorkspaces(w, r)
+		return
+	}
 	if r.Method != http.MethodGet || r.URL.Path != h.path {
 		h.next.ServeHTTP(w, r)
 		return
@@ -327,6 +344,7 @@ func AddConnectionsOpenAPI(spec *rpc.OpenAPISpec) {
 	addStorageOpenAPI(spec)
 	addKubernetesCatalogOpenAPI(spec)
 	addProxyOpenAPI(spec)
+	addWorkspacesOpenAPI(spec)
 	spec.Paths["/api/v1/connections/files"] = rpc.OpenAPIPath{"get": {
 		Tags: []string{"Connections"}, Summary: "Browse local file metadata (loopback only)", OperationID: "browseLocalFiles",
 		Parameters: []rpc.OpenAPIParameter{{Name: "path", In: "query", Schema: &rpc.OpenAPISchema{Type: "string"}}},

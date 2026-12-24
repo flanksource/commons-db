@@ -1,0 +1,221 @@
+package connections
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+
+	"github.com/flanksource/clicky/cache"
+	"github.com/flanksource/clicky/rpc"
+	dbcontext "github.com/flanksource/commons-db/context"
+	dbkubernetes "github.com/flanksource/commons-db/kubernetes"
+	"github.com/flanksource/commons-db/models"
+	"github.com/flanksource/commons/logger"
+	"github.com/google/uuid"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+)
+
+func workspaceConnection(connectionType, name, rawURL string, properties map[string]string) *models.Connection {
+	namespace, short, namespaced := strings.Cut(name, "/")
+	if !namespaced {
+		namespace, short = "", name
+	}
+	return &models.Connection{
+		ID: uuid.New(), Type: connectionType, Namespace: namespace, Name: short, URL: rawURL, Properties: properties,
+	}
+}
+
+var _ = Describe("connection workspaces", func() {
+	// grouped lists each workspace as "host: scope references".
+	grouped := func(connections ...*models.Connection) []string {
+		var lines []string
+		for _, workspace := range buildWorkspaces(buildWorkspacesOptions{Connections: connections}) {
+			references := make([]string, len(workspace.Scopes))
+			for index, scope := range workspace.Scopes {
+				references[index] = strings.TrimPrefix(scope.Reference, "connection://")
+			}
+			lines = append(lines, workspace.Host+": "+strings.Join(references, ", "))
+		}
+		return lines
+	}
+	search, sqlServer := models.ConnectionTypeOpenSearch, models.ConnectionTypeSQLServer
+
+	DescribeTable("groups connections by what they reach",
+		func(want []string, connections ...*models.Connection) {
+			Expect(grouped(connections...)).To(Equal(want))
+		},
+		Entry("one cluster read as several environments", []string{"search.example.com: uat-a/logs, uat-b/logs"},
+			workspaceConnection(search, "uat-a/logs", "https://search.example.com", nil),
+			workspaceConnection(search, "uat-b/logs", "https://user:pw@SEARCH.example.com:443/", nil)),
+		Entry("a templated host, a keyword string and a URL naming one server", []string{"db.example.com: a/sql, b/sql, c/sql"},
+			workspaceConnection(sqlServer, "a/sql", "sqlserver://$(properties.host)", map[string]string{"host": "db.example.com"}),
+			workspaceConnection(sqlServer, "b/sql", "server=db.example.com;user id=sa;password=x;database=B", nil),
+			workspaceConnection(sqlServer, "c/sql", "sqlserver://db.example.com:1433?database=C", nil)),
+		Entry("two ports on one host", []string{"db.example.com: a/sql", "db.example.com:31433: b/sql"},
+			workspaceConnection(sqlServer, "a/sql", "sqlserver://db.example.com", nil),
+			workspaceConnection(sqlServer, "b/sql", "sqlserver://db.example.com:31433", nil)),
+		Entry("one host serving two kinds", []string{"example.com:9000: ch", "example.com:9000: os"},
+			workspaceConnection(models.ConnectionTypeClickHouse, "ch", "https://example.com:9000", nil),
+			workspaceConnection(search, "os", "https://example.com:9000", nil)),
+		Entry("the same local port, which may be two tunnels", []string{"localhost:9200: a/os", "localhost:9200: b/os"},
+			workspaceConnection(search, "a/os", "http://localhost:9200", nil),
+			workspaceConnection(search, "b/os", "http://localhost:9200", nil)),
+		Entry("the same workload, however it is reached, in one cluster only",
+			[]string{"mssql.oipa: x/forwarded, y/service", "mssql.oipa: z/other-cluster"},
+			workspaceConnection(sqlServer, "x/forwarded", "portforward://mssql.oipa:1433", map[string]string{"kubecontext": "beta"}),
+			workspaceConnection(sqlServer, "y/service", "svc://mssql.oipa", map[string]string{"kubecontext": "beta"}),
+			workspaceConnection(sqlServer, "z/other-cluster", "svc://mssql.oipa", map[string]string{"kubecontext": "lab"})),
+		Entry("Kubernetes by context, never by name", []string{"gcloud: oipa/gcloud", "k3s: k3s, oipa/k3s"},
+			workspaceConnection(models.ConnectionTypeKubernetes, "k3s", "", map[string]string{"kubecontext": "k3s"}),
+			workspaceConnection(models.ConnectionTypeKubernetes, "oipa/k3s", "", map[string]string{"kubecontext": "k3s"}),
+			workspaceConnection(models.ConnectionTypeKubernetes, "oipa/gcloud", "", nil)),
+		Entry("an opentelemetry connection with the cluster it wraps", []string{"search.example.com: ns/os, spans"},
+			workspaceConnection(search, "ns/os", "https://search.example.com", nil),
+			workspaceConnection(models.ConnectionTypeOpenTelemetry, "spans", "connection://ns/os", nil)),
+		Entry("addresses held in secrets, each on its own", []string{"a-sql: a/a-sql", "b-sql: b/b-sql"},
+			workspaceConnection(sqlServer, "a/a-sql", "sqlserver://$(properties.host)", map[string]string{"host": "secret://db/host"}),
+			workspaceConnection(sqlServer, "b/b-sql", "secret://db/url", nil)),
+		Entry("connections joined by hand, under a real host", []string{"db.example.com: a/hidden, b/sql"},
+			workspaceConnection(sqlServer, "a/hidden", "secret://db/url", map[string]string{"workspace": "shared"}),
+			workspaceConnection(sqlServer, "b/sql", "sqlserver://db.example.com", map[string]string{"workspace": "shared"})),
+		Entry("nothing for a type with no workspace", nil,
+			workspaceConnection(models.ConnectionTypeHTTP, "api", "https://example.com", nil)),
+	)
+
+	It("describes a workspace without a credential or a guessed stage", func() {
+		connection := workspaceConnection(sqlServer, "uat-a/sql", "sqlserver://sa:hunter2@prod-db.example.com",
+			map[string]string{"database": "OIPA_A"})
+		workspaces := buildWorkspaces(buildWorkspacesOptions{Connections: []*models.Connection{connection}})
+		Expect(workspaces).To(HaveLen(1))
+		Expect(workspaces[0].ID).NotTo(BeEmpty())
+		workspaces[0].ID = ""
+		Expect(workspaces[0]).To(Equal(Workspace{
+			Kind: "sql_server", Host: "prod-db.example.com", Tools: []string{"query", "activity"}, Resolved: true,
+			Scopes: []WorkspaceScope{{
+				ConnectionID: connection.ID.String(), Reference: "connection://uat-a/sql", Label: "uat-a",
+				Type: sqlServer, Database: "OIPA_A",
+			}},
+		}))
+	})
+
+	Describe("discovery over HTTP", func() {
+		var (
+			store     cache.Store
+			secrets   *fake.Clientset
+			detected  []string
+			detection func(*models.Connection) ([]string, error)
+		)
+		BeforeEach(func() {
+			store, detected = cache.NewMemory(), nil
+			secrets = fake.NewClientset(&corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "a"},
+				Data:       map[string][]byte{"host": []byte("db.example.com"), "password": []byte("hunter2")},
+			})
+			detection = func(*models.Connection) ([]string, error) { return []string{"logs"}, nil }
+		})
+		serve := func(method, body string, connections ...*models.Connection) []Workspace {
+			client := dbkubernetes.NewKubeClient(logger.GetLogger("test"), secrets, &rest.Config{Host: "https://" + uuid.NewString()})
+			handler := newConnectionDashboardHandler(connectionDashboardHandlerOptions{
+				Prefix: "/api/v1", Context: dbcontext.New().WithLocalKubernetes(client), Virtual: workspaceCatalog(connections),
+				Cache: store, Next: http.NotFoundHandler(),
+				DetectTools: func(_ context.Context, connection *models.Connection) ([]string, error) {
+					detected = append(detected, connection.Name)
+					return detection(connection)
+				},
+			})
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(method, connectionWorkspacesPath, strings.NewReader(body)))
+			Expect(response.Code).To(Equal(http.StatusOK), response.Body.String())
+			var listed workspacesResponse
+			Expect(json.Unmarshal(response.Body.Bytes(), &listed)).To(Succeed())
+			return listed.Workspaces
+		}
+
+		It("reads a secret host once and lists it from the cache after a restart", func() {
+			hidden := workspaceConnection(sqlServer, "a/hidden", "sqlserver://sa:$(password)@$(properties.host)",
+				map[string]string{"host": "secret://db/host", "password": "secret://db/password"})
+			open := workspaceConnection(sqlServer, "b/open", "sqlserver://db.example.com", nil)
+
+			Expect(serve(http.MethodGet, "", hidden, open)).To(HaveLen(2))
+			Expect(secrets.Actions()).To(BeEmpty(), "listing contacts nothing")
+
+			joined := serve(http.MethodPost, `{}`, hidden, open)
+			Expect(joined).To(HaveLen(1))
+			Expect(joined[0].Host).To(Equal("db.example.com"))
+			Expect(joined[0].Scopes).To(HaveLen(2))
+			reads := len(secrets.Actions())
+			Expect(reads).To(BeNumerically(">", 0))
+
+			Expect(serve(http.MethodGet, "", hidden, open)).To(HaveLen(1))
+			Expect(serve(http.MethodPost, `{}`, hidden, open)).To(HaveLen(1))
+			Expect(secrets.Actions()).To(HaveLen(reads), "a remembered host is not read again")
+
+			moved := *hidden
+			moved.Properties = map[string]string{"host": "secret://db/other"}
+			Expect(serve(http.MethodGet, "", &moved, open)).To(HaveLen(2), "an edited connection does not answer for its old server")
+		})
+
+		It("asks a cluster for its tools once, whichever connection answers", func() {
+			denied := workspaceConnection(search, "a/1-denied", "https://search.example.com", nil)
+			allowed := workspaceConnection(search, "b/2-allowed", "https://search.example.com", nil)
+			detection = func(connection *models.Connection) ([]string, error) {
+				if connection.Name == "1-denied" {
+					return nil, errors.New("403 forbidden")
+				}
+				return []string{"logs"}, nil
+			}
+
+			before := serve(http.MethodGet, "", denied, allowed)[0]
+			Expect(before.ToolsDiscovered).To(BeFalse())
+			Expect(before.Tools).To(Equal([]string{"logs", "traces", "query"}))
+
+			after := serve(http.MethodPost, `{}`, denied, allowed)[0]
+			Expect(after.ToolsDiscovered).To(BeTrue())
+			Expect(after.Tools).To(Equal([]string{"logs", "query"}))
+			Expect(after.DiscoveredAt).NotTo(BeNil())
+			Expect(detected).To(Equal([]string{"1-denied", "2-allowed"}))
+
+			Expect(serve(http.MethodPost, `{}`, denied, allowed)[0].Tools).To(Equal([]string{"logs", "query"}))
+			Expect(detected).To(HaveLen(2), "remembered tools are not detected again")
+
+			detection = func(*models.Connection) ([]string, error) { return []string{"traces"}, nil }
+			Expect(serve(http.MethodPost, `{"refresh":true}`, denied, allowed)[0].Tools).To(Equal([]string{"traces", "query"}),
+				"the newest answer replaces the one another connection gave")
+		})
+
+		It("reports a connection it cannot read on its scope and does not remember the failure", func() {
+			broken := workspaceConnection(sqlServer, "a/broken", "secret://malformed", nil)
+			Expect(serve(http.MethodPost, `{}`, broken)[0].Scopes[0].Problem).NotTo(BeEmpty())
+			listed := serve(http.MethodGet, "", broken)[0]
+			Expect(listed.Resolved).To(BeFalse())
+			Expect(listed.DiscoveredAt).To(BeNil())
+		})
+
+		It("refuses an id it does not list", func() {
+			_, err := workspaceTargets(nil, []string{"gone"})
+			Expect(err).To(MatchError(`connection "gone" not found`))
+		})
+	})
+
+	It("is documented in OpenAPI", func() {
+		spec := &rpc.OpenAPISpec{Paths: map[string]rpc.OpenAPIPath{}}
+		AddConnectionsOpenAPI(spec)
+		Expect(spec.Paths[connectionWorkspacesPath]["get"].Summary).To(Equal("List workspaces"))
+	})
+})
+
+type workspaceCatalog []*models.Connection
+
+func (c workspaceCatalog) ListConnections() ([]*models.Connection, error) { return c, nil }
+
+func (c workspaceCatalog) ResolveConnection(dbcontext.Context, string) (*models.Connection, error) {
+	return nil, nil
+}
