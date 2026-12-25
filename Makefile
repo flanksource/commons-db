@@ -32,6 +32,7 @@ wasm:
 	@size=$$(wc -c < .tmp/worker.wasm); echo "js/wasm: $$size bytes, at most $(WASM_MAX_BYTES)"; test $$size -le $(WASM_MAX_BYTES)
 	GOOS=js GOARCH=wasm go test -c -o .tmp/wasmtest.wasm ./internal/wasmtest
 	env -i PATH="$$PATH" "$$(go env GOROOT)/lib/wasm/go_js_wasm_exec" .tmp/wasmtest.wasm -test.v
+	env -i PATH="$$PATH" bash -c 'exec -a worker node "$$0" "$$@"' "$$(go env GOROOT)/lib/wasm/wasm_exec_node.js" .tmp/wasmtest.wasm -test.v -test.run Fetch
 
 # The two builds that carry 1Password's core. The default one runs op, and the
 # ordinary suite covers it.

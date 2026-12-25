@@ -109,6 +109,26 @@ var _ = Describe("An attached HTTP transport", func() {
 			Expect(dialed.Load()).To(BeEquivalentTo(1))
 		})
 
+		It("closes the idle connections of its copies", func() {
+			configured, err := TLSConfig{InsecureSkipVerify: true}.over(attached)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(configured).To(HaveField("IdleConnTimeout", BeNumerically(">", 0)))
+			attached.IdleConnTimeout = time.Second
+			configured, err = TLSConfig{InsecureSkipVerify: true}.over(attached)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(configured).To(HaveField("IdleConnTimeout", time.Second), "the caller's own is kept")
+		})
+
+		It("has a cache scope of its own", func() {
+			other := dbcontext.New().WithHTTPTransport(attached)
+			Expect(ctx.ConnectionCacheScope()).NotTo(Or(Equal(other.ConnectionCacheScope()), Equal(dbcontext.New().ConnectionCacheScope())))
+			Expect(ctx.Wrap(gocontext.Background()).ConnectionCacheScope()).To(Equal(ctx.ConnectionCacheScope()))
+		})
+
+		It("must not be nil", func() {
+			Expect(func() { dbcontext.New().WithHTTPTransport((*netHTTP.Transport)(nil)) }).To(Panic())
+		})
+
 		DescribeTable("is refused when it would ignore the TLS settings", func(transport netHTTP.RoundTripper, message string) {
 			ctx := dbcontext.New().WithHTTPTransport(transport)
 			conn := HTTPConnection{TLS: TLSConfig{InsecureSkipVerify: true}}

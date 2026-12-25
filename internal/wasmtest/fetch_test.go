@@ -1,0 +1,49 @@
+//go:build js && wasm
+
+package wasmtest
+
+import (
+	"net/http"
+	"strings"
+	"syscall/js"
+	"testing"
+
+	"k8s.io/client-go/rest"
+
+	"github.com/flanksource/commons-db/connection"
+	"github.com/flanksource/commons-db/context"
+)
+
+// net/http uses fetch only where the process is not called node, so "make wasm"
+// runs this one a second time, under another name.
+func TestKubernetesThroughFetchFollowsNoRedirect(t *testing.T) {
+	if strings.HasPrefix(js.Global().Get("process").Get("argv0").String(), "node") {
+		t.Skip("net/http does not use fetch in a process called node")
+	}
+	real := js.Global().Get("fetch")
+	defer js.Global().Set("fetch", real)
+	var asked []string
+	fetch := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		options := args[1]
+		asked = append(asked, options.Get("method").String()+" "+args[0].String()+" "+options.Get("redirect").String()+" "+options.Get("headers").Call("get", "Authorization").String())
+		answer := js.Global().Get("Response").New("", map[string]any{"status": 307, "headers": map[string]any{"Location": "https://elsewhere.example.com/"}})
+		return js.Global().Get("Promise").Call("resolve", answer)
+	})
+	defer fetch.Release()
+	js.Global().Set("fetch", fetch)
+
+	want := "POST https://cluster.example.com/api manual Bearer kube-token"
+	for name, ctx := range map[string]context.Context{"none": context.New(), "without a dialer": context.New().WithHTTPTransport(&http.Transport{})} {
+		asked = nil
+		api, err := connection.KubernetesAPI(ctx, &rest.Config{Host: "https://cluster.example.com", BearerToken: "kube-token"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := api.Create(ctx, map[string]string{"kind": "Echo"}, &struct{}{}, "api"); err == nil || !strings.Contains(err.Error(), "307") {
+			t.Errorf("transport %s: got %v, want the redirect as an error", name, err)
+		}
+		if len(asked) != 1 || asked[0] != want {
+			t.Errorf("transport %s: fetch was asked %q, want only %q", name, asked, want)
+		}
+	}
+}
