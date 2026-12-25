@@ -74,7 +74,7 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, name, tail 
 		return fmt.Errorf("connection %q: %s", name, sanitizeConnectionError(err, raw, resolved))
 	}
 	proxy := &httputil.ReverseProxy{
-		Transport: conn.Transport(ctx),
+		Transport: conn.TransportContext(ctx),
 		Rewrite: func(out *httputil.ProxyRequest) {
 			out.Out.URL, out.Out.Host = target, target.Host
 			out.Out.Header.Del("Cookie")

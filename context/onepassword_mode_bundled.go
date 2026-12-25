@@ -12,6 +12,10 @@ import (
 	onepassword "github.com/1password/onepassword-sdk-go"
 )
 
+// onePasswordSessionsShareCore: the SDK runs one instance of the core for every
+// account, behind a lock that no caller can give up waiting for.
+const onePasswordSessionsShareCore = true
+
 // loadOnePasswordCore loads the core that 1Password's Go SDK embeds.
 func loadOnePasswordCore() (onePasswordSignIn, error) {
 	// Checking a reference is the SDK's one call that loads the core and needs no token.

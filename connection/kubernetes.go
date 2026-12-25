@@ -80,10 +80,12 @@ func (t KubernetesConnection) ToModel() models.Connection {
 	}
 }
 
-func (t KubernetesConnection) Populate(ctx context.Context, freshToken bool) (*rest.Config, error) {
+// RESTConfig is how to reach the connection's cluster, and as whom, or nil when
+// it names none.
+func (t KubernetesConnection) RESTConfig(ctx context.Context, freshToken bool) (*rest.Config, error) {
 	ctx.Counter("kubernetes_connection_populated", "connection", t.Hash()).Add(1)
 
-	if config, err := t.KubeconfigConnection.Populate(ctx); err != nil {
+	if config, err := t.KubeconfigConnection.RESTConfig(ctx); err != nil {
 		return nil, fmt.Errorf("failed to populate kube config connection: %w", err)
 	} else if config != nil {
 		return config, nil

@@ -36,6 +36,10 @@ const (
 // onePasswordHosts is where the core may send requests.
 var onePasswordHosts = []string{"*.1password.com", "*.1password.ca", "*.1password.eu"}
 
+// onePasswordSessionsShareCore: each account has an instance of the core, so a
+// slow lookup of one holds up no other.
+const onePasswordSessionsShareCore = false
+
 func loadOnePasswordCore() (onePasswordSignIn, error) {
 	wasm, err := readOnePasswordCore(os.Getenv(OnePasswordCoreEnv))
 	if err != nil {

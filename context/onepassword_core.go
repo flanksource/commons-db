@@ -24,7 +24,7 @@ const (
 )
 
 // onePassword is 1Password's WebAssembly core, run in this process.
-var onePassword onePasswordClient = newOnePasswordCore(loadOnePasswordCore)
+var onePassword onePasswordClient = newOnePasswordCore(loadOnePasswordCore, onePasswordSessionsShareCore)
 
 // onePasswordSignIn starts a session in a loaded core.
 type onePasswordSignIn func(ctx gocontext.Context, token string) (onePasswordSession, error)
@@ -54,17 +54,23 @@ type onePasswordCoreItem struct {
 // errOnePasswordSession marks an error after which a session cannot be used.
 var errOnePasswordSession = errors.New("the 1password session ended")
 
-// onePasswordCore loads the core once and gives it one call at a time, which is
-// all it can take. Waiting for either ends with the caller's context.
+// onePasswordCore loads the core once and gives an instance of it one call at a
+// time, which is all it can take. Waiting for either ends with the caller's context.
 type onePasswordCore struct {
 	load func() (onePasswordSignIn, error)
 
-	mu      sync.Mutex
-	loading *onePasswordLoad
-	loaded  atomic.Bool
+	loaded atomic.Bool
+	turn   chan struct{} // of every account, or nil when each has an instance of its own
 
-	turn     chan struct{}
-	sessions map[string]onePasswordSession // by token fingerprint; owned by turn
+	mu       sync.Mutex
+	loading  *onePasswordLoad
+	accounts map[string]*onePasswordAccount // by token fingerprint
+}
+
+// onePasswordAccount is a service account's session, nil before it signs in.
+type onePasswordAccount struct {
+	turn    chan struct{}
+	session onePasswordSession // owned by turn
 }
 
 type onePasswordLoad struct {
@@ -73,8 +79,12 @@ type onePasswordLoad struct {
 	err    error
 }
 
-func newOnePasswordCore(load func() (onePasswordSignIn, error)) *onePasswordCore {
-	return &onePasswordCore{load: load, turn: make(chan struct{}, 1), sessions: make(map[string]onePasswordSession)}
+func newOnePasswordCore(load func() (onePasswordSignIn, error), shared bool) *onePasswordCore {
+	core := &onePasswordCore{load: load, accounts: make(map[string]*onePasswordAccount)}
+	if shared {
+		core.turn = make(chan struct{}, 1)
+	}
+	return core
 }
 
 func (c *onePasswordCore) warmUp() time.Duration {
@@ -113,6 +123,26 @@ func (c *onePasswordCore) ready(ctx gocontext.Context) (onePasswordSignIn, error
 	}
 }
 
+// account is token's, kept until there are too many. One that is dropped while
+// in use ends with its last call.
+func (c *onePasswordCore) account(token string) *onePasswordAccount {
+	key := tokenFingerprint(token)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	account, known := c.accounts[key]
+	if !known {
+		if len(c.accounts) >= maxOnePasswordSessions {
+			clear(c.accounts)
+		}
+		account = &onePasswordAccount{turn: c.turn}
+		if account.turn == nil {
+			account.turn = make(chan struct{}, 1)
+		}
+		c.accounts[key] = account
+	}
+	return account
+}
+
 // call runs use in the token's session, and once more in a new one when the
 // session it had has ended.
 func (c *onePasswordCore) call(ctx gocontext.Context, token string, use func(onePasswordSession) error) error {
@@ -120,30 +150,28 @@ func (c *onePasswordCore) call(ctx gocontext.Context, token string, use func(one
 	if err != nil {
 		return err
 	}
+	account := c.account(token)
 	select {
-	case c.turn <- struct{}{}:
-		defer func() { <-c.turn }()
+	case account.turn <- struct{}{}:
+		defer func() { <-account.turn }()
 	case <-ctx.Done():
 		return fmt.Errorf("waiting for another 1password lookup: %w", ctx.Err())
 	}
-	key := tokenFingerprint(token)
 	for {
-		session, kept := c.sessions[key]
+		kept := account.session != nil
 		if !kept {
-			if session, err = signIn(ctx, token); err != nil {
+			session, err := signIn(ctx, token)
+			if err != nil {
 				return onePasswordCoreError(ctx, "sign in to 1password", token, err)
 			}
-			if len(c.sessions) >= maxOnePasswordSessions {
-				clear(c.sessions)
-			}
-			c.sessions[key] = session
+			account.session = session
 		}
-		if err = use(session); err == nil {
+		if err = use(account.session); err == nil {
 			return nil
 		}
 		ended := errors.Is(err, errOnePasswordSession) || ctx.Err() != nil
 		if ended {
-			delete(c.sessions, key)
+			account.session = nil
 		}
 		if !ended || !kept || ctx.Err() != nil {
 			return onePasswordCoreError(ctx, "read 1password", token, err)

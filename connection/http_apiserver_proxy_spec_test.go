@@ -1,7 +1,6 @@
 package connection_test
 
 import (
-	"context"
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +38,7 @@ var _ = Describe("HTTP connections to an apiserver proxy URL", Ordered, func() {
 	})
 
 	It("authenticates Transport() requests with the kubeconfig credentials and CA", func() {
-		response, err := (&http.Client{Transport: connection.HTTPConnection{URL: proxyURL}.Transport(context.Background())}).Get(proxyURL)
+		response, err := (&http.Client{Transport: connection.HTTPConnection{URL: proxyURL}.Transport()}).Get(proxyURL)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(response.Body.Close)
 		Expect(response.StatusCode).To(Equal(http.StatusNoContent))
@@ -59,7 +58,7 @@ var _ = Describe("HTTP connections to an apiserver proxy URL", Ordered, func() {
 		withBasic := connection.HTTPConnection{URL: proxyURL, HTTPBasicAuth: types.HTTPBasicAuth{Authentication: types.Authentication{
 			Username: types.EnvVar{ValueStatic: "manager"}, Password: types.EnvVar{ValueStatic: "secret"},
 		}}}
-		_, err := (&http.Client{Transport: withBasic.Transport(context.Background())}).Get(proxyURL)
+		_, err := (&http.Client{Transport: withBasic.Transport()}).Get(proxyURL)
 		Expect(err).To(MatchError(ContainSubstring("deletes the Authorization header")))
 
 		_, err = connection.CreateHTTPClient(nil, connection.HTTPConnection{URL: proxyURL, Bearer: types.EnvVar{ValueStatic: "backend"}})

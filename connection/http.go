@@ -212,21 +212,29 @@ func (h *HTTPConnection) Hydrate(ctx ConnectionContext, namespace string) (*HTTP
 	return h, nil
 }
 
-// Transport sends requests as the connection: through the transport attached to
-// ctx with WithHTTPTransport, if any, or else one shared by its TLS settings.
-func (h HTTPConnection) Transport(ctx gocontext.Context) netHTTP.RoundTripper {
-	rt := &httpConnectionRoundTripper{HTTPConnection: h, attached: dbcontext.HTTPTransport(ctx)}
+// Transport sends requests as the connection, through a transport shared by its
+// TLS settings. It knows of no context, so of no attached transport either: use
+// TransportContext where there may be one.
+func (h HTTPConnection) Transport() netHTTP.RoundTripper {
+	return h.TransportContext(gocontext.Background())
+}
+
+// TransportContext is Transport through the transport attached to ctx with
+// WithHTTPTransport, if any.
+func (h HTTPConnection) TransportContext(ctx gocontext.Context) netHTTP.RoundTripper {
+	attached := dbcontext.HTTPTransport(ctx)
+	rt := &httpConnectionRoundTripper{HTTPConnection: h, tokens: tokenTransport(attached)}
 	rt.base = func() (netHTTP.RoundTripper, error) { return h.TLS.pooledTransport() }
-	if rt.attached != nil {
-		rt.base = sync.OnceValues(func() (netHTTP.RoundTripper, error) { return h.TLS.over(rt.attached) })
+	if attached != nil {
+		rt.base = sync.OnceValues(func() (netHTTP.RoundTripper, error) { return h.TLS.over(attached) })
 	}
 	return rt
 }
 
 type httpConnectionRoundTripper struct {
 	HTTPConnection
-	attached netHTTP.RoundTripper
-	base     func() (netHTTP.RoundTripper, error)
+	base   func() (netHTTP.RoundTripper, error)
+	tokens func(netHTTP.RoundTripper) netHTTP.RoundTripper
 }
 
 func (rt *httpConnectionRoundTripper) RoundTrip(req *netHTTP.Request) (*netHTTP.Response, error) {
@@ -252,7 +260,7 @@ func (rt *httpConnectionRoundTripper) RoundTrip(req *netHTTP.Request) (*netHTTP.
 			Params:       conn.OAuth.Params,
 			Scopes:       conn.OAuth.Scopes,
 
-			TokenTransport: tokenTransport(rt.attached),
+			TokenTransport: rt.tokens,
 		})
 		base = oauthTransport.RoundTripper(base)
 	}
@@ -294,7 +302,8 @@ func tokenTransport(attached netHTTP.RoundTripper) func(netHTTP.RoundTripper) ne
 	if attached == nil {
 		return nil
 	}
-	return func(netHTTP.RoundTripper) netHTTP.RoundTripper { return attached }
+	verified := verifying(attached)
+	return func(netHTTP.RoundTripper) netHTTP.RoundTripper { return verified }
 }
 
 // CreateHTTPClient requires a hydrated connection. Its requests go through the

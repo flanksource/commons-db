@@ -39,9 +39,9 @@ func (k8sLogsProvider) LookupFilterValues(
 	if selector, err = scopeToConnectionNamespace(ctx, req.Connection, selector); err != nil {
 		return nil, nil, err
 	}
-	client, err := kubernetesClient(ctx, req.Connection)
+	client, _, err := (connection.KubeconfigConnection{ConnectionName: req.Connection}).Populate(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("populate Kubernetes connection: %w", err)
 	}
 	// Namespaces are listed from the cluster rather than read off the workloads:
 	// those are capped, and a namespace whose workloads fall past the cap is
@@ -94,18 +94,6 @@ func (k8sLogsProvider) LookupFilterValues(
 		options = options[:limit]
 	}
 	return options, total, nil
-}
-
-func kubernetesClient(ctx context.Context, connectionName string) (kubernetes.Interface, error) {
-	config, err := (connection.KubeconfigConnection{ConnectionName: connectionName}).Populate(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("populate Kubernetes connection: %w", err)
-	}
-	client, err := kubernetes.NewForConfig(config)
-	if err != nil {
-		return nil, fmt.Errorf("create Kubernetes client: %w", err)
-	}
-	return client, nil
 }
 
 // kubernetesNamespaceOptions lists the cluster's namespaces containing search,

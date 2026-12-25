@@ -473,5 +473,5 @@ func (h *connectionBrowserHandler) openSearchSearcher(ctx dbcontext.Context, con
 	// is handed to the transport verbatim.
 	return opensearch.NewWithTransport(ctx, opensearch.Backend{
 		Address: httpConnection.URL, InspectionKey: fmt.Sprintf("%s:connection:%s:%d", h.ctx.ConnectionCacheScope(), conn.ID, conn.UpdatedAt.UnixNano()),
-	}, nil, httpConnection.Transport(ctx))
+	}, nil, httpConnection.TransportContext(ctx))
 }

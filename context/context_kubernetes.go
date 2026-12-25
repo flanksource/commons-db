@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/flanksource/commons/logger"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	"github.com/flanksource/commons-db/cache"
@@ -15,7 +16,7 @@ import (
 )
 
 type KubernetesConnection interface {
-	Populate(Context, bool) (*rest.Config, error)
+	Populate(Context, bool) (kubernetes.Interface, *rest.Config, error)
 	Hash() string
 	CanExpire() bool
 	String() string

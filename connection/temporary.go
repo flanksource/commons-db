@@ -51,7 +51,7 @@ type ServiceAccountToken struct {
 // holds only a new token of request's service account, and when the token
 // expires, which the cluster may choose to be sooner than asked.
 func (t KubernetesConnection) ServiceAccountKubeconfig(ctx context.Context, request ServiceAccountToken) ([]byte, time.Time, error) {
-	config, err := t.Populate(ctx, true)
+	config, err := t.RESTConfig(ctx, true)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
