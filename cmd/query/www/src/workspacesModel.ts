@@ -55,6 +55,15 @@ export function sourceRoute(pathname: string): SourceRoute | undefined {
   return TOOLS.includes(tool) ? { connectionId, tool: tool as WorkspaceTool } : undefined;
 }
 
+export const toolKey = (workspace: Workspace, tool: WorkspaceTool) => `${workspace.id}/${tool}`;
+export const viewKey = (workspace: Workspace, surfaceKey: string) => `${workspace.id}/view/${surfaceKey}`;
+
+/** The tree node a route selects within its workspace. */
+export function routeKey(workspace: Workspace | undefined, route: SourceRoute | undefined): string | undefined {
+  if (!workspace || !route) return undefined;
+  return "view" in route ? viewKey(workspace, route.view) : toolKey(workspace, route.tool);
+}
+
 export function workspaceOf(workspaces: readonly Workspace[], connectionId: string): Workspace | undefined {
   return workspaces.find((workspace) => workspace.scopes.some((scope) => scope.connectionId === connectionId));
 }

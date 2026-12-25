@@ -29,7 +29,7 @@ import { connectionsApiBase, connectionsClient } from "./connectionsApi";
 import { logsResultRenderer, useLogsSurfaces } from "./logsProfiles";
 import { logTraceRoute, tracesProfileFor } from "./logTraceLink";
 import { tracePaginationMode, tracesResultRenderer, useTraceSurfaces } from "./tracesProfiles";
-import { connectionDetailBodyRenderer, connectionDetailHeaderRenderer } from "./connectionBrowser";
+import { connectionDetailBodyRenderer, connectionDetailHeaderRenderer } from "./connectionDetailRenderers";
 import { getMonacoWorker } from "./monacoWorkers";
 import { queryChatConfig } from "./chatWidget";
 import { isQueryChatOperation } from "./chatOperations";
