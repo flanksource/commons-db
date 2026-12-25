@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,12 +19,8 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 	"gorm.io/gorm"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 
-	"github.com/flanksource/commons-db/cache"
 	dutyGorm "github.com/flanksource/commons-db/gorm"
-	dutyKubernetes "github.com/flanksource/commons-db/kubernetes"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/otel"
 	"github.com/flanksource/commons-db/types"
@@ -318,20 +313,6 @@ func (k Context) WithDebug() Context {
 	}
 }
 
-type KubernetesConnection interface {
-	Populate(Context, bool) (kubernetes.Interface, *rest.Config, error)
-	Hash() string
-	CanExpire() bool
-	String() string
-}
-
-func (k Context) WithKubernetes(conn KubernetesConnection) Context {
-	if conn == nil {
-		return k
-	}
-	return k.WithValue("kubernetes-connection", conn)
-}
-
 func (k Context) WithNamespace(namespace string) Context {
 	return k.WithValue("namespace", namespace)
 }
@@ -434,104 +415,6 @@ func (k Context) Pool() *pgxpool.Pool {
 	}
 	return v
 
-}
-
-// KubeAuthFingerprint generates a unique SHA-256 hash to identify the Kubernetes API server
-// and client authentication details from the REST configuration.
-func (k Context) KubeAuthFingerprint() string {
-	kc, _ := k.Kubernetes()
-	if kc == nil {
-		return ""
-	}
-	rc := kc.RestConfig()
-	if rc == nil {
-		return ""
-	}
-	return dutyKubernetes.RestConfigFingerprint(rc)
-}
-
-func (k Context) KubernetesConnection() KubernetesConnection {
-	val := k.Value("kubernetes-connection")
-	if val == nil {
-		return nil
-	}
-	if v, ok := val.(KubernetesConnection); ok {
-		return v
-	}
-	return nil
-}
-
-var k8sclientcache = cache.NewCache[*KubernetesClient]("k8s-client-cache", 24*time.Hour)
-
-func (k Context) Kubernetes() (*dutyKubernetes.Client, error) {
-	conn := k.KubernetesConnection()
-	if conn == nil {
-		return nil, fmt.Errorf("kubernetes connection not set")
-	}
-	connHash := conn.Hash()
-	cacheKey := fmt.Sprintf("%s|namespace=%s|db=%p", connHash, k.GetNamespace(), k.DB())
-	if client, err := k8sclientcache.Get(k, cacheKey); err == nil {
-		k.Counter("context_kubernetes_client_cache_hit", "connection", connHash).Add(1)
-		if _, err := client.Refresh(k); err != nil {
-			return nil, err
-		}
-		return client.DutyClient(), nil
-	}
-	client, err := NewKubernetesClient(k, conn, cacheKey)
-	if err != nil {
-		return nil, err
-	}
-	_ = k8sclientcache.Set(k, cacheKey, client)
-	k.Counter("context_kubernetes_client_cache_miss", "connection", connHash).Add(1)
-	return client.DutyClient(), nil
-}
-
-type localKubernetesContextKeyType struct{}
-type portForwardManagerKey struct{}
-
-var localKubernetesContextKey localKubernetesContextKeyType
-
-var (
-	defaultLocalKubernetesOnce sync.Once
-	defaultLocalKubernetes     *dutyKubernetes.Client
-	defaultLocalKubernetesErr  error
-)
-
-func (k Context) WithLocalKubernetes(client *dutyKubernetes.Client) Context {
-	return k.WithValue(localKubernetesContextKey, client)
-}
-
-// WithPortForwardManager selects a caller-owned manager for workload URL resolution.
-func (k Context) WithPortForwardManager(manager *dutyKubernetes.ForwardManager) Context {
-	return k.WithValue(portForwardManagerKey{}, manager)
-}
-
-func (k Context) LocalKubernetes(kubeconfigPaths ...string) (*dutyKubernetes.Client, error) {
-	if client, ok := k.Value(localKubernetesContextKey).(*dutyKubernetes.Client); ok && client != nil {
-		return client, nil
-	}
-
-	// Explicit paths describe a caller-specific client and must never populate or
-	// reuse the process default.
-	if len(kubeconfigPaths) > 0 {
-		log := logger.GetLogger("k8s")
-		client, rc, err := dutyKubernetes.NewClient(log, kubeconfigPaths...)
-		if err != nil {
-			return nil, err
-		}
-		return dutyKubernetes.NewKubeClient(log, client, rc), nil
-	}
-
-	defaultLocalKubernetesOnce.Do(func() {
-		log := logger.GetLogger("k8s")
-		client, rc, err := dutyKubernetes.NewClient(log)
-		if err != nil {
-			defaultLocalKubernetesErr = err
-			return
-		}
-		defaultLocalKubernetes = dutyKubernetes.NewKubeClient(log, client, rc)
-	})
-	return defaultLocalKubernetes, defaultLocalKubernetesErr
 }
 
 func (k Context) Topology() any {
@@ -669,20 +552,10 @@ func (k Context) HydrateConnection(connection *models.Connection, options ...Hyd
 }
 
 func (k Context) Wrap(ctx gocontext.Context) Context {
-	wrapped := NewContext(ctx, commons.WithTracer(k.GetTracer()), commons.WithLogger(k.Logger)).
+	wrapped := k.wrapKubernetes(NewContext(ctx, commons.WithTracer(k.GetTracer()), commons.WithLogger(k.Logger)).
 		WithDB(k.DB(), k.Pool()).
-		WithConnectionString(k.ConnectionString()).
-		WithKubernetes(k.KubernetesConnection()).
+		WithConnectionString(k.ConnectionString())).
 		WithNamespace(k.GetNamespace())
-	if client, ok := k.Value(localKubernetesContextKey).(*dutyKubernetes.Client); ok && client != nil {
-		wrapped = wrapped.WithLocalKubernetes(client)
-	}
-	if manager, ok := k.Value(portForwardManagerKey{}).(*dutyKubernetes.ForwardManager); ok && manager != nil {
-		wrapped = wrapped.WithPortForwardManager(manager)
-	}
-	if clients, ok := k.Value(kubeContextClientsKey{}).(KubeContextClients); ok && clients != nil {
-		wrapped = wrapped.WithKubeContextClients(clients)
-	}
 	if state, ok := k.Value(connectionResolverKey{}).(connectionResolverState); ok && state.resolver != nil {
 		wrapped = wrapped.WithValue(connectionResolverKey{}, state)
 	}
@@ -694,6 +567,9 @@ func (k Context) Wrap(ctx gocontext.Context) Context {
 	}
 	if values, ok := k.Value(templateValuesKey{}).(TemplateValues); ok && values != nil {
 		wrapped = wrapped.WithTemplateValues(values)
+	}
+	if reader := k.onePasswordReader(); reader != nil {
+		wrapped = wrapped.WithValue(onePasswordReaderKey{}, reader)
 	}
 	if scope := secretScopeOf(k); scope != nil {
 		wrapped = wrapped.WithValue(secretScopeKey{}, scope)

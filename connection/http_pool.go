@@ -16,6 +16,9 @@ import (
 var pooledTransports sync.Map // [sha256.Size]byte to *netHTTP.Transport
 
 func (t TLSConfig) pooledTransport() (*netHTTP.Transport, error) {
+	if err := t.supported(); err != nil {
+		return nil, err
+	}
 	setup, err := json.Marshal([]any{t.InsecureSkipVerify, t.HandshakeTimeout, t.CA.ValueStatic, t.Cert.ValueStatic, t.Key.ValueStatic,
 		// A certificate that is configured but resolves empty is an error, not none.
 		t.CA.IsEmpty(), t.Cert.IsEmpty(), t.Key.IsEmpty()})

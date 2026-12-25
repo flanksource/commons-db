@@ -1,3 +1,5 @@
+//go:build !wasm
+
 package connection
 
 import (
@@ -14,9 +16,6 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/microsoft/go-mssqldb"
 	"github.com/microsoft/go-mssqldb/msdsn"
-	// Share the canonical modernc driver with internal/gormsqlite so GORM and
-	// direct SQL connections use the same engine and function registrations.
-	_ "modernc.org/sqlite"
 
 	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"

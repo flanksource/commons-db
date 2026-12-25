@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/flanksource/commons/logger"
-	"github.com/flanksource/gomplate/v4"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"gorm.io/gorm"
@@ -450,7 +449,7 @@ func HydrateConnection(ctx Context, connection *models.Connection) (*models.Conn
 		domain = parts[1]
 	}
 
-	data := map[string]interface{}{
+	if err := templateConnection(connection, map[string]any{
 		"name":       connection.Name,
 		"type":       connection.Type,
 		"namespace":  connection.Namespace,
@@ -458,21 +457,8 @@ func HydrateConnection(ctx Context, connection *models.Connection) (*models.Conn
 		"password":   url.QueryEscape(connection.Password),
 		"domain":     domain,
 		"properties": connection.Properties,
-	}
-	templater := gomplate.StructTemplater{
-		Values: data,
-		// access go values in template requires prefix everything with .
-		// to support $(username) instead of $(.username) we add a function for each var
-		ValueFunctions: true,
-		DelimSets: []gomplate.Delims{
-			{Left: "{{", Right: "}}"},
-			{Left: "$(", Right: ")"},
-		},
-		RequiredTag: "template",
-	}
-	if err := templater.Walk(connection); err != nil {
+	}); err != nil {
 		return nil, err
 	}
-
 	return connection, nil
 }

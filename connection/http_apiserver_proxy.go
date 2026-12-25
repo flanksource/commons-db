@@ -1,3 +1,5 @@
+//go:build !wasm
+
 package connection
 
 import (
@@ -20,15 +22,22 @@ import (
 // authenticated a request, so basic, bearer or OAuth credentials for the
 // backend cannot reach it and are refused instead of being dropped.
 
-// apiServerProxy returns the apiserver identity registered for the
-// connection URL, or nil when the URL is not an apiserver proxy URL.
-func (h HTTPConnection) apiServerProxy() (*dutyKubernetes.APIServerProxy, error) {
+// apiServerClient returns the client of the apiserver identity registered for
+// the connection URL, or nil when the URL is not an apiserver proxy URL.
+func (h HTTPConnection) apiServerClient() (*http.Client, error) {
 	u, err := url.Parse(h.URL)
 	if err != nil {
 		return nil, fmt.Errorf("connection url: %w", err)
 	}
-	return dutyKubernetes.APIServerProxyFor(u)
+	proxy, err := dutyKubernetes.APIServerProxyFor(u)
+	if err != nil || proxy == nil {
+		return nil, err
+	}
+	return apiServerProxyClient(h, proxy)
 }
+
+// supported reports a TLS setting this build cannot apply: there is none.
+func (t TLSConfig) supported() error { return nil }
 
 // checkAPIServerProxy refuses connection settings an apiserver proxy hop
 // cannot honour.
@@ -44,15 +53,17 @@ func (h HTTPConnection) checkAPIServerProxy(target string) error {
 	return nil
 }
 
-func (h HTTPConnection) roundTripAPIServerProxy(proxy *dutyKubernetes.APIServerProxy, req *netHTTP.Request) (*netHTTP.Response, error) {
-	if err := h.checkAPIServerProxy(req.URL.String()); err != nil {
+// apiServerTransport returns the transport of the apiserver identity registered
+// for target, or nil when it is not an apiserver proxy URL.
+func (h HTTPConnection) apiServerTransport(target *url.URL) (netHTTP.RoundTripper, error) {
+	proxy, err := dutyKubernetes.APIServerProxyFor(target)
+	if err != nil || proxy == nil {
 		return nil, err
 	}
-	transport, err := proxy.Transport()
-	if err != nil {
+	if err := h.checkAPIServerProxy(target.String()); err != nil {
 		return nil, err
 	}
-	return transport.RoundTrip(req)
+	return proxy.Transport()
 }
 
 // apiServerProxyClient builds a commons HTTP client that authenticates to the
