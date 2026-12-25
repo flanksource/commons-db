@@ -1,0 +1,76 @@
+package kubernetes
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/rest"
+)
+
+var _ = Describe("APIClient", func() {
+	var handler http.HandlerFunc
+	var server *httptest.Server
+	var client *APIClient
+
+	BeforeEach(func() {
+		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler(w, r) }))
+		DeferCleanup(server.Close)
+		var err error
+		client, err = NewAPIClient(&rest.Config{Host: server.URL + "/clusters/one"}, http.DefaultTransport)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("reads below the path that the server's address has", func(ctx SpecContext) {
+		handler = func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"path":"`+r.Method+" "+r.URL.Path+`"}`)
+		}
+		var out map[string]string
+		Expect(client.Get(ctx, &out, "api", "v1", "namespaces", "uat")).To(Succeed())
+		Expect(out).To(Equal(map[string]string{"path": "GET /clusters/one/api/v1/namespaces/uat"}))
+	})
+
+	It("posts json", func(ctx SpecContext) {
+		handler = func(w http.ResponseWriter, r *http.Request) {
+			Expect(r.Header.Get("Content-Type")).To(Equal("application/json"))
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.Copy(w, r.Body)
+		}
+		var out map[string]string
+		Expect(client.Create(ctx, map[string]string{"kind": "Echo"}, &out, "api")).To(Succeed())
+		Expect(out).To(Equal(map[string]string{"kind": "Echo"}))
+	})
+
+	It("returns the api server's status as client-go does", func(ctx SpecContext) {
+		handler = func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"namespaces \"uat\" not found","reason":"NotFound","code":404}`)
+		}
+		err := client.Get(ctx, &struct{}{}, "api")
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		Expect(err).To(MatchError(ContainSubstring(`namespaces "uat" not found`)))
+	})
+
+	It("reports an answer that is not from an api server", func(ctx SpecContext) {
+		handler = func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "upstream", http.StatusBadGateway) }
+		Expect(client.Get(ctx, &struct{}{}, "api")).To(MatchError("GET /clusters/one/api: 502 Bad Gateway"))
+	})
+
+	It("does not follow a redirect with the credentials", func(ctx SpecContext) {
+		asked := 0
+		handler = func(w http.ResponseWriter, r *http.Request) {
+			asked++
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
+		}
+		Expect(client.Get(ctx, &struct{}{}, "api")).To(MatchError(ContainSubstring("302 Found")))
+		Expect(asked).To(Equal(1))
+	})
+
+	DescribeTable("refuses a segment that would change the path", func(ctx SpecContext, segment string) {
+		handler = func(http.ResponseWriter, *http.Request) { Fail("a request was sent") }
+		Expect(client.Get(ctx, &struct{}{}, "api", segment)).To(MatchError(ContainSubstring("invalid kubernetes api path segment")))
+	}, Entry("empty", ""), Entry("parent", ".."), Entry("two", "a/b"), Entry("escaped", "a%2fb"))
+})

@@ -159,7 +159,7 @@ func discoverKubernetes(
 	connectionContext dbcontext.Context,
 	connection *models.Connection,
 ) (serverInfo, error) {
-	_, config, err := (dbconnection.KubeconfigConnection{
+	config, err := (dbconnection.KubeconfigConnection{
 		Kubeconfig:     &types.EnvVar{ValueStatic: connection.Certificate},
 		KubeconfigPath: connection.Properties[dbcontext.KubeconfigProperty],
 		Kubecontext:    connection.Properties[dbcontext.KubeContextProperty],
@@ -340,7 +340,7 @@ func getConnectionJSON(ctx context.Context, connectionContext dbcontext.Context,
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Transport: httpConnection.Transport()}
+	client := &http.Client{Transport: httpConnection.Transport(connectionContext)}
 	targetURL := strings.TrimRight(connection.URL, "/") + path
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {

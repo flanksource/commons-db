@@ -137,7 +137,7 @@ func newPrometheusClient(ctx context.Context, req query.ProviderRequest) (annota
 	}
 	// Build the Prometheus client with a HAR-instrumented transport so requests
 	// are captured under the "prometheus" feature.
-	transport := observability.ApplyHTTPObservability(ctx, "prometheus", conn.Transport(), nil)
+	transport := observability.ApplyHTTPObservability(ctx, "prometheus", conn.Transport(ctx), nil)
 	apiClient, err := promAPI.NewClient(promAPI.Config{Address: conn.URL, RoundTripper: transport})
 	if err != nil {
 		return annotatedPrometheus{}, opts, fmt.Errorf("failed to create prometheus client: %w", err)

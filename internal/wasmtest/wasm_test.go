@@ -5,7 +5,12 @@
 package wasmtest
 
 import (
+	gocontext "context"
+	"encoding/base64"
+	"encoding/pem"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +22,7 @@ import (
 	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/types"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 const reference = "op://gateway/browser-use/api-key"
@@ -77,7 +83,7 @@ func TestConnectionThroughTheCallersReader(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Errorf("client: %s", response.Status)
 	}
-	plain, err := (&http.Client{Transport: http1.Transport()}).Get(server.URL)
+	plain, err := (&http.Client{Transport: http1.Transport(ctx)}).Get(server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +92,67 @@ func TestConnectionThroughTheCallersReader(t *testing.T) {
 	}
 	if asked != 1 {
 		t.Errorf("the reader was asked %d times, want 1: its answer is cached", asked)
+	}
+}
+
+const kubeconfig = `{"apiVersion":"v1","kind":"Config","current-context":"c",
+"contexts":[{"name":"c","context":{"cluster":"c","user":"u"}}],
+"clusters":[{"name":"c","cluster":{"server":%q,"certificate-authority-data":%q}}],
+"users":[{"name":"u","user":{"token":"kube-token"}}]}`
+
+func TestTLSThroughAnAttachedTransport(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"asked":%q}`, r.Header.Get("Authorization")+" "+r.URL.Path)
+	}))
+	defer server.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	ctx := resolving(map[string]models.Connection{
+		"cluster": {Name: "cluster", Type: models.ConnectionTypeKubernetes, Certificate: fmt.Sprintf(kubeconfig, server.URL, base64.StdEncoding.EncodeToString(ca))},
+	})
+	attached := ctx.WithHTTPTransport(&http.Transport{DialContext: func(ctx gocontext.Context, network, address string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}})
+
+	config, err := connection.KubeconfigConnection{ConnectionName: "connection://cluster"}.Populate(attached)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := connection.KubernetesAPI(attached, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var namespace struct{ Asked string }
+	if err := api.Get(attached, &namespace, "api", "v1", "namespaces", "uat"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Bearer kube-token /api/v1/namespaces/uat"; namespace.Asked != want {
+		t.Errorf("the api server was asked %q, want %q", namespace.Asked, want)
+	}
+	if _, err := connection.KubernetesAPI(ctx, config); !errors.Is(err, context.ErrWebAssembly) {
+		t.Errorf("a cluster's ca without a transport that dials: %v", err)
+	}
+	config.ExecProvider = &clientcmdapi.ExecConfig{Command: "login"}
+	if _, err := connection.KubernetesAPI(attached, config); !errors.Is(err, context.ErrWebAssembly) {
+		t.Errorf("exec credentials: %v", err)
+	}
+
+	private := connection.HTTPConnection{TLS: connection.TLSConfig{CA: types.EnvVar{ValueStatic: string(ca)}}}
+	response, err := (&http.Client{Transport: private.Transport(attached)}).Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Errorf("transport with a private ca: %s", response.Status)
+	}
+	client, err := connection.CreateHTTPClient(attached, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.R(attached).Get(server.URL); err != nil {
+		t.Errorf("client with a private ca: %v", err)
+	}
+	if _, err := connection.CreateHTTPClient(ctx.WithHTTPTransport(&http.Transport{}), private); !errors.Is(err, context.ErrWebAssembly) {
+		t.Errorf("a private ca through fetch: %v", err)
 	}
 }
 
@@ -117,6 +184,10 @@ func TestRefusesWhatNeedsANativeBuild(t *testing.T) {
 		}
 	}
 
+	if _, err := (connection.KubeconfigConnection{}).Populate(context.New()); !errors.Is(err, context.ErrWebAssembly) {
+		t.Errorf("the ambient cluster: %v", err)
+	}
+
 	timeout := connection.HTTPConnection{TLS: connection.TLSConfig{HandshakeTimeout: time.Second}}
 	if _, err := connection.CreateHTTPClient(context.New(), timeout); !errors.Is(err, context.ErrWebAssembly) {
 		t.Errorf("client with a handshake timeout: %v", err)
@@ -126,7 +197,7 @@ func TestRefusesWhatNeedsANativeBuild(t *testing.T) {
 	if _, err := connection.CreateHTTPClient(context.New(), insecure); !errors.Is(err, context.ErrWebAssembly) {
 		t.Errorf("client with tls settings: %v", err)
 	}
-	if _, err := insecure.Transport().RoundTrip(httptest.NewRequest(http.MethodGet, "https://example.com", nil)); !errors.Is(err, context.ErrWebAssembly) {
+	if _, err := insecure.Transport(context.New()).RoundTrip(httptest.NewRequest(http.MethodGet, "https://example.com", nil)); !errors.Is(err, context.ErrWebAssembly) {
 		t.Errorf("transport with tls settings: %v", err)
 	}
 }

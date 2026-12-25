@@ -62,7 +62,8 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, name, tail 
 	if err != nil || slices.Contains(strings.Split(unescaped, "/"), "..") {
 		return entity.NewStatusErrorf(http.StatusBadRequest, "invalid_path", "connection %q proxy path %q is invalid", name, tail)
 	}
-	conn, err := dbconnection.NewHTTPConnection(s.context().Wrap(r.Context()), *raw)
+	ctx := s.context().Wrap(r.Context())
+	conn, err := dbconnection.NewHTTPConnection(ctx, *raw)
 	if err != nil {
 		return fmt.Errorf("resolve connection %q: %s", name, sanitizeConnectionError(err, raw))
 	}
@@ -73,7 +74,7 @@ func (s *Service) serveProxy(w http.ResponseWriter, r *http.Request, name, tail 
 		return fmt.Errorf("connection %q: %s", name, sanitizeConnectionError(err, raw, resolved))
 	}
 	proxy := &httputil.ReverseProxy{
-		Transport: conn.Transport(),
+		Transport: conn.Transport(ctx),
 		Rewrite: func(out *httputil.ProxyRequest) {
 			out.Out.URL, out.Out.Host = target, target.Host
 			out.Out.Header.Del("Cookie")

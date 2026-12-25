@@ -1,0 +1,174 @@
+package connection
+
+import (
+	gocontext "context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"io"
+	"math/big"
+	"net"
+	netHTTP "net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"k8s.io/client-go/rest"
+
+	dbcontext "github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/types"
+)
+
+type opaqueTransport struct{ netHTTP.RoundTripper }
+
+var _ = Describe("An attached HTTP transport", func() {
+	var server *httptest.Server
+	var serverCA string
+	var dialed atomic.Int32
+	var attached *netHTTP.Transport
+	var ctx dbcontext.Context
+
+	BeforeEach(func() {
+		server = httptest.NewUnstartedServer(netHTTP.HandlerFunc(func(w netHTTP.ResponseWriter, r *netHTTP.Request) {
+			client := "none"
+			if len(r.TLS.PeerCertificates) > 0 {
+				client = r.TLS.PeerCertificates[0].Subject.CommonName
+			}
+			w.Header().Set("X-Client", client)
+			w.Header().Set("X-Authorization", r.Header.Get("Authorization"))
+			_, _ = io.WriteString(w, `{"path":"`+r.URL.Path+`","client":"`+client+`","authorization":"`+r.Header.Get("Authorization")+`"}`)
+		}))
+		server.TLS = &tls.Config{ClientAuth: tls.RequestClientCert}
+		server.StartTLS()
+		DeferCleanup(server.Close)
+		serverCA = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
+		dialed.Store(0)
+		// Any host is this server, as with a host's own tunnel or socket.
+		attached = &netHTTP.Transport{DialContext: func(ctx gocontext.Context, network, _ string) (net.Conn, error) {
+			dialed.Add(1)
+			return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+		}}
+		DeferCleanup(attached.CloseIdleConnections)
+		ctx = dbcontext.New().WithHTTPTransport(attached)
+	})
+
+	Describe("of an HTTP connection", func() {
+		get := func(ctx dbcontext.Context, conn HTTPConnection) (*netHTTP.Response, error) {
+			return (&netHTTP.Client{Transport: conn.Transport(ctx)}).Get("https://example.com/")
+		}
+
+		It("carries the connection's CA, client certificate and credentials", func() {
+			cert, key := clientCertificate("reader")
+			conn := HTTPConnection{Bearer: types.EnvVar{ValueStatic: "token"}, TLS: TLSConfig{
+				CA: types.EnvVar{ValueStatic: serverCA}, Cert: types.EnvVar{ValueStatic: cert}, Key: types.EnvVar{ValueStatic: key}}}
+
+			response, err := get(ctx.Wrap(gocontext.Background()), conn)
+			Expect(err).NotTo(HaveOccurred())
+			defer response.Body.Close() //nolint:errcheck
+			Expect(response.Header).To(And(HaveKeyWithValue("X-Client", []string{"reader"}), HaveKeyWithValue("X-Authorization", []string{"Bearer token"})))
+
+			client, err := CreateHTTPClient(ctx, conn)
+			Expect(err).NotTo(HaveOccurred())
+			answer, err := client.R(ctx).Get("https://example.com/")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(answer.Header).To(And(HaveKeyWithValue("X-Client", []string{"reader"}), HaveKeyWithValue("X-Authorization", []string{"Bearer token"})))
+			Expect(dialed.Load()).To(BeEquivalentTo(2))
+			Expect(attached.TLSClientConfig).To(Or(BeNil(), HaveField("RootCAs", BeNil())), "the caller's transport is not changed")
+		})
+
+		It("verifies the server, also when the connection has no CA", func() {
+			_, err := get(ctx, HTTPConnection{})
+			Expect(err).To(MatchError(ContainSubstring("certificate")))
+			client, err := CreateHTTPClient(ctx, HTTPConnection{})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = client.R(ctx).Get("https://example.com/")
+			Expect(err).To(MatchError(ContainSubstring("certificate")))
+		})
+
+		It("verifies against the connection's CA through a transport that verifies nothing", func() {
+			attached.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // what is tested
+			ca, _ := clientCertificate("another authority")
+			_, err := get(ctx, HTTPConnection{TLS: TLSConfig{CA: types.EnvVar{ValueStatic: ca}}})
+			Expect(err).To(MatchError(ContainSubstring("certificate")))
+		})
+
+		It("keeps one network connection across requests", func() {
+			client := &netHTTP.Client{Transport: HTTPConnection{TLS: TLSConfig{InsecureSkipVerify: true}}.Transport(ctx)}
+			for range 3 {
+				response, err := client.Get("https://example.com/")
+				Expect(err).NotTo(HaveOccurred())
+				_, _ = io.Copy(io.Discard, response.Body)
+				Expect(response.Body.Close()).To(Succeed())
+			}
+			Expect(dialed.Load()).To(BeEquivalentTo(1))
+		})
+
+		DescribeTable("is refused when it would ignore the TLS settings", func(transport netHTTP.RoundTripper, message string) {
+			ctx := dbcontext.New().WithHTTPTransport(transport)
+			conn := HTTPConnection{TLS: TLSConfig{InsecureSkipVerify: true}}
+			_, err := get(ctx, conn)
+			Expect(err).To(MatchError(ContainSubstring(message)))
+			_, err = CreateHTTPClient(ctx, conn)
+			Expect(err).To(MatchError(ContainSubstring(message)))
+		},
+			Entry("not an *http.Transport", opaqueTransport{netHTTP.DefaultTransport}, "need an *http.Transport"),
+			Entry("dials TLS itself", &netHTTP.Transport{DialTLSContext: func(gocontext.Context, string, string) (net.Conn, error) { return nil, net.ErrClosed }}, "dials TLS itself"),
+		)
+	})
+
+	Describe("of a Kubernetes API client", func() {
+		type answer struct{ Path, Client, Authorization string }
+
+		It("carries the config's CA, client certificate, server name and token", func() {
+			cert, key := clientCertificate("reader")
+			api, err := KubernetesAPI(ctx, &rest.Config{Host: "https://cluster.invalid", BearerToken: "token", TLSClientConfig: rest.TLSClientConfig{
+				CAData: []byte(serverCA), CertData: []byte(cert), KeyData: []byte(key), ServerName: "example.com"}})
+			Expect(err).NotTo(HaveOccurred())
+			var out answer
+			Expect(api.Get(ctx, &out, "api", "v1")).To(Succeed())
+			Expect(out).To(Equal(answer{Path: "/api/v1", Client: "reader", Authorization: "Bearer token"}))
+			Expect(dialed.Load()).To(BeEquivalentTo(1))
+		})
+
+		It("needs none", func() {
+			api, err := KubernetesAPI(gocontext.Background(), &rest.Config{Host: server.URL, BearerToken: "token", TLSClientConfig: rest.TLSClientConfig{CAData: []byte(serverCA)}})
+			Expect(err).NotTo(HaveOccurred())
+			var out answer
+			Expect(api.Get(ctx, &out, "version")).To(Succeed())
+			Expect(out).To(Equal(answer{Path: "/version", Client: "none", Authorization: "Bearer token"}))
+		})
+
+		It("refuses one that would ignore the config's CA", func() {
+			ctx := dbcontext.New().WithHTTPTransport(opaqueTransport{netHTTP.DefaultTransport})
+			_, err := KubernetesAPI(ctx, &rest.Config{Host: server.URL, TLSClientConfig: rest.TLSClientConfig{CAData: []byte(serverCA)}})
+			Expect(err).To(MatchError(ContainSubstring("need an *http.Transport")))
+		})
+
+		It("reads the ContainerCluster of Config Connector", func() {
+			cluster := &CNRMConnection{ClusterResource: "prod", ClusterResourceNamespace: "infra"}
+			// CNRM and GKE endpoints come without a scheme.
+			obj, err := cluster.clusterResource(ctx, &rest.Config{Host: "example.com", BearerToken: "token", TLSClientConfig: rest.TLSClientConfig{CAData: []byte(serverCA)}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(obj.Object).To(HaveKeyWithValue("path", "/apis/container.cnrm.cloud.google.com/v1beta1/namespaces/infra/containerclusters/prod"))
+		})
+	})
+})
+
+// clientCertificate is a self-signed certificate and its key, in PEM.
+func clientCertificate(name string) (string, string) {
+	GinkgoHelper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	Expect(err).NotTo(HaveOccurred())
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	Expect(err).NotTo(HaveOccurred())
+	encoded, err := x509.MarshalPKCS8PrivateKey(key)
+	Expect(err).NotTo(HaveOccurred())
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded}))
+}

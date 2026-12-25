@@ -17,13 +17,12 @@ import (
 	"github.com/flanksource/commons/logger"
 	"github.com/henvic/httpretty"
 	"github.com/samber/lo"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
-// ErrNoCluster is returned by NewClient when no kubeconfig or in-cluster configuration exists.
+// ErrNoCluster is returned by AmbientConfig and NewClient when no kubeconfig or in-cluster configuration exists.
 var ErrNoCluster = errors.New("no kubernetes cluster configured: name a connection, or set $KUBECONFIG / ~/.kube/config")
 
 var sensitiveUrls = []*regexp.Regexp{
@@ -32,7 +31,10 @@ var sensitiveUrls = []*regexp.Regexp{
 	regexp.MustCompile("/api/v1/namespaces/.*/serviceaccounts/default/token"),
 }
 
-func NewClient(log logger.Logger, kubeconfigPaths ...string) (kubernetes.Interface, *rest.Config, error) {
+// AmbientConfig is how to reach the cluster this process uses when none is
+// named: the first of kubeconfigPaths that exists, which default to $KUBECONFIG
+// and ~/.kube/config, or else the service account of the pod it runs in.
+func AmbientConfig(log logger.Logger, kubeconfigPaths ...string) (*rest.Config, error) {
 	if len(kubeconfigPaths) == 0 {
 		kubeconfigPaths = []string{os.Getenv("KUBECONFIG"), os.ExpandEnv("$HOME/.kube/config")}
 	}
@@ -40,61 +42,38 @@ func NewClient(log logger.Logger, kubeconfigPaths ...string) (kubernetes.Interfa
 	for _, path := range kubeconfigPaths {
 		if files.Exists(path) {
 			if configBytes, err := os.ReadFile(path); err != nil {
-				return nil, nil, err
+				return nil, err
 			} else {
 				log.Infof("Using kubeconfig %s", path)
-				return NewClientWithConfig(log, configBytes)
+				return configFromKubeconfig(configBytes)
 			}
 		}
 	}
 
 	if config, err := rest.InClusterConfig(); err == nil {
-		client, err := kubernetes.NewForConfig(trace(log, config))
-		return client, config, err
+		return trace(log, config), nil
 	}
-	return nil, nil, ErrNoCluster
+	return nil, ErrNoCluster
 }
 
-func NewClientWithConfig(log logger.Logger, kubeConfig []byte) (kubernetes.Interface, *rest.Config, error) {
+func configFromKubeconfig(kubeConfig []byte) (*rest.Config, error) {
 	clientConfig, err := clientcmd.NewClientConfigFromBytes(kubeConfig)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	apiConfig, err := clientConfig.MergedRawConfig()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	name, server := GetClusterNameFromKubeconfig(&apiConfig)
 	_ = clusterNames.Set(context.TODO(), server, name)
 
-	if config, err := clientConfig.ClientConfig(); err != nil {
-		return nil, nil, err
-	} else {
-		client, err := kubernetes.NewForConfig(trace(logger.GetLogger("k8s."+name), config))
-		return client, config, err
+	config, err := clientConfig.ClientConfig()
+	if err != nil {
+		return nil, err
 	}
-}
-
-func NewClientFromPathOrConfig(
-	logger logger.Logger,
-	kubeconfigOrPath string,
-) (kubernetes.Interface, *rest.Config, error) {
-	var client kubernetes.Interface
-	var rest *rest.Config
-	var err error
-
-	if _, pathErr := os.Stat(kubeconfigOrPath); pathErr == nil {
-		if client, rest, err = NewClient(logger, kubeconfigOrPath); err != nil {
-			return nil, nil, err
-		}
-	} else {
-		if client, rest, err = NewClientWithConfig(logger, []byte(kubeconfigOrPath)); err != nil {
-			return nil, nil, err
-		}
-	}
-
-	return client, rest, err
+	return trace(logger.GetLogger("k8s."+name), config), nil
 }
 
 var clusterNames = cache.NewCache[string]("clusterNames", time.Hour*24)

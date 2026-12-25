@@ -571,6 +571,9 @@ func (k Context) Wrap(ctx gocontext.Context) Context {
 	if reader := k.onePasswordReader(); reader != nil {
 		wrapped = wrapped.WithValue(onePasswordReaderKey{}, reader)
 	}
+	if transport := HTTPTransport(k); transport != nil {
+		wrapped = wrapped.WithHTTPTransport(transport)
+	}
 	if scope := secretScopeOf(k); scope != nil {
 		wrapped = wrapped.WithValue(secretScopeKey{}, scope)
 	}

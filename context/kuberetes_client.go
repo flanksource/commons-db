@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
@@ -37,14 +38,29 @@ func authProvider(clusterAddress string, config map[string]string, persister res
 	return ap, err
 }
 
+func populatedClient(ctx Context, conn KubernetesConnection) (kubernetes.Interface, *rest.Config, error) {
+	config, err := conn.Populate(ctx, true)
+	if err != nil {
+		return nil, nil, fmt.Errorf("error refreshing kubernetes client: %w", err)
+	}
+	if config == nil {
+		return nil, nil, fmt.Errorf("kubernetes connection %s names no cluster", conn)
+	}
+	client, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		return nil, nil, fmt.Errorf("error refreshing kubernetes client: %w", err)
+	}
+	return client, config, nil
+}
+
 func NewKubernetesClient(ctx Context, conn KubernetesConnection, cacheKeys ...string) (*KubernetesClient, error) {
 	cacheKey := conn.Hash()
 	if len(cacheKeys) > 0 && cacheKeys[0] != "" {
 		cacheKey = cacheKeys[0]
 	}
-	c, rc, err := conn.Populate(ctx, true)
+	c, rc, err := populatedClient(ctx, conn)
 	if err != nil {
-		return nil, fmt.Errorf("error refreshing kubernetes client: %w", err)
+		return nil, err
 	}
 	log := logger.GetLogger("k8s." + conn.String())
 	client := &KubernetesClient{
@@ -103,9 +119,9 @@ func (c *KubernetesClient) Refresh(ctx Context) (*rest.Config, error) {
 	if !c.hasExpiredLocked() && (c.Config.AuthProvider == nil || c.Config.BearerToken != "") {
 		return c.RestConfig(), nil
 	}
-	clientset, rc, err := c.Connection.Populate(ctx, true)
+	clientset, rc, err := populatedClient(ctx, c.Connection)
 	if err != nil {
-		return nil, fmt.Errorf("error refreshing kubernetes client: %w", err)
+		return nil, err
 	}
 
 	// Swap the client atomically instead of mutating a rest.Config or clientset

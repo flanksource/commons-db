@@ -18,7 +18,7 @@ tidy-check:
 	done
 
 # The packages that build for GOOS=js GOARCH=wasm, and what a program with all of
-# them may weigh. client-go, gomplate or a telemetry exporter alone goes past it.
+# them may weigh. A client-go clientset, gomplate or a telemetry exporter alone goes past it.
 WASM_PACKAGES := ./types ./models ./context ./connection ./connection/crd ./connection/inject ./connection/store ./secret/keeper
 WASM_MAX_BYTES := 40000000
 
