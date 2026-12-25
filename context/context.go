@@ -93,7 +93,16 @@ func (k Context) CanResolveConnectionReferences() bool {
 	return k.connectionResolver() != nil || k.DB() != nil
 }
 
+// ConnectionCacheScope tells apart contexts that can get different answers from
+// the same connection reference, for the keys of what is cached about it.
 func (k Context) ConnectionCacheScope() string {
+	if attached, ok := k.Value(httpTransportKey{}).(attachedHTTPTransport); ok {
+		return k.connectionScope() + ":transport:" + attached.scope
+	}
+	return k.connectionScope()
+}
+
+func (k Context) connectionScope() string {
 	if state, ok := k.Value(connectionResolverKey{}).(connectionResolverState); ok && state.resolver != nil {
 		return fmt.Sprintf("resolver:%s:namespace:%s", state.scope, k.GetNamespace())
 	}
@@ -571,8 +580,8 @@ func (k Context) Wrap(ctx gocontext.Context) Context {
 	if reader := k.onePasswordReader(); reader != nil {
 		wrapped = wrapped.WithValue(onePasswordReaderKey{}, reader)
 	}
-	if transport := HTTPTransport(k); transport != nil {
-		wrapped = wrapped.WithHTTPTransport(transport)
+	if attached, ok := k.Value(httpTransportKey{}).(attachedHTTPTransport); ok {
+		wrapped = wrapped.WithValue(httpTransportKey{}, attached)
 	}
 	if scope := secretScopeOf(k); scope != nil {
 		wrapped = wrapped.WithValue(secretScopeKey{}, scope)

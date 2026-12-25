@@ -46,6 +46,10 @@ func configureTransport(base netHTTP.RoundTripper, settings transportSettings) (
 		return nil, fmt.Errorf("the connection's tls or proxy settings, without an http transport that has a DialContext: %w", dbcontext.ErrWebAssembly)
 	}
 	configured := transport.Clone()
+	if configured.IdleConnTimeout == 0 {
+		// Nothing closes the idle connections of a copy but this.
+		configured.IdleConnTimeout = 90 * time.Second
+	}
 	if settings.TLS != nil {
 		configured.TLSClientConfig = overlayTLS(configured.TLSClientConfig, settings.TLS)
 	}
@@ -97,6 +101,8 @@ func (t TLSConfig) over(attached netHTTP.RoundTripper) (netHTTP.RoundTripper, er
 // clientset. It goes through the transport attached with
 // dbcontext.Context.WithHTTPTransport, if any, and applies config's TLS, proxy
 // and credentials to it. A config with a transport or dialer of its own keeps it.
+// With an attached transport the config's CA file is read once, here, so make a
+// new client after it changes.
 func KubernetesAPI(ctx gocontext.Context, config *rest.Config) (*dutyKubernetes.APIClient, error) {
 	transport, err := kubernetesTransport(dbcontext.HTTPTransport(ctx), config)
 	if err != nil {
@@ -123,5 +129,5 @@ func kubernetesTransport(attached netHTTP.RoundTripper, config *rest.Config) (ne
 	if err != nil {
 		return nil, err
 	}
-	return rest.HTTPWrappersForConfig(config, configured)
+	return rest.HTTPWrappersForConfig(config, withoutFetchRedirects(configured))
 }
