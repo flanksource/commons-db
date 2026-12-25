@@ -26,7 +26,8 @@ const handlerTimeout = 30 * time.Second
 
 // Handler serves service's traces of source relative to where it is mounted
 // (behind http.StripPrefix): GET / searches with the query parameters
-// ParseRequest reads, and GET /{traceId} opens one trace. An Accept of
+// ParseRequest reads, and GET /{traceId} opens one trace, as a file with
+// ?__export=json|markdown|html|pdf. An Accept of
 // application/schema+json returns the Request schema instead, and clicky's
 // ?__lookup=filters&__lookup_filter=<name> the values that filter offers.
 func Handler(service Service, source string) http.Handler {
@@ -49,6 +50,12 @@ func Handler(service Service, source string) http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		id, export := strings.Trim(r.URL.Path, "/"), values.Get(exportParam)
+		values.Del(exportParam)
+		if _, known := exportFormats[export]; export != "" && (!known || id == "") {
+			http.Error(w, fmt.Sprintf("an opened trace is exported as json, markdown, html or pdf, not %q", export), http.StatusBadRequest)
+			return
+		}
 		request, err := ParseRequest(values)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -58,7 +65,6 @@ func Handler(service Service, source string) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), handlerTimeout)
 		defer cancel()
 		var result any
-		id := strings.Trim(r.URL.Path, "/")
 		if id == "" && isLookup {
 			result, err = service.Lookup(ctx, request, lookup)
 		} else if id == "" {
@@ -83,6 +89,10 @@ func Handler(service Service, source string) http.Handler {
 				status = http.StatusNotFound
 			}
 			http.Error(w, err.Error(), status)
+			return
+		}
+		if export != "" {
+			writeExport(w, result.(Detail), export)
 			return
 		}
 		writeJSON(w, result)
