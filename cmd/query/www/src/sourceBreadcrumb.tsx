@@ -13,9 +13,9 @@ export const useHostedTraceTitle = () => useContext(HostedTraceTitle);
  * The top bar of an open data source: the host, the tool or view being read and,
  * once a trace is open, its title, with the tool leading back to the listing.
  * Only one breadcrumb can own the top bar, so trace views below hand their title
- * to this one.
+ * to this one. Actions follow whichever is shown.
  */
-export function SourceBreadcrumb({ host, title, children }: { host: string; title: string; children: ReactNode }) {
+export function SourceBreadcrumb({ host, title, actions, children }: { host: string; title: string; actions?: ReactNode; children: ReactNode }) {
   const { pathname, renderLink } = useRouter();
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const place = useCallback((node: ReactNode) => (slot ? createPortal(node, slot) : null), [slot]);
@@ -26,7 +26,7 @@ export function SourceBreadcrumb({ host, title, children }: { host: string; titl
   return (
     <>
       <ExplorerNavPortal parentHref={`/${SOURCES_PAGE}`}>
-        <span className="max-w-72 shrink-0 truncate text-sm text-muted-foreground" title={host}>{host}</span>
+        <span className={`${traced ? "max-w-32" : "max-w-72"} shrink-0 truncate text-sm text-muted-foreground`} title={host}>{host}</span>
         <Icon icon={UiChevronRight} className="shrink-0 text-muted-foreground" />
         {traced ? (
           <>
@@ -39,8 +39,9 @@ export function SourceBreadcrumb({ host, title, children }: { host: string; titl
             <div ref={setSlot} className="flex min-w-0 flex-1 items-center gap-density-2" />
           </>
         ) : (
-          <span className="truncate text-sm font-semibold">{title}</span>
+          <span className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</span>
         )}
+        {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
       </ExplorerNavPortal>
       <HostedTraceTitle.Provider value={place}>{children}</HostedTraceTitle.Provider>
     </>

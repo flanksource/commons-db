@@ -191,31 +191,36 @@ function SourceView({ workspace, scope, route, openView, profiles, views, render
   const host = workspace.stage ? `${workspace.host}, ${workspace.stage}` : workspace.host;
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 p-4">
-      <SourceBreadcrumb host={host} title={title}>
-        {scoped || others.length > 0 ? (
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 pr-20">
-            {scoped ? (
-              <label className="flex items-center gap-2 text-sm capitalize">
-                {scopeNoun(workspace.kind)}
-                <Select
-                  className="w-52"
-                  value={scope.connectionId}
-                  options={scopeOptions(workspace)}
-                  onChange={(event) => navigate(sourceHref({ ...route, connectionId: event.target.value }))}
+      <SourceBreadcrumb
+        host={host}
+        title={title}
+        actions={
+          scoped || others.length > 0 ? (
+            <>
+              {scoped ? (
+                <label title={scopeNoun(workspace.kind)}>
+                  <span className="sr-only capitalize">{scopeNoun(workspace.kind)}</span>
+                  <Select
+                    className="w-40"
+                    value={scope.connectionId}
+                    options={scopeOptions(workspace)}
+                    onChange={(event) => navigate(sourceHref({ ...route, connectionId: event.target.value }))}
+                  />
+                </label>
+              ) : null}
+              {others.length > 0 ? (
+                <DropdownMenu
+                  label="Open a saved view"
+                  items={others.map((view) => ({
+                    label: view.name,
+                    onSelect: () => navigate(sourceHref({ connectionId: scope.connectionId, view: view.surfaceKey })),
+                  }))}
                 />
-              </label>
-            ) : null}
-            {others.length > 0 ? (
-              <DropdownMenu
-                label="Open a saved view"
-                items={others.map((view) => ({
-                  label: view.name,
-                  onSelect: () => navigate(sourceHref({ connectionId: scope.connectionId, view: view.surfaceKey })),
-                }))}
-              />
-            ) : null}
-          </div>
-        ) : null}
+              ) : null}
+            </>
+          ) : null
+        }
+      >
         <div className="flex min-h-0 flex-1 flex-col overflow-auto">
           {viewing ? (
             <PinnedSurface surfaceKey={route.view} scope={scope} rendering={rendering} />
