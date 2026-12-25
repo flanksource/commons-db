@@ -141,7 +141,7 @@ func redactText(value string, secrets []string) string {
 	if len(secrets) == 0 {
 		return value
 	}
-	replacements := make([]string, 0, len(secrets)*2)
+	var replacements []string
 	for _, secret := range secrets {
 		replacements = append(replacements, secret, redactedValue)
 	}
