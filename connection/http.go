@@ -12,7 +12,6 @@ import (
 	"github.com/flanksource/commons/http"
 	"github.com/flanksource/commons/http/middlewares/oauth"
 
-	dutyKubernetes "github.com/flanksource/commons-db/kubernetes"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/types"
 )
@@ -220,17 +219,16 @@ type httpConnectionRoundTripper struct {
 
 func (rt *httpConnectionRoundTripper) RoundTrip(req *netHTTP.Request) (*netHTTP.Response, error) {
 	conn := rt.HTTPConnection
-	proxy, err := dutyKubernetes.APIServerProxyFor(req.URL)
+	if transport, err := conn.apiServerTransport(req.URL); err != nil {
+		return nil, err
+	} else if transport != nil {
+		return transport.RoundTrip(req)
+	}
+	pooled, err := conn.TLS.pooledTransport()
 	if err != nil {
 		return nil, err
 	}
-	if proxy != nil {
-		return conn.roundTripAPIServerProxy(proxy, req)
-	}
-	var base netHTTP.RoundTripper
-	if base, err = conn.TLS.pooledTransport(); err != nil {
-		return nil, err
-	}
+	var base netHTTP.RoundTripper = pooled
 	if !conn.HTTPBasicAuth.IsEmpty() {
 		req.SetBasicAuth(conn.HTTPBasicAuth.GetUsername(), conn.HTTPBasicAuth.GetPassword())
 	} else if !conn.Bearer.IsEmpty() {
@@ -279,10 +277,11 @@ func (t TLSConfig) TLSClientConfig() (*tls.Config, error) {
 
 // CreateHTTPClient requires a hydrated connection
 func CreateHTTPClient(ctx ConnectionContext, conn HTTPConnection) (*http.Client, error) {
-	if proxy, err := conn.apiServerProxy(); err != nil {
+	if client, err := conn.apiServerClient(); err != nil || client != nil {
+		return client, err
+	}
+	if err := conn.TLS.supported(); err != nil {
 		return nil, err
-	} else if proxy != nil {
-		return apiServerProxyClient(conn, proxy)
 	}
 	client := http.NewClient()
 	if !conn.HTTPBasicAuth.IsEmpty() {

@@ -1,7 +1,6 @@
 package context
 
 import (
-	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,26 +8,45 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
 	"github.com/flanksource/commons-db/pkg/allowlist"
 )
 
+// Where op:// references are read from, in this order:
+//
+//   - the OnePasswordReader the context carries, in every build;
+//   - with a service account token, what the build chose: the `op` CLI by
+//     default, 1Password's own WebAssembly core embedded in the binary with
+//     -tags onepassword_bundled, or that core loaded from a file with
+//     -tags onepassword_sideload;
+//   - without a token, the session `op` is signed in to on this machine.
+//
+// A build for GOARCH=wasm can neither start `op` nor run the core, so there a
+// reader is the only way.
+
+// onePasswordClient reads 1Password as a service account without `op`. Every
+// reference, vault and item it is given has been validated.
+type onePasswordClient interface {
+	read(ctx Context, token, reference string) (string, error)
+	vaults(ctx Context, token string) ([]OnePasswordVault, error)
+	items(ctx Context, token, vault string) ([]OnePasswordItem, error)
+	fields(ctx Context, token, vault, item string) ([]OnePasswordField, error)
+	// warmUp is how much longer the first lookup may take than later ones.
+	warmUp() time.Duration
+}
+
 // onePasswordTokenProperty is the context property that overrides the
 // OP_SERVICE_ACCOUNT_TOKEN environment variable for 1Password lookups.
 const onePasswordTokenProperty = "1password.service-account-token"
 
 // opReadFunc resolves a 1Password secret reference to its plaintext value. It is
-// a package var so tests can substitute a fake for the `op` CLI.
+// a package var so tests can substitute a fake for 1Password.
 var opReadFunc = opRead
 
+// onePasswordCommandFunc runs the `op` CLI.
 var onePasswordCommandFunc = runOnePasswordCommand
-
-// onePasswordPrompt admits one interactive `op` at a time: concurrent ones each
-// prompt, while one started after an approval reuses its authorization.
-var onePasswordPrompt = make(chan struct{}, 1)
 
 // onePasswordFingerprintKey makes token fingerprints process-local. The cache
 // is also process-local, so fingerprints only need to remain stable for the
@@ -36,18 +54,30 @@ var onePasswordPrompt = make(chan struct{}, 1)
 var onePasswordFingerprintKey = []byte(rand.Text())
 
 // GetOnePasswordValueFromCache resolves a 1Password secret reference of the form
-// op://<vault>/<item>/<field> to its value. A service-account token (the
+// op://<vault>/<item>/<field> to its value, with the context's OnePasswordReader
+// when it has one. Otherwise a service-account token (the
 // `1password.service-account-token` property, else the OP_SERVICE_ACCOUNT_TOKEN
 // environment variable) selects non-interactive auth; without one the ambient
-// `op` CLI session is used. Both paths shell out to `op read`.
+// `op` CLI session is used.
 func GetOnePasswordValueFromCache(ctx Context, ref string) (string, error) {
+	ttl := envCacheTTL(ctx, "envvar.1password.cache.timeout")
+	if attached := ctx.onePasswordReader(); attached != nil {
+		return envLookup{
+			id:  fmt.Sprintf("1password/reader-%s/%s", attached.scope, ref),
+			ttl: ttl,
+			resolve: func(ctx Context) (string, time.Time, error) {
+				value, err := attached.read(ctx, ref)
+				return value, time.Time{}, err
+			},
+		}.get(ctx)
+	}
 	token := onePasswordToken(ctx)
 	// Scope the cache entry by a token fingerprint (never the token itself) so a
 	// value resolved by one service account can't satisfy another's lookup.
 	return envLookup{
-		id:            fmt.Sprintf("1password/%s/%s", tokenFingerprint(token), ref),
-		ttl:           envCacheTTL(ctx, "envvar.1password.cache.timeout"),
-		ambientPrompt: token == "",
+		id:      fmt.Sprintf("1password/%s/%s", tokenFingerprint(token), ref),
+		ttl:     ttl,
+		timeout: onePasswordTimeout(ctx),
 		resolve: func(ctx Context) (string, time.Time, error) {
 			value, err := opReadFunc(ctx, ref, token)
 			return value, time.Time{}, err
@@ -64,6 +94,20 @@ func onePasswordToken(ctx Context) string {
 	return os.Getenv("OP_SERVICE_ACCOUNT_TOKEN")
 }
 
+// onePasswordTimeout bounds a lookup by who answers it: a person, the first use
+// of a core that has yet to load, or else what any other lookup may take.
+func onePasswordTimeout(ctx Context) time.Duration {
+	if ctx.onePasswordReader() != nil {
+		return envLookupTimeout(ctx, false)
+	}
+	ambient := onePasswordToken(ctx) == ""
+	timeout := envLookupTimeout(ctx, ambient)
+	if !ambient && onePassword != nil {
+		timeout += onePassword.warmUp()
+	}
+	return timeout
+}
+
 // tokenFingerprint returns a short, non-reversible identifier for a token so it
 // can key a cache entry without exposing the secret. The empty token (ambient
 // CLI session) fingerprints to "session".
@@ -76,46 +120,21 @@ func tokenFingerprint(token string) string {
 	return hex.EncodeToString(digest.Sum(nil)[:8])
 }
 
-// opRead invokes `op read` for a single reference. When a token is supplied it
-// is injected via OP_SERVICE_ACCOUNT_TOKEN for non-interactive resolution.
+// opRead reads a single reference: with a token as that service account, without
+// one through the signed-in `op`.
 func opRead(ctx Context, ref, token string) (string, error) {
 	checked, err := validateOnePasswordReference(ref)
 	if err != nil {
 		return "", err
+	}
+	if onePassword != nil && token != "" {
+		return onePassword.read(ctx, token, checked)
 	}
 	stdout, err := onePasswordCommandFunc(ctx, token, "read", "--no-newline", "--", checked)
 	if err != nil {
 		return "", err
 	}
 	return string(stdout), nil
-}
-
-func runOnePasswordCommand(ctx Context, token string, args ...string) ([]byte, error) {
-	if _, err := exec.LookPath("op"); err != nil {
-		return nil, fmt.Errorf("1password CLI (op) not found in PATH: %w", err)
-	}
-	// The executable is fixed, and every caller-supplied argument reaches here
-	// only as the return value of a validator that rebuilt it from a constant
-	// alphabet, so no byte of argv originates outside this package.
-	cmd := exec.CommandContext(ctx, "op", args...)
-	cmd.Env = os.Environ()
-	if token != "" {
-		cmd.Env = append(cmd.Env, "OP_SERVICE_ACCOUNT_TOKEN="+token)
-	} else {
-		select {
-		case onePasswordPrompt <- struct{}{}:
-			defer func() { <-onePasswordPrompt }()
-		case <-ctx.Done():
-			return nil, fmt.Errorf("op %s: waiting for another 1password prompt: %w", strings.Join(args, " "), ctx.Err())
-		}
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("op %s failed: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return stdout.Bytes(), nil
 }
 
 // onePasswordRefAlphabet is every byte a reference may contain: the characters

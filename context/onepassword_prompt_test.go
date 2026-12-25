@@ -58,6 +58,9 @@ var _ = ginkgo.Describe("1Password prompt", func() {
 			return "value", nil
 		}
 		Expect(GetEnvStringFromCache(New(), ref, "")).To(Equal("value"))
+		if token != "" && onePassword != nil {
+			want += onePassword.warmUp()
+		}
 		Expect(left).To(BeNumerically("~", want, time.Second))
 	},
 		ginkgo.Entry("a person approving the prompt", "", "", 2*time.Minute),

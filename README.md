@@ -47,7 +47,7 @@ spec:
         onePassword: op://development/orders/password
 ```
 
-The file store uses the shared `connection/crd.Connection` envelope and typed `spec` variants, such as `postgres`, `mssql`, `http`, or `aws`. The `apiVersion` identifies the file format; loading it locally does not contact Mission Control or require installing a Kubernetes CRD. The example's 1Password reference requires an authenticated `op` CLI at hydration time. Literal `{value: ...}` credentials require no external secret service.
+The file store uses the shared `connection/crd.Connection` envelope and typed `spec` variants, such as `postgres`, `mssql`, `http`, or `aws`. The `apiVersion` identifies the file format; loading it locally does not contact Mission Control or require installing a Kubernetes CRD. The example's 1Password reference requires an authenticated `op` CLI at hydration time, or [another way to 1Password](#1password-modes). Literal `{value: ...}` credentials require no external secret service.
 
 Use exactly one typed variant. If `metadata.name` is omitted, the filename without its extension supplies the name. `metadata.namespace` is optional. Flat files with top-level `name`, `type`, and `url` are rejected by this store. The older generic fields under `spec` (`type`, `url`, `username`, etc.) remain accepted but are deprecated; new files should use a typed variant. `store.Save(layer, resource)` writes this envelope with owner-only file permissions (`0600`).
 
@@ -133,7 +133,7 @@ Connection URL, username, password, certificate, and property values support the
 
 | Reference | Source |
 | --- | --- |
-| `op://<vault>/<item>/<field>` | 1Password through the `op` CLI; no Kubernetes client required. |
+| `op://<vault>/<item>/<field>` | 1Password, through the `op` CLI unless [built otherwise](#1password-modes); no Kubernetes client required. |
 | `secret://<name>/<key>` | Kubernetes Secret key. |
 | `configmap://<name>/<key>` | Kubernetes ConfigMap key. |
 | `helm://<release>/<key>` | JSONPath in merged deployed Helm release values. |
@@ -142,3 +142,25 @@ Connection URL, username, password, certificate, and property values support the
 Kubernetes lookups use the connection's namespace, or the context namespace if empty, and its `properties.kubecontext` cluster when set; otherwise they use the context's local Kubernetes client. Each URI selects its source explicitly. Lookup errors propagate instead of trying another secret source.
 
 Hydration resolves these values and workload URLs, then renders templates such as `$(username)`, `$(password)`, and `$(properties.host)`; username and password substitutions are URL-escaped. Hydrated connections are not cached as a whole; narrower credential and port-forward caches provide reuse.
+
+### 1Password modes
+
+A build has one of three ways to 1Password. Reading, listing and caching behave the same in all of them.
+
+| Build | How it reads | Added to a binary | First read |
+| --- | --- | --- | --- |
+| default | Runs `op`, with a service account's token or the user's own sign-in. | nothing | as long as `op` takes |
+| `-tags onepassword_bundled` | Runs the core of 1Password's Go SDK, which the binary holds. | about 17 MB | about 3 s |
+| `-tags onepassword_sideload` | Runs the same core, read from the file that `COMMONS_DB_ONEPASSWORD_CORE` names. | under 4 MB, and a 13 MB file beside it | about 3 s |
+
+The default stays with `op` because it is the only way in for a person without a service account, and because a program that never reads 1Password should not carry the core. The other two use the core for a service account's token (`OP_SERVICE_ACCOUNT_TOKEN`, or a connection's own) and need no `op`; without a token they still run it. The first read waits for the core to compile, which takes about 130 MB of memory; later reads don't.
+
+A sideloading build runs only the core it was made for, by SHA-256, since the core is given the token. `make onepassword-core ONEPASSWORD_CORE=<path>` copies that file out of the SDK version in `go.mod`. When the SDK is upgraded, a test asks for the new digest.
+
+An application that has its own way to 1Password attaches it with `ctx.WithOnePasswordReader(...)`. Every `op://` reference then goes to that reader and to nothing else.
+
+### WebAssembly
+
+`types`, `models`, `context`, `connection` (with `crd`, `inject` and `store`) and `secret/keeper` build with `GOOS=js GOARCH=wasm`, for example for a Cloudflare Worker. No tag is needed. `make wasm` builds them, tests them under Node and checks that a program with all of them stays under 40 MB.
+
+That build has no SQLite, Kubernetes client, template engine, database or cloud drivers, and starts no process. It resolves `connection://` references through an attached resolver, `op://` references through an attached reader, and it makes HTTP requests through the host's `fetch`. What it cannot do fails with `context.ErrWebAssembly` instead of being skipped: `secret://`, `configmap://`, `helm://` and `serviceaccount://` references, kubeconfig properties, workload URLs, templates, and custom TLS settings.

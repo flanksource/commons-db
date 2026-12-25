@@ -1,3 +1,5 @@
+//go:build !wasm
+
 package context
 
 import "github.com/flanksource/commons-db/artifact"
