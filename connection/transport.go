@@ -111,8 +111,7 @@ func overlayTLS(base, chosen *tls.Config) *tls.Config {
 	return merged
 }
 
-// over is attached with the connection's TLS settings.
-func (t TLSConfig) over(attached netHTTP.RoundTripper) (netHTTP.RoundTripper, error) {
+func (t TLSConfig) configure(attached netHTTP.RoundTripper) (netHTTP.RoundTripper, error) {
 	settings := transportSettings{HandshakeTimeout: t.HandshakeTimeout}
 	if t.InsecureSkipVerify || !t.CA.IsEmpty() || !t.Cert.IsEmpty() || !t.Key.IsEmpty() {
 		var err error
@@ -154,6 +153,13 @@ func kubernetesTransport(attached netHTTP.RoundTripper, config *rest.Config) (ne
 	configured, err := configureTransport(attached, transportSettings{TLS: tlsConfig, Proxy: config.Proxy})
 	if err != nil {
 		return nil, err
+	}
+	if transport, ok := configured.(*netHTTP.Transport); ok && config.DisableCompression {
+		if configured == attached {
+			transport = cloneTransport(transport)
+		}
+		transport.DisableCompression = true
+		configured = transport
 	}
 	return rest.HTTPWrappersForConfig(config, configured)
 }

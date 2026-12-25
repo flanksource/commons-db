@@ -97,8 +97,8 @@ func (k Context) CanResolveConnectionReferences() bool {
 // the same connection reference, for the keys of what is cached about it.
 func (k Context) ConnectionCacheScope() string {
 	scope := k.connectionScope()
-	if reader := k.onePasswordReader(); reader != nil {
-		scope += ":reader:" + reader.scope
+	if reader, ok := k.Value(readerScopeKey{}).(string); ok {
+		scope += ":reader:" + reader
 	}
 	if cluster, ok := k.Value(clusterScopeKey{}).(string); ok {
 		scope += ":cluster:" + cluster
@@ -110,6 +110,10 @@ func (k Context) ConnectionCacheScope() string {
 }
 
 type clusterScopeKey struct{}
+
+// readerScopeKey holds the number of the attached OnePasswordReader, apart from
+// the reader: a code scan takes what comes out of that for a password.
+type readerScopeKey struct{}
 
 func (k Context) connectionScope() string {
 	if state, ok := k.Value(connectionResolverKey{}).(connectionResolverState); ok && state.resolver != nil {
@@ -587,7 +591,7 @@ func (k Context) Wrap(ctx gocontext.Context) Context {
 		wrapped = wrapped.WithTemplateValues(values)
 	}
 	if reader := k.onePasswordReader(); reader != nil {
-		wrapped = wrapped.WithValue(onePasswordReaderKey{}, reader)
+		wrapped = wrapped.withOnePasswordReader(reader)
 	}
 	if attached, ok := k.Value(httpTransportKey{}).(attachedHTTPTransport); ok {
 		wrapped = wrapped.WithValue(httpTransportKey{}, attached)
