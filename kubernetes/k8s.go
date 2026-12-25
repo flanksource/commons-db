@@ -5,15 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/flanksource/commons-db/cache"
-	"github.com/flanksource/commons/console"
 	"github.com/flanksource/commons/files"
 	"github.com/flanksource/commons/logger"
-	"github.com/henvic/httpretty"
+	"github.com/flanksource/commons/logger/httpretty"
 	"github.com/samber/lo"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -23,12 +21,6 @@ import (
 
 // ErrNoCluster is returned by NewClient when no kubeconfig or in-cluster configuration exists.
 var ErrNoCluster = errors.New("no kubernetes cluster configured: name a connection, or set $KUBECONFIG / ~/.kube/config")
-
-var sensitiveUrls = []*regexp.Regexp{
-	regexp.MustCompile("/api/v1/namespaces/.*/secrets"),
-	regexp.MustCompile("/api/v1/namespaces/.*/connections"),
-	regexp.MustCompile("/api/v1/namespaces/.*/serviceaccounts/default/token"),
-}
 
 func NewClient(log logger.Logger, kubeconfigPaths ...string) (kubernetes.Interface, *rest.Config, error) {
 	if len(kubeconfigPaths) == 0 {
@@ -115,15 +107,6 @@ func trace(clogger logger.Logger, config *rest.Config) *rest.Config {
 		config.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
 			return logger.RoundTripper(rt)
 		}
-		logger.SetFilter(func(r *http.Request) (bool, error) {
-			for _, url := range sensitiveUrls {
-				if url.MatchString(r.URL.Path) {
-					clogger.Tracef("%s %s (Skipping sensitive URL)", console.Greenf("%s", r.Method), r.URL.Path)
-					return true, nil
-				}
-			}
-			return false, nil
-		})
 	}
 	return config
 }
