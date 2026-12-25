@@ -128,6 +128,24 @@ var _ = Describe("An attached HTTP transport", func() {
 			Expect(err).To(MatchError(ContainSubstring("certificate signed by unknown authority")))
 		})
 
+		It("does not inherit the attached server name or client identity", func() {
+			cert, key := clientCertificate("unrelated")
+			pair, err := tls.X509KeyPair([]byte(cert), []byte(key))
+			Expect(err).NotTo(HaveOccurred())
+			attached.TLSClientConfig = &tls.Config{ServerName: "wrong.invalid", Certificates: []tls.Certificate{pair}}
+			response, err := get(ctx, HTTPConnection{TLS: TLSConfig{CA: types.EnvVar{ValueStatic: serverCA}}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(response.Body.Close()).To(Succeed())
+			Expect(response.Header.Get("X-Client")).To(Equal("none"))
+			Expect(attached.TLSClientConfig.ServerName).To(Equal("wrong.invalid"))
+		})
+
+		It("refuses a TLS dialer even without connection settings", func() {
+			attached.DialTLSContext = func(gocontext.Context, string, string) (net.Conn, error) { return nil, net.ErrClosed }
+			_, err := get(ctx, HTTPConnection{})
+			Expect(err).To(MatchError(ContainSubstring("dials TLS itself")))
+		})
+
 		It("keeps one network connection across requests", func() {
 			client := &netHTTP.Client{Transport: HTTPConnection{TLS: TLSConfig{InsecureSkipVerify: true}}.TransportContext(ctx)}
 			for range 3 {

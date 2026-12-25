@@ -3,6 +3,8 @@ package light
 import (
 	"context"
 	"errors"
+	"strings"
+	"time"
 
 	auth "k8s.io/api/authentication/v1"
 	core "k8s.io/api/core/v1"
@@ -45,7 +47,7 @@ func (r Resource[T]) Get(ctx context.Context, name string, opts metav1.GetOption
 		return nil, err
 	}
 	out := new(T)
-	if err := r.client.do(ctx, "GET", nil, out, append(r.path, name), query); err != nil {
+	if err := r.client.do(ctx, readResource, nil, out, append(r.path, name), query); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -66,7 +68,7 @@ func (s Secrets) List(ctx context.Context, opts metav1.ListOptions) (*core.Secre
 		return nil, err
 	}
 	out := new(core.SecretList)
-	if err := s.client.do(ctx, "GET", nil, out, s.path, query); err != nil {
+	if err := s.client.do(ctx, readResource, nil, out, s.path, query); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -92,11 +94,14 @@ func (s ServiceAccounts) CreateToken(ctx context.Context, name string, token *au
 	body := *token
 	body.TypeMeta = metav1.TypeMeta{Kind: "TokenRequest", APIVersion: "authentication.k8s.io/v1"}
 	out := new(auth.TokenRequest)
-	if err := s.client.do(ctx, "POST", &body, out, append(s.path, name, "token"), query); err != nil {
+	if err := s.client.do(ctx, createToken, &body, out, append(s.path, name, "token"), query); err != nil {
 		return nil, err
 	}
-	if out.Status.Token == "" {
+	if strings.TrimSpace(out.Status.Token) == "" {
 		return nil, errors.New("empty service account token")
+	}
+	if !out.Status.ExpirationTimestamp.Time.After(time.Now()) {
+		return nil, errors.New("service account token has missing or expired expirationTimestamp")
 	}
 	return out, nil
 }

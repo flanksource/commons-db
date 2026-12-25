@@ -1,4 +1,4 @@
-package connection
+package light
 
 import (
 	netHTTP "net/http"
@@ -14,14 +14,24 @@ var fetchUnused = js.Global().Get("fetch").IsUndefined() ||
 // withoutFetchRedirects makes fetch hand a redirect back, which it otherwise
 // follows with the request's body and credentials before Go sees it.
 func withoutFetchRedirects(base netHTTP.RoundTripper) netHTTP.RoundTripper {
-	transport, ok := base.(*netHTTP.Transport)
-	if !ok || fetchUnused || transport.Dial != nil || transport.DialContext != nil || transport.DialTLS != nil || transport.DialTLSContext != nil { //nolint:staticcheck // a caller may still set them
+	if fetchUnused {
 		return base
 	}
-	return manualRedirects{transport}
+	inner := base
+	for {
+		wrapper, ok := inner.(interface{ WrappedRoundTripper() netHTTP.RoundTripper })
+		if !ok {
+			break
+		}
+		inner = wrapper.WrappedRoundTripper()
+	}
+	if t, ok := inner.(*netHTTP.Transport); ok && (t.Dial != nil || t.DialContext != nil || t.DialTLS != nil || t.DialTLSContext != nil) { //nolint:staticcheck // net/http checks all dialers
+		return base
+	}
+	return manualRedirects{base}
 }
 
-type manualRedirects struct{ base *netHTTP.Transport }
+type manualRedirects struct{ base netHTTP.RoundTripper }
 
 func (r manualRedirects) RoundTrip(request *netHTTP.Request) (*netHTTP.Response, error) {
 	request = request.Clone(request.Context())

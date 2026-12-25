@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -20,6 +21,8 @@ import (
 )
 
 var nextClientID atomic.Uint64
+
+const maxResponseBytes = 8 << 20
 
 // Client reads and creates Kubernetes resources over HTTP.
 type Client struct {
@@ -38,7 +41,7 @@ func New(address string, transport http.RoundTripper, timeout time.Duration) (*C
 		return nil, errors.New("a transport is required to reach the kubernetes api server")
 	}
 	return &Client{id: nextClientID.Add(1), server: server, http: &http.Client{
-		Transport: transport, Timeout: timeout,
+		Transport: withoutFetchRedirects(transport), Timeout: timeout,
 		// The transport would send the credentials to wherever it is redirected.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
@@ -49,15 +52,31 @@ func (c *Client) CacheScope() string { return fmt.Sprintf("light-%d", c.id) }
 
 // Get reads the resource at segments, such as "api", "v1", "namespaces", "default".
 func (c *Client) Get(ctx context.Context, out any, segments ...string) error {
-	return c.do(ctx, http.MethodGet, nil, out, segments, nil)
+	return c.do(ctx, readResource, nil, out, segments, nil)
 }
 
 // Create posts body, which must hold its apiVersion and kind, to segments.
 func (c *Client) Create(ctx context.Context, body, out any, segments ...string) error {
-	return c.do(ctx, http.MethodPost, body, out, segments, nil)
+	return c.do(ctx, createResource, body, out, segments, nil)
 }
 
-func (c *Client) do(ctx context.Context, method string, body, out any, segments []string, query url.Values) error {
+type operation struct {
+	method string
+	retry  bool
+}
+
+var (
+	readResource   = operation{method: http.MethodGet, retry: true}
+	createResource = operation{method: http.MethodPost}
+	createToken    = operation{method: http.MethodPost, retry: true}
+)
+
+func (c *Client) do(ctx context.Context, op operation, body, out any, segments []string, query url.Values) error {
+	if c.http.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.http.Timeout)
+		defer cancel()
+	}
 	for _, segment := range segments {
 		if problems := content.IsPathSegmentName(segment); segment == "" || len(problems) > 0 {
 			return fmt.Errorf("invalid kubernetes api path segment %q in %q: %s", segment, segments, strings.Join(append(problems, "must be a name"), ", "))
@@ -71,7 +90,7 @@ func (c *Client) do(ctx context.Context, method string, body, out any, segments 
 		}
 		payload = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequestWithContext(ctx, method, c.server.JoinPath(segments...).String(), payload)
+	request, err := http.NewRequestWithContext(ctx, op.method, c.server.JoinPath(segments...).String(), payload)
 	if err != nil {
 		return err
 	}
@@ -84,22 +103,57 @@ func (c *Client) do(ctx context.Context, method string, body, out any, segments 
 	// nothing else would close.
 	request.Close = true
 
-	response, err := c.http.Do(request)
+	response, err := c.send(request, op.retry)
 	if err != nil {
 		return err
 	}
 	defer response.Body.Close() //nolint:errcheck
-	content, err := io.ReadAll(response.Body)
+	content, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
-		return fmt.Errorf("%s %s: read response: %w", method, request.URL.Path, err)
+		return fmt.Errorf("%s %s: read response: %w", op.method, request.URL.Path, err)
+	}
+	if len(content) > maxResponseBytes {
+		return fmt.Errorf("%s %s: response exceeds %d bytes", op.method, request.URL.Path, maxResponseBytes)
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return responseError(request, response, content)
 	}
 	if err := json.Unmarshal(content, out); err != nil {
-		return fmt.Errorf("%s %s: decode response: %w", method, request.URL.Path, err)
+		return fmt.Errorf("%s %s: decode response: %w", op.method, request.URL.Path, err)
 	}
 	return nil
+}
+
+// Match client-go's server-directed retries for reads and TokenRequests.
+func (c *Client) send(req *http.Request, retry bool) (*http.Response, error) {
+	for attempt := 0; ; attempt++ {
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if !retry || attempt >= 10 || (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500) {
+			return resp, nil
+		}
+		seconds, err := strconv.ParseUint(resp.Header.Get("Retry-After"), 10, 31)
+		if err != nil {
+			return resp, nil
+		}
+		if err := resp.Body.Close(); err != nil {
+			return nil, err
+		}
+		select {
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		case <-time.After(time.Duration(seconds) * time.Second):
+		}
+		req = req.Clone(req.Context())
+		if req.GetBody != nil {
+			req.Body, err = req.GetBody()
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 }
 
 func responseError(request *http.Request, response *http.Response, content []byte) error {

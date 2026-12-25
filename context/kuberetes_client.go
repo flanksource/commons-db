@@ -54,6 +54,7 @@ func NewKubernetesClient(ctx Context, conn KubernetesConnection, cacheKeys ...st
 	if len(cacheKeys) > 0 && cacheKeys[0] != "" {
 		cacheKey = cacheKeys[0]
 	}
+	cacheKey = ctx.kubernetesCacheKey(cacheKey)
 	c, rc, err := populatedClient(ctx, conn)
 	if err != nil {
 		return nil, err
@@ -85,7 +86,7 @@ func NewKubernetesClient(ctx Context, conn KubernetesConnection, cacheKeys ...st
 		}
 		rc.AuthProvider = &clientcmdapi.AuthProviderConfig{
 			Name:   "duty",
-			Config: map[string]string{"conn": conn.Hash()},
+			Config: map[string]string{"conn": connHash},
 		}
 	}
 

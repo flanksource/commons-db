@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -43,6 +44,26 @@ var _ = Describe("APIClient", func() {
 		list, err := client.CoreV1().Secrets("team").List(ctx, metav1.ListOptions{FieldSelector: "type=helm.sh/release.v1", LabelSelector: "status=deployed,name=app", Limit: 1})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(list.Items[0].Data["release"]).To(Equal([]byte("a")))
+	})
+
+	DescribeTable("bounds response bytes even without Content-Length", func(ctx SpecContext, code int) {
+		handler = func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			w.(http.Flusher).Flush()
+			_, _ = io.WriteString(w, strings.Repeat(" ", 8<<20)+"{}")
+		}
+		Expect(client.Get(ctx, &struct{}{}, "api")).To(MatchError(ContainSubstring("response exceeds")))
+	}, Entry("success", http.StatusOK), Entry("error", http.StatusBadGateway))
+
+	It("does not retry generic creates", func(ctx SpecContext) {
+		calls := 0
+		handler = func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+		Expect(client.Create(ctx, struct{}{}, &struct{}{}, "api")).To(MatchError(ContainSubstring("429")))
+		Expect(calls).To(Equal(1))
 	})
 
 	It("posts json", func(ctx SpecContext) {
