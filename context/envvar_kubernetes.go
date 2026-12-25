@@ -1,5 +1,3 @@
-//go:build !wasm
-
 package context
 
 import (
@@ -15,7 +13,6 @@ import (
 	"github.com/ohler55/ojg/jp"
 	"github.com/samber/lo"
 
-	dutyKubernetes "github.com/flanksource/commons-db/kubernetes"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/types"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -205,18 +202,6 @@ func GetServiceAccountTokenFromCache(ctx Context, namespace, serviceAccount stri
 			return tokenRequest.Status.Token, expires, nil
 		},
 	}.get(ctx)
-}
-
-func localKubernetesCacheScope(ctx Context) (*dutyKubernetes.Client, string, error) {
-	client, err := ctx.LocalKubernetes()
-	if err != nil {
-		return nil, "", fmt.Errorf("error creating kubernetes client: %w", err)
-	}
-	scope := dutyKubernetes.RestConfigFingerprint(client.RestConfig())
-	if scope == "" {
-		scope = fmt.Sprintf("client-%p", client)
-	}
-	return client, scope, nil
 }
 
 // InvalidateSecretCache and InvalidateConfigMapCache provide an explicit hook

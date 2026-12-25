@@ -8,6 +8,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 )
 
@@ -31,6 +32,17 @@ var _ = Describe("APIClient", func() {
 		var out map[string]string
 		Expect(client.Get(ctx, &out, "api", "v1", "namespaces", "uat")).To(Succeed())
 		Expect(out).To(Equal(map[string]string{"path": "GET /clusters/one/api/v1/namespaces/uat"}))
+	})
+
+	It("lists Helm secrets with selectors under the cluster prefix", func(ctx SpecContext) {
+		handler = func(w http.ResponseWriter, r *http.Request) {
+			Expect(r.URL.Path).To(Equal("/clusters/one/api/v1/namespaces/team/secrets"))
+			Expect(r.URL.RawQuery).To(Equal("fieldSelector=type%3Dhelm.sh%2Frelease.v1&labelSelector=status%3Ddeployed%2Cname%3Dapp&limit=1"))
+			_, _ = io.WriteString(w, `{"items":[{"data":{"release":"YQ=="}}]}`)
+		}
+		list, err := client.CoreV1().Secrets("team").List(ctx, metav1.ListOptions{FieldSelector: "type=helm.sh/release.v1", LabelSelector: "status=deployed,name=app", Limit: 1})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(list.Items[0].Data["release"]).To(Equal([]byte("a")))
 	})
 
 	It("posts json", func(ctx SpecContext) {
