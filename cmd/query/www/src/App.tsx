@@ -5,8 +5,10 @@ import {
   ThemeProvider,
   createOperationsApiClient,
   useRouter,
+  type ClickySurface,
   type ResultRenderContext,
 } from "@flanksource/clicky-ui";
+import type { ConnectionProfileActionRenderer } from "@flanksource/clicky-ui/profiles";
 import { MonacoProvider } from "@flanksource/clicky-ui/monaco";
 import { mountedRoute, mountPath } from "./mount";
 import { useMountedBrowserRouter } from "./mountedRouter";
@@ -27,7 +29,7 @@ import { connectionsApiBase, connectionsClient } from "./connectionsApi";
 import { logsResultRenderer, useLogsSurfaces } from "./logsProfiles";
 import { logTraceRoute, tracesProfileFor } from "./logTraceLink";
 import { tracePaginationMode, tracesResultRenderer, useTraceSurfaces } from "./tracesProfiles";
-import { connectionDetailBodyRenderer, connectionDetailHeaderRenderer } from "./connectionBrowser";
+import { connectionDetailBodyRenderer, connectionDetailHeaderRenderer } from "./connectionDetailRenderers";
 import { getMonacoWorker } from "./monacoWorkers";
 import { queryChatConfig } from "./chatWidget";
 import { isQueryChatOperation } from "./chatOperations";
@@ -52,6 +54,10 @@ import { profileConnectionSurfaceFilter } from "./profileConnectionFilter";
 import { ProfileSourceCrumb } from "./profileSource";
 import { RefreshButton } from "./refreshAction";
 import { useProfiles } from "./profilesQuery";
+import { UiDatabase } from "@flanksource/clicky-ui/icons";
+import { SOURCES_PAGE, sourceRoute, workspaceOf } from "./workspacesModel";
+import { WorkspacesPage } from "./workspacesPage";
+import { useWorkspaces } from "./workspacesQuery";
 import { useMemo } from "react";
 
 // The Go server (query serve) exposes:
@@ -106,7 +112,15 @@ function Explorer() {
   const currentSurfaceKey = pathname.split("/")[1] ?? "";
   const logsSurfaces = useLogsSurfaces();
   const profileDocuments = useProfiles().data;
-  const [profileSource] = useProfileSource(currentSurfaceKey);
+  const [chosenSource] = useProfileSource(currentSurfaceKey);
+  // On the data sources page the route names the connection, so a trace opened
+  // from a log line there is looked for on the cluster the line came from.
+  const source = sourceRoute(pathname);
+  const workspaces = useWorkspaces().data ?? [];
+  const profileSource = source
+    ? workspaceOf(workspaces, source.connectionId)?.scopes.find((scope) => scope.connectionId === source.connectionId)
+        ?.reference
+    : chosenSource;
   const connectionRows = useConnectionRows().data;
   const renderLogsResult = logsResultRenderer(logsSurfaces, profileMenuActions, (surfaceKey) => {
     const profiles = profileDocuments ?? [];
@@ -130,17 +144,18 @@ function Explorer() {
   const [selectedConnections] = useConnectionSelection();
   // Until the profile documents and connections arrive there is nothing to
   // match against, so the sidebar lists everything rather than flashing empty.
-  const surfaceFilter = useMemo(
-    () =>
+  const surfaceFilter = useMemo(() => {
+    const matches =
       profileDocuments && connectionRows
         ? profileConnectionSurfaceFilter({
             profiles: profileDocuments,
             connections: connectionRows,
             selected: selectedConnections,
           })
-        : () => true,
-    [profileDocuments, connectionRows, selectedConnections],
-  );
+        : () => true;
+    // Each saved view is listed under the hosts it reads; Profiles lists them all.
+    return (surface: ClickySurface) => !isProfileSurface(surface.key) && matches(surface);
+  }, [profileDocuments, connectionRows, selectedConnections]);
   const renderConnectionDashboard = createConnectionDashboardResultRenderer({
     apiBase: connectionsApiBase,
     renderConnectionLink: (connection, link) =>
@@ -169,6 +184,19 @@ function Explorer() {
       </div>
     );
   };
+  const renderProfileAction = (
+    { connectionName, providerType, providerOptions, profileQuery }: Parameters<ConnectionProfileActionRenderer>[0],
+    label?: string,
+  ) => (
+    <BuildProfileButton
+      {...(label ? { label } : {})}
+      client={client}
+      connectionName={connectionName}
+      providerType={providerType}
+      {...(providerOptions ? { providerOptions } : {})}
+      {...(profileQuery ? { profileQuery } : {})}
+    />
+  );
   return (
     <>
       {editingProfile ? (
@@ -178,12 +206,27 @@ function Explorer() {
       ) : (
         <EntityExplorerApp
           client={client}
+          pages={[
+            {
+              key: SOURCES_PAGE,
+              label: "Data sources",
+              icon: UiDatabase,
+              render: () => (
+                <WorkspacesPage
+                  client={client}
+                  resultRenderer={renderResult}
+                  paginationMode={tracePaginationMode(traceSurfaces)}
+                  renderProfileAction={(context) => renderProfileAction(context, "Save as view")}
+                />
+              ),
+            },
+          ]}
           actions={
             <>
               {isProfileSurface(currentSurfaceKey) ? (
                 <ReconcileButton client={client} surfaceKey={currentSurfaceKey} />
               ) : null}
-              <ConnectionFilter />
+              {currentSurfaceKey === SOURCES_PAGE ? null : <ConnectionFilter />}
               <DebugConsoleButton />
               <ChatButton label="Open query assistant" />
             </>
@@ -212,15 +255,7 @@ function Explorer() {
           surfacePaginationMode={tracePaginationMode(traceSurfaces)}
           entityDetailBodyRenderer={(context) =>
             connectionDetailBodyRenderer(context, {
-              renderProfileAction: ({ connectionName, providerType, providerOptions, profileQuery }) => (
-                <BuildProfileButton
-                  client={client}
-                  connectionName={connectionName}
-                  providerType={providerType}
-                  {...(providerOptions ? { providerOptions } : {})}
-                  {...(profileQuery ? { profileQuery } : {})}
-                />
-              ),
+              renderProfileAction: (context) => renderProfileAction(context),
               logs: { client, resultRenderer: renderResult },
             })
           }

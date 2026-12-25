@@ -7,6 +7,7 @@ import {
 import { OtelTraceTable } from "@flanksource/clicky-ui/data";
 import { useOpenTrace } from "./profileOpenTrace";
 import { mountedRoute } from "./mount";
+import { useHostedTraceTitle } from "./sourceBreadcrumb";
 import { traceViewHref } from "./profileTraceLink";
 
 /**
@@ -62,6 +63,7 @@ export function ProfileTraceView({
   const { navigate, pathname } = useRouter();
   const span = new URLSearchParams(window.location.search).get("span") ?? undefined;
   const openTrace = useOpenTrace(context.response, trace);
+  const hostedTitle = useHostedTraceTitle();
   const href = (nextTrace?: string, nextSpan?: string) =>
     traceViewHref({ pathname, search: window.location.search, trace: nextTrace, span: nextSpan });
   const filters = context.filterConfig;
@@ -72,7 +74,7 @@ export function ProfileTraceView({
       selectedTraceId={trace}
       {...(span ? { selectedSpanId: span } : {})}
       traceHref={href}
-      renderTraceTitle={(title) => <ExplorerNavPortal parentHref={href()}>{title}</ExplorerNavPortal>}
+      renderTraceTitle={hostedTitle ?? ((title) => <ExplorerNavPortal parentHref={href()}>{title}</ExplorerNavPortal>)}
       onSelectTrace={(next) => navigate(href(next))}
       onSelectSpan={(next) => navigate(href(trace, next), { replace: true })}
       {...(openTrace ? { openTrace } : {})}
