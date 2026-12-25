@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/flanksource/commons-db/connection"
 	"github.com/flanksource/commons-db/connection/inject"
@@ -104,6 +105,21 @@ func TestRefusesWhatNeedsANativeBuild(t *testing.T) {
 		if !errors.Is(err, context.ErrWebAssembly) || hydrated != nil {
 			t.Errorf("%s: got %v, %v", name, hydrated, err)
 		}
+	}
+
+	for name, properties := range map[string]types.JSONStringMap{
+		"a private ca":         {"bearer": "token", "ca": "pem"},
+		"a client certificate": {"bearer": "token", "cert": "pem", "key": "pem"},
+	} {
+		headers, err := inject.Headers(&models.Connection{Type: models.ConnectionTypeHTTP, URL: "https://example.com", Properties: properties})
+		if !errors.Is(err, context.ErrWebAssembly) || headers != nil {
+			t.Errorf("headers of a connection with %s: %v, %v", name, headers, err)
+		}
+	}
+
+	timeout := connection.HTTPConnection{TLS: connection.TLSConfig{HandshakeTimeout: time.Second}}
+	if _, err := connection.CreateHTTPClient(context.New(), timeout); !errors.Is(err, context.ErrWebAssembly) {
+		t.Errorf("client with a handshake timeout: %v", err)
 	}
 
 	insecure := connection.HTTPConnection{TLS: connection.TLSConfig{InsecureSkipVerify: true}}

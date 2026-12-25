@@ -153,11 +153,11 @@ A build has one of three ways to 1Password. Reading, listing and caching behave 
 | `-tags onepassword_bundled` | Runs the core of 1Password's Go SDK, which the binary holds. | about 17 MB | about 3 s |
 | `-tags onepassword_sideload` | Runs the same core, read from the file that `COMMONS_DB_ONEPASSWORD_CORE` names. | under 4 MB, and a 13 MB file beside it | about 3 s |
 
-The default stays with `op` because it is the only way in for a person without a service account, and because a program that never reads 1Password should not carry the core. The other two use the core for a service account's token (`OP_SERVICE_ACCOUNT_TOKEN`, or a connection's own) and need no `op`; without a token they still run it. The first read waits for the core to compile, which takes about 130 MB of memory; later reads don't.
+The default stays with `op` because it is the only way in for a person without a service account, and because a program that never reads 1Password should not carry the core. The other two use the core for a service account's token (`OP_SERVICE_ACCOUNT_TOKEN`, or a connection's own) and need no `op`; without a token they still run it. The first read waits for the core to compile, which takes about 130 MB of memory; later reads don't. The core takes one call at a time, so uncached reads wait for each other, also across service accounts. A service that needs them in parallel should stay with `op`.
 
 A sideloading build runs only the core it was made for, by SHA-256, since the core is given the token. `make onepassword-core ONEPASSWORD_CORE=<path>` copies that file out of the SDK version in `go.mod`. When the SDK is upgraded, a test asks for the new digest.
 
-An application that has its own way to 1Password attaches it with `ctx.WithOnePasswordReader(...)`. Every `op://` reference then goes to that reader and to nothing else.
+An application that has its own way to 1Password attaches it with `ctx.WithOnePasswordReader(...)`. Every `op://` reference then goes to that reader and to nothing else. Its answers are cached and shared by all contexts derived from that one, so attach one reader for each identity instead of deciding per request inside it.
 
 ### WebAssembly
 
