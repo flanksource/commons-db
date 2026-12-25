@@ -36,8 +36,8 @@ func (h HTTPConnection) apiServerClient() (*http.Client, error) {
 	return apiServerProxyClient(h, proxy)
 }
 
-// supported reports a TLS setting this build cannot apply: there is none.
-func (t TLSConfig) supported() error { return nil }
+// Supported reports settings that this build cannot apply: there are none.
+func (t TLSConfig) Supported() error { return nil }
 
 // checkAPIServerProxy refuses connection settings an apiserver proxy hop
 // cannot honour.

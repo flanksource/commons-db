@@ -280,7 +280,7 @@ func CreateHTTPClient(ctx ConnectionContext, conn HTTPConnection) (*http.Client,
 	if client, err := conn.apiServerClient(); err != nil || client != nil {
 		return client, err
 	}
-	if err := conn.TLS.supported(); err != nil {
+	if err := conn.TLS.Supported(); err != nil {
 		return nil, err
 	}
 	client := http.NewClient()

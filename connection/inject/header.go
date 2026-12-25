@@ -80,6 +80,11 @@ func httpHeader(hydrated *models.Connection) (Header, error) {
 	if err := http.FromModel(*hydrated); err != nil {
 		return Header{}, err
 	}
+	// A header says nothing of the connection's TLS settings, so a build that
+	// refuses them for its own requests does not hand the credential on either.
+	if err := http.TLS.Supported(); err != nil {
+		return Header{}, err
+	}
 	switch {
 	case !http.Bearer.IsEmpty():
 		return bearer(http.Bearer.ValueStatic), nil

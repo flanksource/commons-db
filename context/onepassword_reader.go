@@ -10,8 +10,13 @@ import (
 // service account.
 //
 // The reference it is given is op://<vault>/<item>/[<section>/]<field>, already
-// checked. Values are cached as those of any other reference are, and are never
-// logged; an error is, so it must not hold the value or a token.
+// checked. Values are never logged; an error is, so it must not hold the value or
+// a token.
+//
+// An answer is cached, and given to every context derived from the one the reader
+// was attached to, also to one that asks at the same time. So it must depend on
+// the reference alone. ctx is for deadlines and tracing: a host whose callers may
+// read different secrets attaches a reader for each identity.
 type OnePasswordReader func(ctx Context, reference string) (string, error)
 
 type onePasswordReaderKey struct{}
