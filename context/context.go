@@ -96,11 +96,17 @@ func (k Context) CanResolveConnectionReferences() bool {
 // ConnectionCacheScope tells apart contexts that can get different answers from
 // the same connection reference, for the keys of what is cached about it.
 func (k Context) ConnectionCacheScope() string {
-	if attached, ok := k.Value(httpTransportKey{}).(attachedHTTPTransport); ok {
-		return k.connectionScope() + ":transport:" + attached.scope
+	scope := k.connectionScope()
+	if cluster, ok := k.Value(clusterScopeKey{}).(string); ok {
+		scope += ":cluster:" + cluster
 	}
-	return k.connectionScope()
+	if attached, ok := k.Value(httpTransportKey{}).(attachedHTTPTransport); ok {
+		scope += ":transport:" + attached.scope
+	}
+	return scope
 }
+
+type clusterScopeKey struct{}
 
 func (k Context) connectionScope() string {
 	if state, ok := k.Value(connectionResolverKey{}).(connectionResolverState); ok && state.resolver != nil {

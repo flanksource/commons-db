@@ -3,7 +3,10 @@ package context
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 
+	"github.com/flanksource/commons-db/k8s/light"
+	"github.com/flanksource/commons-db/kubernetes"
 	"github.com/flanksource/commons-db/models"
 )
 
@@ -14,54 +17,77 @@ func runOnePasswordCommand(Context, string, ...string) ([]byte, error) {
 	return nil, fmt.Errorf("read 1password without a reader: %w: attach one with WithOnePasswordReader", ErrWebAssembly)
 }
 
-func (k Context) wrapKubernetes(wrapped Context) Context { return wrapped }
-
-func (k Context) WithConnectionKubernetes(connection *models.Connection) (Context, error) {
-	for _, property := range []string{KubeconfigProperty, KubeContextProperty} {
-		if strings.TrimSpace(connection.Properties[property]) != "" {
-			return k, fmt.Errorf("connection %q: %s: %w", connection.Name, property, ErrWebAssembly)
+func (k Context) wrapKubernetes(wrapped Context) Context {
+	for _, key := range []any{localClientKey{}, kubeContextClientsKey{}, clusterScopeKey{}} {
+		if value := k.Value(key); value != nil {
+			wrapped = wrapped.WithValue(key, value)
 		}
 	}
-	return k, nil
+	return wrapped
 }
 
-func unavailableReference(kind, namespace, name string) (string, error) {
-	return "", fmt.Errorf("read %s %s/%s: %w", kind, namespace, name, ErrWebAssembly)
-}
+type localClient = light.Client
+type localClientKey struct{}
+type kubeContextClientsKey struct{}
+type KubeContextClients func(kubernetes.Options) (*light.Client, error)
 
-func GetSecretFromCache(_ Context, namespace, name, _ string) (string, error) {
-	return unavailableReference("secret", namespace, name)
-}
+var clusterSequence atomic.Uint64
 
-func GetConfigMapFromCache(_ Context, namespace, name, _ string) (string, error) {
-	return unavailableReference("configmap", namespace, name)
-}
-
-func GetHelmValueFromCache(_ Context, namespace, name, _ string) (string, error) {
-	return unavailableReference("helm release", namespace, name)
-}
-
-func GetServiceAccountTokenFromCache(_ Context, namespace, name string) (string, error) {
-	return unavailableReference("token of service account", namespace, name)
-}
-
-// expandServiceURL refuses the URLs a cluster client would expand.
-func (k Context) expandServiceURL(raw, _, _ string) (string, error) {
-	scheme, _, _ := strings.Cut(raw, "://")
-	switch strings.ToLower(scheme) {
-	case "svc", "ip", "proxy", "host", "portforward":
-		return "", fmt.Errorf("%s:// url: %w", strings.ToLower(scheme), ErrWebAssembly)
+// WithKubeContextClients lets the host resolve kubeconfig and kubecontext properties.
+func (k Context) WithKubeContextClients(clients KubeContextClients) Context {
+	if clients == nil {
+		panic("kubernetes client factory required")
 	}
-	return raw, nil
+	scope, _ := k.Value(clusterScopeKey{}).(string)
+	return k.WithValue(kubeContextClientsKey{}, clients).WithValue(clusterScopeKey{}, fmt.Sprintf("%s:factory-%d", scope, clusterSequence.Add(1)))
 }
 
-// ResolveConnectionURL resolves a literal/EnvVar URL.
-func (k Context) ResolveConnectionURL(raw, connType, namespace string) (string, error) {
-	resolved, err := GetEnvStringFromCache(k, raw, namespace)
+func (k Context) WithLocalKubernetes(client *light.Client) Context {
+	if client == nil {
+		panic("kubernetes client required")
+	}
+	scope, _ := k.Value(clusterScopeKey{}).(string)
+	return k.WithValue(localClientKey{}, client).WithValue(clusterScopeKey{}, scope+":"+client.CacheScope())
+}
+
+func (k Context) WithConnectionKubernetes(connection *models.Connection) (Context, error) {
+	opts := kubernetes.Options{Kubeconfig: connection.Properties[KubeconfigProperty], Kubecontext: connection.Properties[KubeContextProperty]}
+	if !opts.Explicit() {
+		return k, nil
+	}
+	clients, ok := k.Value(kubeContextClientsKey{}).(KubeContextClients)
+	if !ok {
+		return k, fmt.Errorf("connection %q requires WithKubeContextClients: %w", connection.Name, ErrWebAssembly)
+	}
+	client, err := clients(opts)
 	if err != nil {
-		return "", err
+		return k, fmt.Errorf("connection %q: %w", connection.Name, err)
 	}
-	return k.expandServiceURL(strings.TrimSpace(resolved), connType, namespace)
+	if client == nil {
+		return k, fmt.Errorf("connection %q: no kubernetes client returned", connection.Name)
+	}
+	return k.WithLocalKubernetes(client), nil
+}
+
+func localKubernetesCacheScope(k Context) (*light.Client, string, error) {
+	client, ok := k.Value(localClientKey{}).(*light.Client)
+	if !ok {
+		return nil, "", fmt.Errorf("attach a kubernetes client with WithLocalKubernetes: %w", ErrWebAssembly)
+	}
+	return client, client.CacheScope(), nil
+}
+
+func (k Context) LocalKubernetes() (*light.Client, error) {
+	client, _, err := localKubernetesCacheScope(k)
+	return client, err
+}
+
+func expandProxyURL(_ Context, _ workloadURL) (string, error) {
+	return "", fmt.Errorf("proxy:// url: %w", ErrWebAssembly)
+}
+
+func expandPortForwardURL(_ Context, _ workloadURL) (string, error) {
+	return "", fmt.Errorf("portforward:// url: %w", ErrWebAssembly)
 }
 
 // templateConnection refuses the fields the template engine would render,

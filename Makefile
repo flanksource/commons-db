@@ -25,6 +25,8 @@ WASM_MAX_BYTES := 40000000
 # Node runs the tests. They get a short environment: a js/wasm program has 12 KB
 # for its arguments and environment together.
 wasm:
+	@deps=$$(GOOS=js GOARCH=wasm go list -deps ./k8s/light) || exit 1; \
+	case "$$deps" in *k8s.io/client-go*) echo "k8s/light must stay independent of client-go"; exit 1;; esac
 	GOOS=js GOARCH=wasm go build $(WASM_PACKAGES)
 	GOOS=js GOARCH=wasm go vet ./internal/wasmtest/...
 	mkdir -p .tmp
