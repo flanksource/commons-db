@@ -112,7 +112,8 @@ func (p *azureProvider) PullRequestChecks(ctx context.Context, repo RepoURL, pr 
 		if seen[name] {
 			continue
 		}
-		state, err := checkState(status.State)
+		// Azure leaves state out of a status that is notSet, as a queued check's is.
+		state, err := checkState(cmp.Or(status.State, "notSet"))
 		if err != nil {
 			return nil, err
 		}
