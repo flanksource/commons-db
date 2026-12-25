@@ -3,6 +3,7 @@
 package context
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"sync"
 	"time"
@@ -62,7 +63,7 @@ func (k Context) Kubernetes() (*dutyKubernetes.Client, error) {
 		return nil, fmt.Errorf("kubernetes connection not set")
 	}
 	connHash := conn.Hash()
-	cacheKey := fmt.Sprintf("%s|namespace=%s|db=%p", connHash, k.GetNamespace(), k.DB())
+	cacheKey := k.kubernetesCacheKey(connHash)
 	if client, err := k8sclientcache.Get(k, cacheKey); err == nil {
 		k.Counter("context_kubernetes_client_cache_hit", "connection", connHash).Add(1)
 		if _, err := client.Refresh(k); err != nil {
@@ -70,13 +71,17 @@ func (k Context) Kubernetes() (*dutyKubernetes.Client, error) {
 		}
 		return client.DutyClient(), nil
 	}
-	client, err := NewKubernetesClient(k, conn, cacheKey)
+	client, err := NewKubernetesClient(k, conn, connHash)
 	if err != nil {
 		return nil, err
 	}
 	_ = k8sclientcache.Set(k, cacheKey, client)
 	k.Counter("context_kubernetes_client_cache_miss", "connection", connHash).Add(1)
 	return client.DutyClient(), nil
+}
+
+func (k Context) kubernetesCacheKey(hash string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q|scope=%q|db=%p", hash, k.ConnectionCacheScope(), k.DB()))))
 }
 
 type localKubernetesContextKeyType struct{}

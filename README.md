@@ -145,7 +145,7 @@ Hydration resolves these values and workload URLs, then renders templates such a
 
 ### 1Password modes
 
-A build has one of three ways to 1Password. Reading, listing and caching behave the same in all of them.
+Native builds support three ways to read 1Password. Choose at most one build tag. Both core modes require a service account to operate without the CLI. The context property `1password.service-account-token` takes precedence over `OP_SERVICE_ACCOUNT_TOKEN`. With neither, even a tagged build invokes the signed-in `op` CLI. A failed core lookup never switches to the CLI.
 
 | Build | How it reads | Added to a binary | First read |
 | --- | --- | --- | --- |
@@ -153,11 +153,25 @@ A build has one of three ways to 1Password. Reading, listing and caching behave 
 | `-tags onepassword_bundled` | Runs the core of 1Password's Go SDK, which the binary holds. | about 17 MB | about 3 s |
 | `-tags onepassword_sideload` | Runs the same core, read from the file that `COMMONS_DB_ONEPASSWORD_CORE` names. | under 4 MB, and a 13 MB file beside it | about 3 s |
 
-The default stays with `op` because it is the only way in for a person without a service account, and because a program that never reads 1Password should not carry the core. The other two use the core for a service account's token (`OP_SERVICE_ACCOUNT_TOKEN`, or a connection's own) and need no `op`; without a token they still run it. The first read waits for the core to compile, which takes about 130 MB of memory; later reads don't. The core takes one call at a time, so uncached reads of a service account wait for each other. With `onepassword_bundled` they also wait for those of other accounts, because the SDK runs one core for all; with `onepassword_sideload` each account has its own. A service that needs one account's reads in parallel should stay with `op`.
+The default CLI supports personal sign-in and avoids embedding the core. Compiling the core on first use takes about 130 MB of memory. Each core handles one call at a time. The bundled SDK serializes uncached reads across all accounts. Sideloading gives each account its own instance, so reads for different accounts can proceed concurrently. Use the CLI for concurrent uncached reads within one service account.
 
 A sideloading build runs only the core it was made for, by SHA-256, since the core is given the token. `make onepassword-core ONEPASSWORD_CORE=<path>` copies that file out of the SDK version in `go.mod`. When the SDK is upgraded, a test asks for the new digest.
 
-An application that has its own way to 1Password attaches it with `ctx.WithOnePasswordReader(...)`. Every `op://` reference then goes to that reader and to nothing else. Its answers are cached and shared by all contexts derived from that one, so attach one reader for each identity instead of deciding per request inside it.
+Run these from the module root to verify each native mode. The tests use fixtures and a simulated sign-in endpoint. They do not verify a successful live account login, secret read or catalog round trip. The CLI returns field references directly. The core builds references from vault, item, section and field IDs. Check picker output against your account before switching modes.
+
+```sh
+go test ./context
+go test -tags onepassword_bundled ./context
+make onepassword-core
+export COMMONS_DB_ONEPASSWORD_CORE="$PWD/.tmp/onepassword-core.wasm"
+go test -tags onepassword_sideload ./context
+```
+
+The sideloaded core allows requests to subdomains of `1password.com`, `1password.ca` and `1password.eu`. The process keeps the compiled core after a successful load. Deploy the matching binary and file together and restart to change versions. The session cache clears its 16 entries when a new account needs a slot. Active calls can finish, and evicted accounts sign in again on demand.
+
+Use `ctx = ctx.WithOnePasswordReader(reader)` for an application-provided reader. This takes precedence over all native modes. Listing vaults, items and fields then returns an error. Attach a separate reader for each identity and derive contexts from it. The reader must authorize each reference and keep credentials out of errors, which may be logged.
+
+Successful secret reads are cached for one minute by default. Set `envvar.1password.cache.timeout` to override `envvar.cache.timeout`. `WithSecretTTL` supplies a context-specific lifetime, with zero keeping values for the context lifetime. Rotation can leave cached values and already constructed clients in use. Attach a fresh reader and rebuild clients when changing identity. The default lookup budget is five seconds (`envvar.lookup.timeout`), plus 30 seconds while loading a core. Interactive CLI reads default to two minutes (`envvar.1password.lookup.timeout`). Earlier caller deadlines still apply.
 
 ### WebAssembly
 
@@ -169,6 +183,16 @@ Use `ctx = ctx.WithLocalKubernetes(api)` in WASM with the client from `connectio
 
 The light package uses Kubernetes API types and apimachinery without client-go. The surrounding kubeconfig and transport adapters still use client-go's REST and clientcmd packages. A separate module could export this subset independently. A module-wide replacement for `k8s.io/client-go` would also have to supply those package paths and the native clientset, discovery, and port-forwarding APIs.
 
-`ctx.WithHTTPTransport(...)` attaches a transport to use instead of `fetch`, in any build. With an `*http.Transport` that has a `DialContext`, such as one over a Worker's TCP sockets, TLS settings work in a WebAssembly build too: a private CA, a client certificate, a server name and a handshake timeout are applied to a copy of it. A transport that would ignore them is refused. Whether a server is verified is up to the connection or kubeconfig: `InsecureSkipVerify` on an attached `*http.Transport` is ignored.
+Only `js/wasm` is supported. A dependency prevents `wasip1` builds. Native 1Password tags have no effect here. The host must supply a reader. The native clientset, `Populate` on Kubernetes connections, cloud-specific clients, SQL drivers and telemetry exporters are unavailable. Use an explicit kubeconfig with `KubeconfigConnection.RESTConfig` and `connection.KubernetesAPI`. Ambient cluster lookup and exec authentication are unavailable.
 
-A Kubernetes connection does not need a clientset either. `connection.KubeconfigConnection{...}.RESTConfig(ctx)` returns a `*rest.Config`, and `connection.KubernetesAPI(ctx, config)` reads and creates resources over plain HTTP, through the attached transport and with the kubeconfig's TLS settings and credentials. Kubeconfigs that run a command to sign in are refused in a WebAssembly build. Elsewhere, `Populate` returns a clientset as well.
+Run `make wasm` for the [worker build example](internal/wasmtest/worker/main.go) and [cluster reference example](internal/wasmtest/kubernetes_test.go). The size gate measures the stripped binary. Check deployment size, runtime memory, CPU and outbound network limits separately. CI uses Node and simulated fetch responses. Browsers enforce CORS and can hide redirect details. A host needs fetch or a working dialer.
+
+### Transport and Kubernetes limits
+
+Attach a trusted transport with `ctx = ctx.WithHTTPTransport(transport)`. Use `HTTPConnection.TransportContext(ctx)` or `CreateHTTPClient` to select it. The context-free `Transport()`, client-go clientsets and API-server proxy URLs use their own routing. A REST config with its own transport or dialer also takes precedence.
+
+An attached `*http.Transport` supplies routing. Its server name, custom roots, client certificates, client certificate callback, TLS session cache and `InsecureSkipVerify` are cleared on a copy. Configure trust and client credentials on the connection or kubeconfig. HTTP connections support a handshake timeout and kubeconfigs can specify a server name. OAuth token requests use the attached routing with separate default trust. Custom TLS dialers are refused. In WASM use `DialContext` for TLS or proxy settings that fetch cannot apply. Custom round trippers and verification callbacks are trusted code. They must verify the intended peer, preserve redirect controls and never forward credentials to another origin.
+
+`connection.KubernetesAPI(ctx, config)` and `light.New` use HTTP(S). Use HTTPS for credentials. Recreate the client after changing a CA file when using an attached transport. Grant only the required Kubernetes permissions, including list on secrets for Helm and create on serviceaccounts/token for token requests.
+
+The lightweight client supports JSON reads and creates, including Secret lists and service account token requests. It has no watch, discovery or port forwarding. It rejects redirects and limits each success or error response to 8 MiB. Paginate larger lists. Reads and token requests honor integer `Retry-After` seconds on HTTP 429 and 5xx responses for up to ten retries. Generic creates should not be replayed. Set a request deadline or a nonzero client timeout to bound the whole operation, including retry waits. A custom transport must perform a single hop. Fetch wrappers must preserve Go's manual redirect option, and wrappers around socket transports should expose `WrappedRoundTripper()` so the client can identify the dialer.

@@ -17,7 +17,7 @@ func clientset(config *rest.Config, err error) (kubernetes.Interface, *rest.Conf
 	}
 	client, err := kubernetes.NewForConfig(config)
 	if err != nil {
-		return nil, nil, err
+		return nil, config, err
 	}
 	return client, config, nil
 }

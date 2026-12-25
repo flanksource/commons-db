@@ -97,6 +97,9 @@ func (k Context) CanResolveConnectionReferences() bool {
 // the same connection reference, for the keys of what is cached about it.
 func (k Context) ConnectionCacheScope() string {
 	scope := k.connectionScope()
+	if reader := k.onePasswordReader(); reader != nil {
+		scope += ":reader:" + reader.scope
+	}
 	if cluster, ok := k.Value(clusterScopeKey{}).(string); ok {
 		scope += ":cluster:" + cluster
 	}

@@ -1,6 +1,6 @@
 //go:build !js
 
-package connection
+package light
 
 import netHTTP "net/http"
 

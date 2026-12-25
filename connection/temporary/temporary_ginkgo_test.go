@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,9 +165,16 @@ var _ = Describe("minting", func() {
 	}, SpecTimeout(10*time.Second))
 
 	It("mints a kubeconfig that holds only the service account's token", func(ctx SpecContext) {
+		now := time.Now().UTC().Truncate(time.Second)
+		var attempts atomic.Int32
 		var path, login string
 		var asked authenticationv1.TokenRequest
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if attempts.Add(1) == 1 {
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
 			raw, _ := io.ReadAll(r.Body)
 			path, login = r.URL.Path, r.Header.Get("Authorization")
 			if _, _, err := scheme.Codecs.UniversalDeserializer().Decode(raw, nil, &asked); err != nil {
@@ -186,6 +194,7 @@ contexts: [{name: a, context: {cluster: c, user: u}}], clusters: [{name: c, clus
 		credential, err := real.Request(resolving(ctx, stored), Request{Reference: "connection://k8s", Needed: time.Minute, Scope: json.RawMessage(`{"serviceAccount":"reader","namespace":"uat"}`)})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(path).To(Equal("/api/v1/namespaces/uat/serviceaccounts/reader/token"))
+		Expect(attempts.Load()).To(Equal(int32(2)))
 		Expect(asked.Spec.ExpirationSeconds).To(HaveValue(BeEquivalentTo(600)))
 		Expect(login).To(Equal("Bearer admin-token"))
 		Expect(credential.Connection.Certificate).To(And(ContainSubstring("reader-token"), ContainSubstring(server.URL), Not(ContainSubstring("admin-token"))))

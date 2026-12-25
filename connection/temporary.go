@@ -63,11 +63,10 @@ func (t KubernetesConnection) ServiceAccountKubeconfig(ctx context.Context, requ
 		return nil, time.Time{}, err
 	}
 	seconds := int64(request.TTL.Seconds())
-	var token authenticationv1.TokenRequest
-	if err := api.Create(ctx, authenticationv1.TokenRequest{
-		TypeMeta: metav1.TypeMeta{APIVersion: "authentication.k8s.io/v1", Kind: "TokenRequest"},
-		Spec:     authenticationv1.TokenRequestSpec{ExpirationSeconds: &seconds},
-	}, &token, "api", "v1", "namespaces", request.Namespace, "serviceaccounts", request.ServiceAccount, "token"); err != nil {
+	token, err := api.CoreV1().ServiceAccounts(request.Namespace).CreateToken(ctx, request.ServiceAccount, &authenticationv1.TokenRequest{
+		Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: &seconds},
+	}, metav1.CreateOptions{})
+	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("request a token for service account %s/%s: %w", request.Namespace, request.ServiceAccount, err)
 	}
 	minted := &rest.Config{Host: config.Host, Proxy: config.Proxy, BearerToken: token.Status.Token, TLSClientConfig: rest.TLSClientConfig{

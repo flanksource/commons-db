@@ -29,20 +29,25 @@ func (s transportSettings) isEmpty() bool {
 	return s.TLS == nil && s.HandshakeTimeout == 0 && s.Proxy == nil
 }
 
-// verifying is base, or a copy that verifies its servers when base does not. To
-// skip that is the choice of a connection, for its own server.
+// An attachment supplies routing, not a server name, trust roots or a client identity.
 func verifying(base netHTTP.RoundTripper) netHTTP.RoundTripper {
 	transport, ok := base.(*netHTTP.Transport)
-	if !ok || transport.TLSClientConfig == nil || !transport.TLSClientConfig.InsecureSkipVerify {
+	if !ok || transport.TLSClientConfig == nil {
 		return base
 	}
-	verified := cloneTransport(transport)
-	verified.TLSClientConfig.InsecureSkipVerify = false
-	return verified
+	return cloneTransport(transport)
 }
 
 func cloneTransport(transport *netHTTP.Transport) *netHTTP.Transport {
 	clone := transport.Clone()
+	if cfg := clone.TLSClientConfig; cfg != nil {
+		cfg.InsecureSkipVerify = false
+		cfg.ServerName = ""
+		cfg.RootCAs = nil
+		cfg.Certificates = nil
+		cfg.GetClientCertificate = nil
+		cfg.ClientSessionCache = nil
+	}
 	if clone.IdleConnTimeout == 0 {
 		// Nothing closes the idle connections of a copy but this.
 		clone.IdleConnTimeout = 90 * time.Second
@@ -53,23 +58,23 @@ func cloneTransport(transport *netHTTP.Transport) *netHTTP.Transport {
 // configureTransport is base with settings applied to a copy, or an error when
 // base would ignore them.
 func configureTransport(base netHTTP.RoundTripper, settings transportSettings) (netHTTP.RoundTripper, error) {
-	if settings.isEmpty() {
-		return verifying(base), nil
-	}
 	transport, ok := base.(*netHTTP.Transport)
 	if !ok {
+		if settings.isEmpty() {
+			return base, nil
+		}
 		return nil, fmt.Errorf("the connection's tls or proxy settings need an *http.Transport to apply them to, got %T", base)
 	}
 	if transport.DialTLS != nil || transport.DialTLSContext != nil { //nolint:staticcheck // a caller may still set it
 		return nil, errors.New("the connection's tls or proxy settings cannot be applied to a transport that dials TLS itself: set DialContext on it instead of DialTLSContext")
 	}
+	if settings.isEmpty() {
+		return verifying(base), nil
+	}
 	if isWebAssembly && transport.Dial == nil && transport.DialContext == nil { //nolint:staticcheck // a caller may still set it
 		return nil, fmt.Errorf("the connection's tls or proxy settings, without an http transport that has a DialContext: %w", dbcontext.ErrWebAssembly)
 	}
 	configured := cloneTransport(transport)
-	if configured.TLSClientConfig != nil {
-		configured.TLSClientConfig.InsecureSkipVerify = false
-	}
 	if settings.TLS != nil {
 		configured.TLSClientConfig = overlayTLS(configured.TLSClientConfig, settings.TLS)
 	}
@@ -150,5 +155,5 @@ func kubernetesTransport(attached netHTTP.RoundTripper, config *rest.Config) (ne
 	if err != nil {
 		return nil, err
 	}
-	return rest.HTTPWrappersForConfig(config, withoutFetchRedirects(configured))
+	return rest.HTTPWrappersForConfig(config, configured)
 }
