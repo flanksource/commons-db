@@ -1,9 +1,6 @@
 package connection
 
 import (
-	"crypto/sha256"
-	"encoding/json"
-	"fmt"
 	netHTTP "net/http"
 	"runtime"
 	"sync"
@@ -15,39 +12,44 @@ import (
 // connections, so one made per request pays a handshake every time and leaves
 // its connection behind. Who a request is from is in its headers, so
 // connections that differ only in credentials can share one.
-var pooledTransports sync.Map // [sha256.Size]byte to *netHTTP.Transport
+var pooledTransports sync.Map // tlsSetup to *netHTTP.Transport
 
 // attachedTransports holds the copies of each attached transport, one per TLS
 // setup, for as long as the attached one is in use.
 var attachedTransports sync.Map // weak.Pointer[netHTTP.Transport] to *sync.Map
 
-// setup identifies the TLS settings.
-func (t TLSConfig) setup() ([sha256.Size]byte, error) {
-	setup, err := json.Marshal([]any{t.InsecureSkipVerify, t.HandshakeTimeout, t.CA.ValueStatic, t.Cert.ValueStatic, t.Key.ValueStatic,
-		// A certificate that is configured but resolves empty is an error, not none.
-		t.CA.IsEmpty(), t.Cert.IsEmpty(), t.Key.IsEmpty()})
-	if err != nil {
-		return [sha256.Size]byte{}, fmt.Errorf("identify TLS setup: %w", err)
+// tlsSetup is what tells the transports of two connections apart.
+type tlsSetup struct {
+	insecureSkipVerify bool
+	handshakeTimeout   time.Duration
+	ca, cert, key      string
+	// A certificate that is configured but resolves empty is an error, not none.
+	noCA, noCert, noKey bool
+}
+
+func (t TLSConfig) setup() tlsSetup {
+	return tlsSetup{
+		insecureSkipVerify: t.InsecureSkipVerify, handshakeTimeout: t.HandshakeTimeout,
+		ca: t.CA.ValueStatic, cert: t.Cert.ValueStatic, key: t.Key.ValueStatic,
+		noCA: t.CA.IsEmpty(), noCert: t.Cert.IsEmpty(), noKey: t.Key.IsEmpty(),
 	}
-	return sha256.Sum256(setup), nil
 }
 
 func (t TLSConfig) pooledTransport() (*netHTTP.Transport, error) {
 	if err := t.Supported(); err != nil {
 		return nil, err
 	}
-	key, err := t.setup()
-	if err != nil {
-		return nil, err
-	}
+	key := t.setup()
 	if pooled, ok := pooledTransports.Load(key); ok {
 		return pooled.(*netHTTP.Transport), nil
 	}
 	transport := &netHTTP.Transport{IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 16}
 	if !t.IsEmpty() {
-		if transport.TLSClientConfig, err = t.TLSClientConfig(); err != nil {
+		config, err := t.TLSClientConfig()
+		if err != nil {
 			return nil, err
 		}
+		transport.TLSClientConfig = config
 		transport.TLSHandshakeTimeout = t.HandshakeTimeout
 	}
 	pooled, _ := pooledTransports.LoadOrStore(key, transport)
@@ -61,10 +63,7 @@ func (t TLSConfig) over(attached netHTTP.RoundTripper) (netHTTP.RoundTripper, er
 	if !ok {
 		return t.configure(attached)
 	}
-	key, err := t.setup()
-	if err != nil {
-		return nil, err
-	}
+	key := t.setup()
 	of := weak.Make(transport)
 	copies, known := attachedTransports.Load(of)
 	if known {
