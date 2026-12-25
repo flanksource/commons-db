@@ -30,7 +30,7 @@ it("holds the host, the tool and the open trace's title, leading back to the sea
   container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
   await act(async () => { root.render(
     <QueryClientProvider client={new QueryClient()}>
-      <SourceBreadcrumb host="db.acme.test, prod" title="Traces">
+      <SourceBreadcrumb host="db.acme.test, prod" title="Traces" actions={<button>uat-a</button>}>
         <ConnectionOtel id="search" name="Search" embedded />
       </SourceBreadcrumb>
     </QueryClientProvider>,
@@ -38,12 +38,13 @@ it("holds the host, the tool and the open trace's title, leading back to the sea
   const nav = () => container.querySelector<HTMLElement>("nav[aria-label=Breadcrumb]")!;
   const crumbLink = () => Array.from(nav().querySelectorAll("a")).find((link) => link.textContent === "Traces");
 
-  expect({ parent: nav().dataset.parent, text: nav().textContent, link: crumbLink() }).toEqual({ parent: "/sources", text: "db.acme.test, prodTraces", link: undefined });
+  expect({ parent: nav().dataset.parent, text: nav().textContent, link: crumbLink() }).toEqual({ parent: "/sources", text: "db.acme.test, prodTracesuat-a", link: undefined });
 
   await vi.waitFor(() => expect(container.querySelector("tbody a")).not.toBeNull());
   await act(async () => { container.querySelector<HTMLAnchorElement>("tbody a")!.click(); });
   await vi.waitFor(() => expect(nav().querySelector("h1")?.textContent).toBe(summary.operation));
   expect(container.textContent).not.toContain("Back to trace search");
+  expect(nav().textContent).toContain("uat-a");
 
   await act(async () => { crumbLink()!.click(); });
   await vi.waitFor(() => expect(crumbLink()).toBeUndefined());
