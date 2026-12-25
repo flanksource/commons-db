@@ -111,8 +111,9 @@ func (k Context) ConnectionCacheScope() string {
 
 type clusterScopeKey struct{}
 
-// readerScopeKey holds the number of the attached OnePasswordReader, apart from
-// the reader: a code scan takes what comes out of that for a password.
+// readerScopeKey holds the scope of the attached OnePasswordReader, apart from
+// the reader: a code scan takes what comes out of that, or of any function with
+// its name, for a password.
 type readerScopeKey struct{}
 
 func (k Context) connectionScope() string {
@@ -591,7 +592,10 @@ func (k Context) Wrap(ctx gocontext.Context) Context {
 		wrapped = wrapped.WithTemplateValues(values)
 	}
 	if reader := k.onePasswordReader(); reader != nil {
-		wrapped = wrapped.withOnePasswordReader(reader)
+		wrapped = wrapped.WithValue(onePasswordReaderKey{}, reader)
+	}
+	if scope, ok := k.Value(readerScopeKey{}).(string); ok {
+		wrapped = wrapped.WithValue(readerScopeKey{}, scope)
 	}
 	if attached, ok := k.Value(httpTransportKey{}).(attachedHTTPTransport); ok {
 		wrapped = wrapped.WithValue(httpTransportKey{}, attached)
