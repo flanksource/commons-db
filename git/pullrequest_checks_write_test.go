@@ -205,6 +205,20 @@ var _ = Describe("writing pull request checks", func() {
 		Expect(checks).To(ConsistOf(git.PullRequestCheck{Name: "build", State: "pending"}, git.PullRequestCheck{Name: "author", State: "success"}))
 	})
 
+	It("reads an Azure status without a state, which is how Azure reports a queued check, as pending", func(ctx SpecContext) {
+		api := newFakeAPI(map[string]func(*http.Request) apiReply{
+			"GET " + azureCheckPR + "/iterations":         azureIterations,
+			"GET " + azureCheckPR + "/statuses":           reply(`{"value":[{"id":1,"iterationId":2,"description":"Coverage status check queued","context":{"genre":"lint","name":"codecoverage"}}]}`),
+			"GET /acme/_apis/projects/Platform":           reply(`{"id":"project-id"}`),
+			"GET /acme/Platform/_apis/policy/evaluations": reply(`{"value":[]}`),
+			"GET " + azureCheckPR + "/reviewers":          reply(`{"value":[]}`),
+		})
+		reader := providerClient(models.ConnectionTypeAzureDevops, api.Server.URL+"/acme", nil).Provider.(git.PullRequestChecksReader)
+		checks, err := reader.PullRequestChecks(ctx, repoURL("https://dev.azure.com/acme/Platform/_git/rules", ""), git.PullRequest{Number: 5, HeadSHA: headSHA})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(checks).To(Equal([]git.PullRequestCheck{{Name: "lint/codecoverage", State: "pending"}}))
+	})
+
 	It("updates a GitLab pipeline in the fork with the MR source ref and preserves conflicts", func(ctx SpecContext) {
 		var conflict atomic.Bool
 		api := newFakeAPI(map[string]func(*http.Request) apiReply{
