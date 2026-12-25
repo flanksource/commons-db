@@ -87,7 +87,7 @@ func addProfileTraces(spec *rpc.OpenAPISpec, profile query.Profile, path string)
 	traceID := rpc.OpenAPIParameter{Name: "traceId", In: "path", Required: true, Schema: &rpc.OpenAPISchema{Type: "string"}}
 	spec.Paths[path+"/traces/{traceId}"] = rpc.OpenAPIPath{"get": {
 		Tags: []string{"Profiles"}, OperationID: key + "-trace", Summary: fmt.Sprintf("Open one trace of %s", profile.Name),
-		Parameters: append(tracequery.QueryParameters(false, fixed...), traceID), Responses: responses(tracequery.Detail{}),
+		Parameters: append(tracequery.QueryParameters(false, fixed...), tracequery.ExportParameter(), traceID), Responses: responses(tracequery.Detail{}),
 		Clicky: &rpc.ClickyOperationMeta{Surface: key, Verb: "trace"},
 	}}
 }
