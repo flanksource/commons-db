@@ -40,9 +40,13 @@ func newConnectionBrowserHandler(prefix string, ctx dbcontext.Context, next http
 	return &connectionBrowserHandler{
 		prefix: strings.TrimRight(prefix, "/"), ctx: ctx, next: next,
 		kubernetesClient: func(requestContext context.Context, connection *models.Connection) (kubernetes.Interface, error) {
-			client, _, err := (dbconnection.KubeconfigConnection{
+			config, err := (dbconnection.KubeconfigConnection{
 				ConnectionName: connection.ID.String(),
 			}).Populate(ctx.Wrap(requestContext))
+			if err != nil {
+				return nil, fmt.Errorf("connect to Kubernetes connection %q: %w", connection.Name, err)
+			}
+			client, err := kubernetes.NewForConfig(config)
 			if err != nil {
 				return nil, fmt.Errorf("connect to Kubernetes connection %q: %w", connection.Name, err)
 			}

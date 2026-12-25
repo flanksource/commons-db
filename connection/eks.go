@@ -12,7 +12,6 @@ import (
 	cloudaws "github.com/flanksource/commons-db/cloud/aws"
 	"github.com/flanksource/commons-db/context"
 	"github.com/patrickmn/go-cache"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
 
@@ -47,36 +46,29 @@ func (t *EKSConnection) Populate(ctx ConnectionContext) error {
 	return t.AWSConnection.Populate(ctx)
 }
 
-func (t *EKSConnection) KubernetesClient(ctx context.Context, freshToken bool) (kubernetes.Interface, *rest.Config, error) {
+func (t *EKSConnection) RESTConfig(ctx context.Context, freshToken bool) (*rest.Config, error) {
 	session, err := t.AWSConnection.Client(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	eksEndpoint, ca, err := eksClusterDetails(ctx, t.Cluster, session)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	token, err := getEKSToken(ctx, t.Cluster, session, freshToken)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get token for EKS: %w", err)
+		return nil, fmt.Errorf("failed to get token for EKS: %w", err)
 	}
 
-	restConfig := &rest.Config{
+	return &rest.Config{
 		Host:        eksEndpoint,
 		BearerToken: token,
 		TLSClientConfig: rest.TLSClientConfig{
 			CAData: ca,
 		},
-	}
-
-	clientset, err := kubernetes.NewForConfig(restConfig)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return clientset, restConfig, nil
+	}, nil
 }
 
 func eksClusterDetails(ctx gocontext.Context, clusterName string, session *cloudaws.Session) (string, []byte, error) {

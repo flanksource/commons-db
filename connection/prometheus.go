@@ -37,7 +37,7 @@ func (p *PrometheusConnection) Populate(ctx ConnectionContext) error {
 func (p *PrometheusConnection) NewClient(ctx context.Context) (v1.API, error) {
 	cfg := api.Config{
 		Address:      p.HTTPConnection.URL,
-		RoundTripper: p.HTTPConnection.Transport(),
+		RoundTripper: p.HTTPConnection.Transport(ctx),
 	}
 
 	client, err := api.NewClient(cfg)

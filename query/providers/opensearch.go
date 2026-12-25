@@ -380,7 +380,7 @@ func openSearchClient(ctx context.Context, req query.ProviderRequest) (openSearc
 		if err != nil {
 			return openSearchRuntime{}, err
 		}
-		transport = httpConnection.Transport()
+		transport = httpConnection.Transport(ctx)
 	}
 	if backend.Address == "" {
 		return openSearchRuntime{}, fmt.Errorf("opensearch address is required")
@@ -421,7 +421,7 @@ func openSearchClientForConnection(ctx context.Context, conn *models.Connection)
 	if err != nil {
 		return openSearchRuntime{}, err
 	}
-	transport := observability.ApplyHTTPObservability(ctx, "opensearch", httpConnection.Transport(), nil)
+	transport := observability.ApplyHTTPObservability(ctx, "opensearch", httpConnection.Transport(ctx), nil)
 	searcher, err := opensearch.NewWithTransport(ctx, opensearch.Backend{
 		Address: conn.URL, InspectionKey: fmt.Sprintf("%s:connection:%s:%d", ctx.ConnectionCacheScope(), conn.ID, conn.UpdatedAt.UnixNano()),
 	}, nil, transport)

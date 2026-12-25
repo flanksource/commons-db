@@ -1,16 +1,11 @@
 package context
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/flanksource/commons-db/models"
 )
-
-// ErrWebAssembly is what a WebAssembly build answers where it would need a
-// cluster, a process or the template engine, none of which it has.
-var ErrWebAssembly = errors.New("not available in a WebAssembly build")
 
 // onePassword is nil: only a context's OnePasswordReader reads 1Password.
 var onePassword onePasswordClient

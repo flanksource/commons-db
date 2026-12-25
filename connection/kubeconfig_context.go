@@ -6,20 +6,17 @@ import (
 	"fmt"
 	"net/http"
 
-	dbkubernetes "github.com/flanksource/commons-db/kubernetes"
-	"k8s.io/client-go/kubernetes"
+	"github.com/flanksource/commons-db/context"
+	dutyKubernetes "github.com/flanksource/commons-db/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	api "k8s.io/client-go/tools/clientcmd/api"
 )
 
-func kubernetesClient(options dbkubernetes.Options) (kubernetes.Interface, *rest.Config, error) {
-	config, err := options.RESTConfig()
-	if err != nil {
-		return nil, nil, err
-	}
-	client, err := kubernetes.NewForConfig(config)
-	return client, config, err
+// No connection and no kubeconfig means "use the ambient cluster" —
+// $KUBECONFIG, ~/.kube/config, or the in-cluster service account.
+func ambientCluster(ctx context.Context) (*rest.Config, error) {
+	return dutyKubernetes.AmbientConfig(ctx.Logger)
 }
 
 // proxyURL is the proxy config reaches its server through, "" for none of its own.

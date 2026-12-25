@@ -297,9 +297,9 @@ func (k8sLogsProvider) resolve(ctx context.Context, req query.ProviderRequest) (
 	if selector, err = scopeToConnectionNamespace(ctx, req.Connection, selector); err != nil {
 		return nil, err
 	}
-	client, _, err := (connection.KubeconfigConnection{ConnectionName: req.Connection}).Populate(ctx)
+	client, err := kubernetesClient(ctx, req.Connection)
 	if err != nil {
-		return nil, fmt.Errorf("populate Kubernetes connection: %w", err)
+		return nil, err
 	}
 	limit, err := connection.KubernetesMaxResources(ctx, req.Connection)
 	if err != nil {

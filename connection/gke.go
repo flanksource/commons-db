@@ -8,7 +8,6 @@ import (
 
 	"github.com/flanksource/commons-db/cloud/gcp"
 	"github.com/flanksource/commons-db/context"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
 
@@ -53,39 +52,32 @@ func (t *GKEConnection) Client(ctx context.Context) (*gcp.ContainerClient, error
 	return gcp.NewContainerClient(opts)
 }
 
-func (t *GKEConnection) KubernetesClient(ctx context.Context, freshToken bool) (kubernetes.Interface, *rest.Config, error) {
+func (t *GKEConnection) RESTConfig(ctx context.Context, freshToken bool) (*rest.Config, error) {
 	containerClient, err := t.Client(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	cluster, err := containerClient.GetCluster(ctx, gcp.ClusterRef{Project: t.ProjectID, Location: t.Zone, Cluster: t.Cluster})
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get cluster: %w", err)
+		return nil, fmt.Errorf("failed to get cluster: %w", err)
 	}
 
 	token, err := t.GCPConnection.Token(ctx, freshToken, gcp.ScopeCloudPlatform)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get token for gke: %w", err)
+		return nil, fmt.Errorf("failed to get token for gke: %w", err)
 	}
 
 	ca, err := base64.URLEncoding.DecodeString(cluster.MasterAuth.ClusterCaCertificate)
 	if err != nil {
-		return nil, nil, fmt.Errorf("unable to decode cluster CA certificate: %w", err)
+		return nil, fmt.Errorf("unable to decode cluster CA certificate: %w", err)
 	}
 
-	restConfig := &rest.Config{
+	return &rest.Config{
 		Host:        "https://" + cluster.Endpoint,
 		BearerToken: token.AccessToken,
 		TLSClientConfig: rest.TLSClientConfig{
 			CAData: ca,
 		},
-	}
-
-	clientset, err := kubernetes.NewForConfig(restConfig)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return clientset, restConfig, nil
+	}, nil
 }

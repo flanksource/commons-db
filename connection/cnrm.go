@@ -8,10 +8,7 @@ import (
 
 	"github.com/flanksource/commons-db/cloud/gcp"
 	"github.com/flanksource/commons-db/context"
-	dutyKube "github.com/flanksource/commons-db/kubernetes"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
 
@@ -27,34 +24,35 @@ func (t *CNRMConnection) Populate(ctx ConnectionContext) error {
 	return t.GKE.Populate(ctx)
 }
 
-func (t *CNRMConnection) KubernetesClient(ctx context.Context, freshToken bool) (kubernetes.Interface, *rest.Config, error) {
-	cnrmCluster, restConfig, err := t.GKE.KubernetesClient(ctx, freshToken)
+func (t *CNRMConnection) RESTConfig(ctx context.Context, freshToken bool) (*rest.Config, error) {
+	gkeConfig, err := t.GKE.RESTConfig(ctx, freshToken)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create Kubernetes client for GKE: %w", err)
+		return nil, fmt.Errorf("failed to create REST config for GKE: %w", err)
 	}
 
-	containerResourceKubeClient, _, err := dutyKube.NewKubeClient(ctx.Logger, cnrmCluster, restConfig).
-		GetClientByGroupVersionKind(ctx, "container.cnrm.cloud.google.com", "v1beta1", "ContainerCluster")
+	obj, err := t.clusterResource(ctx, gkeConfig)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get client by GroupVersionKind: %w", err)
+		return nil, fmt.Errorf("failed to get cluster resource: %w", err)
 	}
 
-	obj, err := containerResourceKubeClient.Namespace(t.ClusterResourceNamespace).Get(ctx, t.ClusterResource, metav1.GetOptions{})
+	config, err := t.createRestConfigForClusterResource(ctx, freshToken, obj)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get cluster resource: %w", err)
+		return nil, fmt.Errorf("failed to create REST config for cluster resource: %w", err)
 	}
 
-	clusterResourceRestConfig, err := t.createRestConfigForClusterResource(ctx, freshToken, obj)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create REST config for cluster resource: %w", err)
-	}
+	return config, nil
+}
 
-	clientset, err := kubernetes.NewForConfig(clusterResourceRestConfig)
+// clusterResource reads the ContainerCluster from the cluster that config
+// reaches, where Config Connector keeps it.
+func (t *CNRMConnection) clusterResource(ctx context.Context, config *rest.Config) (*unstructured.Unstructured, error) {
+	api, err := KubernetesAPI(ctx, config)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create Kubernetes clientset: %w", err)
+		return nil, err
 	}
-
-	return clientset, clusterResourceRestConfig, nil
+	obj := &unstructured.Unstructured{}
+	return obj, api.Get(ctx, &obj.Object, "apis", "container.cnrm.cloud.google.com", "v1beta1",
+		"namespaces", t.ClusterResourceNamespace, "containerclusters", t.ClusterResource)
 }
 
 func (t *CNRMConnection) createRestConfigForClusterResource(ctx context.Context, freshToken bool, clusterObj *unstructured.Unstructured) (*rest.Config, error) {
