@@ -23,6 +23,7 @@ import {
   compatibleViews,
   logsView,
   needsDiscovery,
+  routeKey,
   scopeNoun,
   scopeOptions,
   sourceHref,
@@ -32,12 +33,13 @@ import {
   workspaceOf,
   workspaceViews,
   type SavedView,
+  type SourceRoute,
   type Workspace,
   type WorkspaceScope,
   type WorkspaceTool,
 } from "./workspacesModel";
 import { useDiscoverWorkspaces, useWorkspaces } from "./workspacesQuery";
-import { toolKey, viewKey, WorkspacesTree } from "./workspacesTree";
+import { WorkspacesTree } from "./workspacesTree";
 
 /** How the page renders what it embeds: the explorer's own views. */
 export type SourceRendering = {
@@ -49,59 +51,19 @@ export type SourceRendering = {
 
 /** Every server and cluster by host name, with its tools and saved views. */
 export function WorkspacesPage(rendering: SourceRendering) {
-  const { pathname, navigate } = useRouter();
+  const { pathname } = useRouter();
   const workspaces = useWorkspaces();
   const discover = useDiscoverWorkspaces();
   const { data: profiles = [] } = useProfiles();
   const { data: connections = [] } = useConnectionRows();
   const views = useMemo(() => viewsByConnection(profiles, connections), [profiles, connections]);
-  const pending = useMemo(
-    () => new Set(discover.isPending ? discover.variables.ids : []),
-    [discover.isPending, discover.variables],
-  );
-  const all = workspaces.data ?? [];
   const route = sourceRoute(pathname);
-  const workspace = route && workspaceOf(all, route.connectionId);
+  const workspace = route && workspaceOf(workspaces.data ?? [], route.connectionId);
   const scope = workspace?.scopes.find((item) => item.connectionId === route!.connectionId);
   const openView =
     route && "view" in route && scope
       ? compatibleViews(profiles, scope).find((view) => view.surfaceKey === route.view)
       : undefined;
-  const unknown = all.filter((item) => !item.resolved && needsDiscovery(item));
-
-  /** Stay on the environment being read when moving within its host. */
-  const connectionIn = (target: Workspace) =>
-    target.id === workspace?.id ? route!.connectionId : target.scopes[0]!.connectionId;
-
-  const tree = workspaces.isPending ? (
-    <p role="status" className="p-3 text-sm text-muted-foreground">Loading data sources…</p>
-  ) : (
-    <WorkspacesTree
-      workspaces={all}
-      views={views}
-      openView={openView}
-      selectedKey={
-        workspace && route
-          ? "view" in route
-            ? viewKey(workspace, route.view)
-            : toolKey(workspace, route.tool)
-          : undefined
-      }
-      selectedConnection={route?.connectionId}
-      pending={pending}
-      onSelect={(node) => {
-        if (node.type === "tool")
-          navigate(sourceHref({ connectionId: connectionIn(node.workspace), tool: node.tool }));
-        if (node.type === "view")
-          navigate(sourceHref({ connectionId: node.view.connectionId, view: node.view.surfaceKey }));
-      }}
-      onOpen={(opened) => {
-        if (needsDiscovery(opened) && !discover.isPending)
-          discover.mutate({ ids: opened.scopes.map((item) => item.connectionId) });
-      }}
-    />
-  );
-  const error = workspaces.error ?? discover.error;
 
   return (
     <WorkspaceLayout
@@ -115,26 +77,14 @@ export function WorkspacesPage(rendering: SourceRendering) {
           location: "left",
           width: 320,
           content: (
-            <div className="h-full overflow-auto">
-              {error ? <p role="alert" className="p-3 text-sm text-destructive">{error.message}</p> : null}
-              {unknown.length > 0 ? (
-                <div className="px-2 pt-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="w-full"
-                    disabled={discover.isPending}
-                    title="Reads each host name from its connection's secret. No password is read."
-                    onClick={() =>
-                      discover.mutate({ ids: unknown.flatMap((item) => item.scopes.map((s) => s.connectionId)) })
-                    }
-                  >
-                    {discover.isPending ? "Looking up…" : `Look up ${unknown.length} unknown hosts`}
-                  </Button>
-                </div>
-              ) : null}
-              {tree}
-            </div>
+            <SourcesPane
+              workspaces={workspaces}
+              discover={discover}
+              views={views}
+              openView={openView}
+              route={route}
+              workspace={workspace}
+            />
           ),
         },
         {
@@ -169,10 +119,79 @@ export function WorkspacesPage(rendering: SourceRendering) {
   );
 }
 
+type SourcesPaneProps = {
+  workspaces: ReturnType<typeof useWorkspaces>;
+  discover: ReturnType<typeof useDiscoverWorkspaces>;
+  views: ReadonlyMap<string, SavedView[]>;
+  openView: SavedView | undefined;
+  route: SourceRoute | undefined;
+  /** The workspace the route's connection belongs to. */
+  workspace: Workspace | undefined;
+};
+
+function SourcesPane({ workspaces, discover, views, openView, route, workspace }: SourcesPaneProps) {
+  const { navigate } = useRouter();
+  const pending = useMemo(
+    () => new Set(discover.isPending ? discover.variables.ids : []),
+    [discover.isPending, discover.variables],
+  );
+  const all = workspaces.data ?? [];
+  const unknown = all.filter((item) => !item.resolved && needsDiscovery(item));
+  const error = workspaces.error ?? discover.error;
+
+  /** Stay on the environment being read when moving within its host. */
+  const connectionIn = (target: Workspace) =>
+    target.id === workspace?.id ? route!.connectionId : target.scopes[0]!.connectionId;
+
+  return (
+    <div className="h-full overflow-auto">
+      {error ? <p role="alert" className="p-3 text-sm text-destructive">{error.message}</p> : null}
+      {unknown.length > 0 ? (
+        <div className="px-2 pt-2">
+          <Button
+            size="sm"
+            variant="outline"
+            className="w-full"
+            disabled={discover.isPending}
+            title="Reads each host name from its connection's secret. No password is read."
+            onClick={() =>
+              discover.mutate({ ids: unknown.flatMap((item) => item.scopes.map((s) => s.connectionId)) })
+            }
+          >
+            {discover.isPending ? "Looking up…" : `Look up ${unknown.length} unknown hosts`}
+          </Button>
+        </div>
+      ) : null}
+      {workspaces.isPending ? (
+        <p role="status" className="p-3 text-sm text-muted-foreground">Loading data sources…</p>
+      ) : (
+        <WorkspacesTree
+          workspaces={all}
+          views={views}
+          openView={openView}
+          selectedKey={routeKey(workspace, route)}
+          selectedConnection={route?.connectionId}
+          pending={pending}
+          onSelect={(node) => {
+            if (node.type === "tool")
+              navigate(sourceHref({ connectionId: connectionIn(node.workspace), tool: node.tool }));
+            if (node.type === "view")
+              navigate(sourceHref({ connectionId: node.view.connectionId, view: node.view.surfaceKey }));
+          }}
+          onOpen={(opened) => {
+            if (needsDiscovery(opened) && !discover.isPending)
+              discover.mutate({ ids: opened.scopes.map((item) => item.connectionId) });
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 type SourceViewProps = {
   workspace: Workspace;
   scope: WorkspaceScope;
-  route: NonNullable<ReturnType<typeof sourceRoute>>;
+  route: SourceRoute;
   openView: SavedView | undefined;
   profiles: readonly ProfileDocument[];
   /** The views stored in this workspace. */

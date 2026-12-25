@@ -14,7 +14,9 @@ import {
 import { useEffect, useRef, useState } from "react";
 import {
   scopeSummary,
+  toolKey,
   toolLabel,
+  viewKey,
   workspaceViews,
   type SavedView,
   type Workspace,
@@ -34,9 +36,6 @@ export type SourceNode =
   | { type: "host"; key: string; workspace: Workspace }
   | { type: "tool"; key: string; workspace: Workspace; tool: WorkspaceTool }
   | { type: "view"; key: string; workspace: Workspace; view: SavedView };
-
-export const toolKey = (workspace: Workspace, tool: WorkspaceTool) => `${workspace.id}/${tool}`;
-export const viewKey = (workspace: Workspace, surfaceKey: string) => `${workspace.id}/view/${surfaceKey}`;
 
 function nodeLabel(node: SourceNode): string {
   if (node.type === "host") return node.workspace.host;
