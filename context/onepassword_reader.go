@@ -37,9 +37,13 @@ func (k Context) WithOnePasswordReader(reader OnePasswordReader) Context {
 	if reader == nil {
 		panic("1password reader is required")
 	}
-	return k.WithValue(onePasswordReaderKey{}, &attachedOnePasswordReader{
+	return k.withOnePasswordReader(&attachedOnePasswordReader{
 		reader: reader, scope: strconv.FormatUint(onePasswordReaderScopes.Add(1), 10),
 	})
+}
+
+func (k Context) withOnePasswordReader(reader *attachedOnePasswordReader) Context {
+	return k.WithValue(onePasswordReaderKey{}, reader).WithValue(readerScopeKey{}, reader.scope)
 }
 
 func (k Context) onePasswordReader() *attachedOnePasswordReader {

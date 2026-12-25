@@ -15,6 +15,7 @@ import (
 	netHTTP "net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"sync/atomic"
 	"time"
 
@@ -157,12 +158,39 @@ var _ = Describe("An attached HTTP transport", func() {
 			Expect(dialed.Load()).To(BeEquivalentTo(1))
 		})
 
+		It("shares a copy between clients with the same TLS settings, and none others", func() {
+			attached.TLSClientConfig = &tls.Config{ServerName: "unrelated.invalid"}
+			trusting := HTTPConnection{TLS: TLSConfig{InsecureSkipVerify: true}}
+			for range 3 {
+				response, err := get(ctx, trusting)
+				Expect(err).NotTo(HaveOccurred())
+				_, _ = io.Copy(io.Discard, response.Body)
+				Expect(response.Body.Close()).To(Succeed())
+			}
+			Expect(dialed.Load()).To(BeEquivalentTo(1))
+			_, err := get(ctx, HTTPConnection{})
+			Expect(err).To(MatchError(ContainSubstring("certificate")))
+			other, err := trusting.TLS.over(attached.Clone())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(trusting.TLS.over(attached)).NotTo(BeIdenticalTo(other))
+		})
+
+		It("lets go of its copies when it is no longer used", func() {
+			held := func() (count int) {
+				attachedTransports.Range(func(any, any) bool { count++; return true })
+				return count
+			}
+			before := held()
+			_, err := TLSConfig{InsecureSkipVerify: true}.over(&netHTTP.Transport{})
+			Expect(err).NotTo(HaveOccurred())
+			Eventually(func() int { runtime.GC(); return held() }).Should(BeNumerically("<=", before))
+		})
+
 		It("closes the idle connections of its copies", func() {
 			configured, err := TLSConfig{InsecureSkipVerify: true}.over(attached)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(configured).To(HaveField("IdleConnTimeout", BeNumerically(">", 0)))
-			attached.IdleConnTimeout = time.Second
-			configured, err = TLSConfig{InsecureSkipVerify: true}.over(attached)
+			configured, err = TLSConfig{InsecureSkipVerify: true}.over(&netHTTP.Transport{IdleConnTimeout: time.Second})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(configured).To(HaveField("IdleConnTimeout", time.Second), "the caller's own is kept")
 		})
@@ -216,6 +244,28 @@ var _ = Describe("An attached HTTP transport", func() {
 			Expect(get(&rest.Config{Host: "https://example.com", BearerToken: "token"})).To(MatchError(ContainSubstring("certificate signed by unknown authority")))
 			Expect(get(&rest.Config{Host: "https://example.com", BearerToken: "token", Proxy: proxy})).To(MatchError(ContainSubstring("certificate signed by unknown authority")))
 			Expect(get(&rest.Config{Host: "https://example.com", TLSClientConfig: rest.TLSClientConfig{Insecure: true}})).To(Succeed())
+		})
+
+		It("follows the config's disable-compression, on a copy", func() {
+			accepted := func(config *rest.Config) string {
+				config.Host = "http://example.com"
+				var header string
+				plain := httptest.NewServer(netHTTP.HandlerFunc(func(w netHTTP.ResponseWriter, r *netHTTP.Request) {
+					header = r.Header.Get("Accept-Encoding")
+					_, _ = io.WriteString(w, "{}")
+				}))
+				defer plain.Close()
+				routed := &netHTTP.Transport{DialContext: func(ctx gocontext.Context, network, _ string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, network, plain.Listener.Addr().String())
+				}}
+				api, err := KubernetesAPI(dbcontext.New().WithHTTPTransport(routed), config)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(api.Get(ctx, &answer{}, "version")).To(Succeed())
+				Expect(routed.DisableCompression).To(BeFalse())
+				return header
+			}
+			Expect(accepted(&rest.Config{})).To(Equal("gzip"))
+			Expect(accepted(&rest.Config{DisableCompression: true})).To(BeEmpty())
 		})
 
 		It("needs none", func() {
