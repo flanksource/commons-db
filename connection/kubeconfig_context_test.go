@@ -29,7 +29,7 @@ var _ = Describe("Selected Kubernetes connection", func() {
 	DescribeTable("does not interpret certificate content as a server file path", func(context string) {
 		file := filepath.Join(GinkgoT().TempDir(), "config")
 		Expect(clientcmd.WriteToFile(api.Config{CurrentContext: "selected", Clusters: map[string]*api.Cluster{"cluster": {Server: "https://cluster.example.test"}}, Contexts: map[string]*api.Context{"selected": {Cluster: "cluster"}}}, file)).To(Succeed())
-		_, err := (KubeconfigConnection{Kubeconfig: &types.EnvVar{ValueStatic: file}, Kubecontext: context}).Populate(dbcontext.New())
+		_, _, err := (KubeconfigConnection{Kubeconfig: &types.EnvVar{ValueStatic: file}, Kubecontext: context}).Populate(dbcontext.New())
 		Expect(err).To(HaveOccurred())
 	}, Entry("current context", ""), Entry("named context", "selected"))
 
@@ -40,7 +40,7 @@ var _ = Describe("Selected Kubernetes connection", func() {
 		model := models.Connection{Name: "cluster", Type: models.ConnectionTypeKubernetes, Properties: map[string]string{"kubeconfig": file, "kubecontext": "second"}}
 		ctx := dbcontext.New().WithConnectionResolver(func(dbcontext.Context, string) (*models.Connection, error) { return &model, nil })
 		conn := KubernetesConnection{KubeconfigConnection: KubeconfigConnection{ConnectionName: "connection://cluster"}}
-		config, err := conn.Populate(ctx, false)
+		_, config, err := conn.Populate(ctx, false)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(config.Host).To(Equal("https://two.example.test"))
 		cmd := exec.Command("true")

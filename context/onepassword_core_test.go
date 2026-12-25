@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/onsi/ginkgo/v2"
@@ -89,6 +90,28 @@ var _ = ginkgo.Describe("1Password's own core", ginkgo.Serial, func() {
 		Expect(read(New())).To(MatchError(ContainSubstring("nobody home")))
 	})
 
+	ginkgo.It("serves several accounts at once", func() {
+		var group errgroup.Group
+		var mu sync.Mutex
+		http.DefaultClient = &http.Client{Transport: roundTrip(func(request *http.Request) (*http.Response, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			asked = append(asked, request.URL.Host)
+			return nil, errors.New("nobody home")
+		})}
+		for _, account := range []string{"a", "b", "c", "a"} {
+			token := serviceAccountToken(account + ".1password.com")
+			group.Go(func() error {
+				if _, err := onePassword.read(New(), token, reference); err == nil || !strings.Contains(err.Error(), "nobody home") {
+					return fmt.Errorf("account %s: %w", account, err)
+				}
+				return nil
+			})
+		}
+		Expect(group.Wait()).To(Succeed())
+		Expect(asked).To(ConsistOf("a.1password.com", "b.1password.com", "c.1password.com", "a.1password.com"))
+	})
+
 	ginkgo.It("reads through the signed-in op without a token", func() {
 		dir := ginkgo.GinkgoT().TempDir()
 		Expect(os.WriteFile(filepath.Join(dir, "op"), []byte("#!/bin/sh\nprintf from-op\n"), 0o700)).To(Succeed()) //nolint:gosec
@@ -138,7 +161,7 @@ var _ = ginkgo.Describe("1Password core sessions", func() {
 			<-busy
 			return token + reference, nil
 		}
-		core := newOnePasswordCore(loaded)
+		core := newOnePasswordCore(loaded, true)
 		var group errgroup.Group
 		for i := range 20 {
 			token := []string{"a", "b"}[i%2]
@@ -154,8 +177,46 @@ var _ = ginkgo.Describe("1Password core sessions", func() {
 		Expect(signedIn).To(ConsistOf("a", "b"))
 	})
 
+	ginkgo.DescribeTable("a lookup that hangs", func(shared bool, other string) {
+		hanging, release := make(chan struct{}), make(chan struct{})
+		read = func(token, _ string) (string, error) {
+			if token == "slow" {
+				close(hanging)
+				<-release
+			}
+			return "read", nil
+		}
+		core := newOnePasswordCore(loaded, shared)
+		var group errgroup.Group
+		group.Go(func() error { _, err := core.read(New(), "slow", "x"); return err })
+		<-hanging
+		for token, outcome := range map[string]string{"slow": "waits", "quick": other} {
+			ctx, cancel := New().WithTimeout(50 * time.Millisecond)
+			_, err := core.read(ctx, token, "x")
+			cancel()
+			if outcome == "waits" {
+				Expect(err).To(And(MatchError(ContainSubstring("another 1password lookup")), MatchError(gocontext.DeadlineExceeded)), token)
+			} else {
+				Expect(err).NotTo(HaveOccurred(), token)
+			}
+		}
+		close(release)
+		Expect(group.Wait()).To(Succeed())
+	},
+		ginkgo.Entry("holds up its own account when each has a core", false, "goes on"),
+		ginkgo.Entry("holds up every account when they share one", true, "waits"),
+	)
+
+	ginkgo.It("keeps a limited number of accounts signed in", func() {
+		core := newOnePasswordCore(loaded, false)
+		for i := range maxOnePasswordSessions + 1 {
+			Expect(core.read(New(), fmt.Sprint(i), "x")).To(Equal(fmt.Sprint(i) + " read x"))
+		}
+		Expect(core.accounts).To(HaveLen(1))
+	})
+
 	ginkgo.It("signs in again, once, when a session has ended", func() {
-		core := newOnePasswordCore(loaded)
+		core := newOnePasswordCore(loaded, true)
 		Expect(core.read(New(), "a", "x")).To(Equal("a read x"))
 		reads := 0
 		read = func(string, string) (string, error) {
@@ -173,7 +234,7 @@ var _ = ginkgo.Describe("1Password core sessions", func() {
 	})
 
 	ginkgo.It("keeps the session after an error of the reference's own", func() {
-		core := newOnePasswordCore(loaded)
+		core := newOnePasswordCore(loaded, true)
 		read = func(string, string) (string, error) {
 			return "", errors.New("no item matched the reference, token a-token")
 		}
@@ -185,7 +246,7 @@ var _ = ginkgo.Describe("1Password core sessions", func() {
 
 	ginkgo.It("goes on loading after its first caller gives up, and allows time for it until then", func() {
 		proceed := make(chan struct{})
-		core := newOnePasswordCore(func() (onePasswordSignIn, error) { <-proceed; return signIn, nil })
+		core := newOnePasswordCore(func() (onePasswordSignIn, error) { <-proceed; return signIn, nil }, true)
 		ctx, cancel := New().WithTimeout(time.Millisecond)
 		defer cancel()
 		_, err := core.read(ctx, "a", "x")
@@ -203,7 +264,7 @@ var _ = ginkgo.Describe("1Password core sessions", func() {
 				return nil, errors.New("no such file")
 			}
 			return signIn, nil
-		})
+		}, true)
 		_, err := core.read(New(), "a", "x")
 		Expect(err).To(MatchError("no such file"))
 		Expect(core.read(New(), "a", "x")).To(Equal("a read x"))
@@ -219,7 +280,7 @@ var _ = ginkgo.Describe("1Password core sessions", func() {
 			return func(gocontext.Context, string) (onePasswordSession, error) {
 				return fakeOnePasswordSession{record: record}, nil
 			}, nil
-		})
+		}, true)
 		fields, err := core.fields(New(), "a", "v", "i")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(fields).To(Equal([]OnePasswordField{

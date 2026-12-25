@@ -1,7 +1,6 @@
 package connection
 
 import (
-	"context"
 	"io"
 	"net"
 	netHTTP "net/http"
@@ -36,7 +35,7 @@ var _ = Describe("HTTPConnection.Transport", func() {
 	get := func(tls TLSConfig, user string) (string, error) {
 		connection := HTTPConnection{TLS: tls}
 		connection.Username.ValueStatic, connection.Password.ValueStatic = user, "example"
-		response, err := (&netHTTP.Client{Transport: connection.Transport(context.Background())}).Get(server.URL)
+		response, err := (&netHTTP.Client{Transport: connection.Transport()}).Get(server.URL)
 		if err != nil {
 			return "", err
 		}

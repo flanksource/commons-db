@@ -39,16 +39,12 @@ func authProvider(clusterAddress string, config map[string]string, persister res
 }
 
 func populatedClient(ctx Context, conn KubernetesConnection) (kubernetes.Interface, *rest.Config, error) {
-	config, err := conn.Populate(ctx, true)
+	client, config, err := conn.Populate(ctx, true)
 	if err != nil {
 		return nil, nil, fmt.Errorf("error refreshing kubernetes client: %w", err)
 	}
-	if config == nil {
+	if client == nil || config == nil {
 		return nil, nil, fmt.Errorf("kubernetes connection %s names no cluster", conn)
-	}
-	client, err := kubernetes.NewForConfig(config)
-	if err != nil {
-		return nil, nil, fmt.Errorf("error refreshing kubernetes client: %w", err)
 	}
 	return client, config, nil
 }

@@ -52,7 +52,7 @@ Query parameters other than `kind`, `selector` and `port` stay on the expanded U
 
 ### Authentication through the apiserver proxy
 
-Requests to an expanded `proxy://` URL authenticate to the apiserver with the kubeconfig identity that resolved it: bearer token, basic, exec plugin or client certificate, plus its CA. `HTTPConnection.Transport(ctx)` and `CreateHTTPClient` apply this automatically.
+Requests to an expanded `proxy://` URL authenticate to the apiserver with the kubeconfig identity that resolved it: bearer token, basic, exec plugin or client certificate, plus its CA. `HTTPConnection.Transport()`, `TransportContext(ctx)` and `CreateHTTPClient` apply this automatically.
 
 The apiserver deletes the `Authorization` header after it authenticates a request, before it proxies it to the Service or pod. A backend behind `proxy://` therefore never receives a basic, bearer or OAuth credential sent in `Authorization`. A connection with such credentials, or with TLS settings (which would apply to the apiserver hop), fails with an error instead of silently dropping them. To authenticate to the backend:
 

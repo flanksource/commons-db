@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 	ktesting "k8s.io/client-go/testing"
@@ -309,9 +310,9 @@ func TestKubernetesClientRefreshIsCoalescedAndRaceSafe(t *testing.T) {
 
 type refreshingKubernetesConnection struct{ calls atomic.Int32 }
 
-func (c *refreshingKubernetesConnection) Populate(Context, bool) (*rest.Config, error) {
+func (c *refreshingKubernetesConnection) Populate(Context, bool) (kubernetes.Interface, *rest.Config, error) {
 	c.calls.Add(1)
-	return &rest.Config{Host: "https://cluster", BearerToken: "token"}, nil
+	return fake.NewSimpleClientset(), &rest.Config{Host: "https://cluster", BearerToken: "token"}, nil
 }
 
 func (*refreshingKubernetesConnection) Hash() string    { return "safe-hash" }

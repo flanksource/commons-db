@@ -83,7 +83,7 @@ func TestConnectionThroughTheCallersReader(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Errorf("client: %s", response.Status)
 	}
-	plain, err := (&http.Client{Transport: http1.Transport(ctx)}).Get(server.URL)
+	plain, err := (&http.Client{Transport: http1.TransportContext(ctx)}).Get(server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestTLSThroughAnAttachedTransport(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, network, address)
 	}})
 
-	config, err := connection.KubeconfigConnection{ConnectionName: "connection://cluster"}.Populate(attached)
+	config, err := connection.KubeconfigConnection{ConnectionName: "connection://cluster"}.RESTConfig(attached)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestTLSThroughAnAttachedTransport(t *testing.T) {
 	}
 
 	private := connection.HTTPConnection{TLS: connection.TLSConfig{CA: types.EnvVar{ValueStatic: string(ca)}}}
-	response, err := (&http.Client{Transport: private.Transport(attached)}).Get(server.URL)
+	response, err := (&http.Client{Transport: private.TransportContext(attached)}).Get(server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestRefusesWhatNeedsANativeBuild(t *testing.T) {
 		}
 	}
 
-	if _, err := (connection.KubeconfigConnection{}).Populate(context.New()); !errors.Is(err, context.ErrWebAssembly) {
+	if _, err := (connection.KubeconfigConnection{}).RESTConfig(context.New()); !errors.Is(err, context.ErrWebAssembly) {
 		t.Errorf("the ambient cluster: %v", err)
 	}
 
@@ -197,7 +197,7 @@ func TestRefusesWhatNeedsANativeBuild(t *testing.T) {
 	if _, err := connection.CreateHTTPClient(context.New(), insecure); !errors.Is(err, context.ErrWebAssembly) {
 		t.Errorf("client with tls settings: %v", err)
 	}
-	if _, err := insecure.Transport(context.New()).RoundTrip(httptest.NewRequest(http.MethodGet, "https://example.com", nil)); !errors.Is(err, context.ErrWebAssembly) {
+	if _, err := insecure.TransportContext(context.New()).RoundTrip(httptest.NewRequest(http.MethodGet, "https://example.com", nil)); !errors.Is(err, context.ErrWebAssembly) {
 		t.Errorf("transport with tls settings: %v", err)
 	}
 }

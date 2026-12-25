@@ -22,7 +22,8 @@ var httpTransportScopes atomic.Uint64
 // transport: those of an HTTP connection, and those of a Kubernetes connection
 // to its cluster. A connection's own TLS settings are applied to a copy of it,
 // which needs an *http.Transport; in a WebAssembly build also one that dials,
-// since the runtime's fetch takes no TLS settings.
+// since the runtime's fetch takes no TLS settings. InsecureSkipVerify is a
+// connection's to set, or a kubeconfig's: on an *http.Transport it is ignored.
 //
 // Each call makes a ConnectionCacheScope of its own, so attach a transport once
 // and derive contexts from the result.

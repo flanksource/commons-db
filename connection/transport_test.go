@@ -14,6 +14,7 @@ import (
 	"net"
 	netHTTP "net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync/atomic"
 	"time"
 
@@ -60,7 +61,7 @@ var _ = Describe("An attached HTTP transport", func() {
 
 	Describe("of an HTTP connection", func() {
 		get := func(ctx dbcontext.Context, conn HTTPConnection) (*netHTTP.Response, error) {
-			return (&netHTTP.Client{Transport: conn.Transport(ctx)}).Get("https://example.com/")
+			return (&netHTTP.Client{Transport: conn.TransportContext(ctx)}).Get("https://example.com/")
 		}
 
 		It("carries the connection's CA, client certificate and credentials", func() {
@@ -91,15 +92,44 @@ var _ = Describe("An attached HTTP transport", func() {
 			Expect(err).To(MatchError(ContainSubstring("certificate")))
 		})
 
-		It("verifies against the connection's CA through a transport that verifies nothing", func() {
+		DescribeTable("verifies the server through a transport that verifies nothing", func(settings func(cert, key string) HTTPConnection) {
 			attached.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // what is tested
-			ca, _ := clientCertificate("another authority")
-			_, err := get(ctx, HTTPConnection{TLS: TLSConfig{CA: types.EnvVar{ValueStatic: ca}}})
-			Expect(err).To(MatchError(ContainSubstring("certificate")))
+			conn := settings(clientCertificate("another authority"))
+			_, err := get(ctx, conn)
+			Expect(err).To(MatchError(ContainSubstring("certificate signed by unknown authority")))
+			client, err := CreateHTTPClient(ctx, conn)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = client.R(ctx).Get("https://example.com/")
+			Expect(err).To(MatchError(ContainSubstring("certificate signed by unknown authority")))
+			Expect(attached.TLSClientConfig.InsecureSkipVerify).To(BeTrue(), "the caller's transport is not changed")
+
+			conn.TLS.InsecureSkipVerify = true
+			response, err := get(ctx, conn)
+			Expect(err).NotTo(HaveOccurred(), "unless the connection asks not to")
+			Expect(response.Body.Close()).To(Succeed())
+		},
+			Entry("no TLS settings", func(string, string) HTTPConnection { return HTTPConnection{} }),
+			Entry("another CA", func(ca, _ string) HTTPConnection {
+				return HTTPConnection{TLS: TLSConfig{CA: types.EnvVar{ValueStatic: ca}}}
+			}),
+			Entry("a client certificate", func(cert, key string) HTTPConnection {
+				return HTTPConnection{TLS: TLSConfig{Cert: types.EnvVar{ValueStatic: cert}, Key: types.EnvVar{ValueStatic: key}}}
+			}),
+			Entry("a handshake timeout", func(string, string) HTTPConnection {
+				return HTTPConnection{TLS: TLSConfig{HandshakeTimeout: time.Minute}}
+			}),
+		)
+
+		It("verifies the server that has the OAuth tokens, whatever the connection's own", func() {
+			attached.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // what is tested
+			conn := HTTPConnection{TLS: TLSConfig{InsecureSkipVerify: true}, OAuth: types.OAuth{
+				ClientID: types.EnvVar{ValueStatic: "id"}, ClientSecret: types.EnvVar{ValueStatic: "secret"}, TokenURL: "https://login.example.com/token"}}
+			_, err := get(ctx, conn)
+			Expect(err).To(MatchError(ContainSubstring("certificate signed by unknown authority")))
 		})
 
 		It("keeps one network connection across requests", func() {
-			client := &netHTTP.Client{Transport: HTTPConnection{TLS: TLSConfig{InsecureSkipVerify: true}}.Transport(ctx)}
+			client := &netHTTP.Client{Transport: HTTPConnection{TLS: TLSConfig{InsecureSkipVerify: true}}.TransportContext(ctx)}
 			for range 3 {
 				response, err := client.Get("https://example.com/")
 				Expect(err).NotTo(HaveOccurred())
@@ -154,6 +184,20 @@ var _ = Describe("An attached HTTP transport", func() {
 			Expect(api.Get(ctx, &out, "api", "v1")).To(Succeed())
 			Expect(out).To(Equal(answer{Path: "/api/v1", Client: "reader", Authorization: "Bearer token"}))
 			Expect(dialed.Load()).To(BeEquivalentTo(1))
+		})
+
+		It("verifies the cluster through a transport that verifies nothing, unless the config asks not to", func() {
+			attached.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // what is tested
+			get := func(config *rest.Config) error {
+				api, err := KubernetesAPI(ctx, config)
+				Expect(err).NotTo(HaveOccurred())
+				var out answer
+				return api.Get(ctx, &out, "version")
+			}
+			proxy := func(*netHTTP.Request) (*url.URL, error) { return nil, nil }
+			Expect(get(&rest.Config{Host: "https://example.com", BearerToken: "token"})).To(MatchError(ContainSubstring("certificate signed by unknown authority")))
+			Expect(get(&rest.Config{Host: "https://example.com", BearerToken: "token", Proxy: proxy})).To(MatchError(ContainSubstring("certificate signed by unknown authority")))
+			Expect(get(&rest.Config{Host: "https://example.com", TLSClientConfig: rest.TLSClientConfig{Insecure: true}})).To(Succeed())
 		})
 
 		It("needs none", func() {

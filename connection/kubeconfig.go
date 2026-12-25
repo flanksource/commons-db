@@ -64,9 +64,9 @@ type KubeconfigConnection struct {
 	KubeconfigPath string        `json:"kubeconfigPath,omitempty" yaml:"kubeconfigPath,omitempty"`
 }
 
-// Populate is how to reach the connection's cluster, and as whom. It makes no
-// client: pass it to KubernetesAPI, or to the client-go one that is needed.
-func (t KubeconfigConnection) Populate(ctx context.Context) (*rest.Config, error) {
+// RESTConfig is how to reach the connection's cluster, and as whom. It makes no
+// client, so it also works in a WebAssembly build: pass it to KubernetesAPI.
+func (t KubeconfigConnection) RESTConfig(ctx context.Context) (*rest.Config, error) {
 	if t.ConnectionName != "" {
 		connection, err := ctx.HydrateConnectionByURL(t.ConnectionName)
 		if err != nil {

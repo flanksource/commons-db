@@ -29,11 +29,32 @@ func (s transportSettings) isEmpty() bool {
 	return s.TLS == nil && s.HandshakeTimeout == 0 && s.Proxy == nil
 }
 
+// verifying is base, or a copy that verifies its servers when base does not. To
+// skip that is the choice of a connection, for its own server.
+func verifying(base netHTTP.RoundTripper) netHTTP.RoundTripper {
+	transport, ok := base.(*netHTTP.Transport)
+	if !ok || transport.TLSClientConfig == nil || !transport.TLSClientConfig.InsecureSkipVerify {
+		return base
+	}
+	verified := cloneTransport(transport)
+	verified.TLSClientConfig.InsecureSkipVerify = false
+	return verified
+}
+
+func cloneTransport(transport *netHTTP.Transport) *netHTTP.Transport {
+	clone := transport.Clone()
+	if clone.IdleConnTimeout == 0 {
+		// Nothing closes the idle connections of a copy but this.
+		clone.IdleConnTimeout = 90 * time.Second
+	}
+	return clone
+}
+
 // configureTransport is base with settings applied to a copy, or an error when
 // base would ignore them.
 func configureTransport(base netHTTP.RoundTripper, settings transportSettings) (netHTTP.RoundTripper, error) {
 	if settings.isEmpty() {
-		return base, nil
+		return verifying(base), nil
 	}
 	transport, ok := base.(*netHTTP.Transport)
 	if !ok {
@@ -45,10 +66,9 @@ func configureTransport(base netHTTP.RoundTripper, settings transportSettings) (
 	if isWebAssembly && transport.Dial == nil && transport.DialContext == nil { //nolint:staticcheck // a caller may still set it
 		return nil, fmt.Errorf("the connection's tls or proxy settings, without an http transport that has a DialContext: %w", dbcontext.ErrWebAssembly)
 	}
-	configured := transport.Clone()
-	if configured.IdleConnTimeout == 0 {
-		// Nothing closes the idle connections of a copy but this.
-		configured.IdleConnTimeout = 90 * time.Second
+	configured := cloneTransport(transport)
+	if configured.TLSClientConfig != nil {
+		configured.TLSClientConfig.InsecureSkipVerify = false
 	}
 	if settings.TLS != nil {
 		configured.TLSClientConfig = overlayTLS(configured.TLSClientConfig, settings.TLS)
@@ -62,15 +82,16 @@ func configureTransport(base netHTTP.RoundTripper, settings transportSettings) (
 	return configured, nil
 }
 
-// overlayTLS sets on base what the connection chose. A connection that names a
-// CA is verified against it, also through a transport that verifies nothing.
+// overlayTLS sets on base what the connection chose. Whether its server is
+// verified, and against which CA, never comes from a base that verifies nothing.
 func overlayTLS(base, chosen *tls.Config) *tls.Config {
 	if base == nil {
 		return chosen
 	}
 	merged := base.Clone()
+	merged.InsecureSkipVerify = chosen.InsecureSkipVerify
 	if chosen.RootCAs != nil || chosen.InsecureSkipVerify {
-		merged.RootCAs, merged.InsecureSkipVerify = chosen.RootCAs, chosen.InsecureSkipVerify
+		merged.RootCAs = chosen.RootCAs
 	}
 	if len(chosen.Certificates) > 0 || chosen.GetClientCertificate != nil {
 		merged.Certificates, merged.GetClientCertificate = chosen.Certificates, chosen.GetClientCertificate
