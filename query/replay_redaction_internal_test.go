@@ -12,11 +12,13 @@ var _ = Describe("sanitizeReplayHeaders", func() {
 			"X-Amz-Security-Token": "fake",
 			"x-api-key":            "fake",
 			"Content-Type":         "application/json",
+			"idempotency-key":      "run-1",
 		})).To(Equal(map[string]string{
 			"authorization":        "********",
 			"X-Amz-Security-Token": "********",
 			"x-api-key":            "********",
 			"Content-Type":         "application/json",
+			"idempotency-key":      "run-1",
 		}))
 	})
 })

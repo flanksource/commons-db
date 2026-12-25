@@ -551,8 +551,10 @@ func sanitizeReplayHeaders(headers map[string]string) map[string]string {
 	return out
 }
 
+// isSensitiveHeader leaves the idempotency key readable: it is no credential, and
+// the preview hash must change with it.
 func isSensitiveHeader(name string) bool {
-	return collections.MatchItems(name, logger.CommonRedactedHeaders...)
+	return !strings.EqualFold(name, "Idempotency-Key") && collections.MatchItems(name, logger.CommonRedactedHeaders...)
 }
 
 func flattenHTTPHeaders(headers http.Header) map[string]string {
