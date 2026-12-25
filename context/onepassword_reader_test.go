@@ -30,7 +30,9 @@ var _ = ginkgo.Describe("1Password reader", func() {
 		for ctx, want := range map[*Context]string{&first: "first", &second: "second"} {
 			Expect(GetEnvStringFromCache(*ctx, reference, "")).To(Equal(want))
 			Expect(GetEnvStringFromCache(ctx.Wrap(ctx), reference, "")).To(Equal(want), "a wrapped context keeps it")
+			Expect(ctx.Wrap(ctx).ConnectionCacheScope()).To(Equal(ctx.ConnectionCacheScope()))
 		}
+		Expect(first.ConnectionCacheScope()).NotTo(Equal(second.ConnectionCacheScope()))
 		Expect(GetEnvStringFromCache(New(), reference, "")).To(Equal("from the service account"))
 	})
 

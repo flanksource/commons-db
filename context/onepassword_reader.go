@@ -27,7 +27,7 @@ type attachedOnePasswordReader struct {
 	scope string
 }
 
-var onePasswordReaderScopes atomic.Uint64
+var readerScopes atomic.Uint64
 
 // WithOnePasswordReader resolves every op:// reference through reader, and none
 // through a service account token or `op`, even when reader fails. Each call
@@ -37,13 +37,9 @@ func (k Context) WithOnePasswordReader(reader OnePasswordReader) Context {
 	if reader == nil {
 		panic("1password reader is required")
 	}
-	return k.withOnePasswordReader(&attachedOnePasswordReader{
-		reader: reader, scope: strconv.FormatUint(onePasswordReaderScopes.Add(1), 10),
-	})
-}
-
-func (k Context) withOnePasswordReader(reader *attachedOnePasswordReader) Context {
-	return k.WithValue(onePasswordReaderKey{}, reader).WithValue(readerScopeKey{}, reader.scope)
+	scope := strconv.FormatUint(readerScopes.Add(1), 10)
+	return k.WithValue(onePasswordReaderKey{}, &attachedOnePasswordReader{reader: reader, scope: scope}).
+		WithValue(readerScopeKey{}, scope)
 }
 
 func (k Context) onePasswordReader() *attachedOnePasswordReader {
