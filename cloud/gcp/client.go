@@ -17,6 +17,8 @@ import (
 	"golang.org/x/oauth2"
 
 	chttp "github.com/flanksource/commons/http"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 // Options configures a service client.
@@ -60,6 +62,15 @@ func newAPI(opts Options, defaultRoot, versionPath string) (*api, error) {
 	return &api{http: client, base: base}, nil
 }
 
+// newInstallAPI is newAPI for what sets a project up, where a token is worth more
+// than an emulator on another machine.
+func newInstallAPI(opts Options, defaultRoot, versionPath string) (*api, error) {
+	if opts.TokenSource != nil && opts.Endpoint != "" && !endpoint.Secure(opts.Endpoint) {
+		return nil, fmt.Errorf("gcp: invalid endpoint %q: want an https URL", endpoint.Redact(opts.Endpoint))
+	}
+	return newAPI(opts, defaultRoot, versionPath)
+}
+
 func newHTTPClient(opts Options) (*chttp.Client, error) {
 	client := chttp.NewClient().
 		RetryStrategy(chttp.RetryOnStatus(retryAttempts, retryDelay, 429, 500, 502, 503, 504))
@@ -74,10 +85,10 @@ func newHTTPClient(opts Options) (*chttp.Client, error) {
 
 // serviceBase returns the URL requests are made under: the endpoint (or the
 // default root) with versionPath appended unless it is already there.
-func serviceBase(endpoint, defaultRoot, versionPath string) (string, error) {
+func serviceBase(address, defaultRoot, versionPath string) (string, error) {
 	root := defaultRoot
-	if endpoint != "" {
-		root = endpoint
+	if address != "" {
+		root = address
 	}
 	root, err := cleanRoot(root)
 	if err != nil {
@@ -92,7 +103,7 @@ func serviceBase(endpoint, defaultRoot, versionPath string) (string, error) {
 func cleanRoot(raw string) (string, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", fmt.Errorf("gcp: invalid endpoint %q: want an absolute http(s) URL", raw)
+		return "", fmt.Errorf("gcp: invalid endpoint %q: want an absolute http(s) URL", endpoint.Redact(raw))
 	}
 	parsed.RawQuery, parsed.Fragment = "", ""
 	return strings.TrimRight(parsed.String(), "/"), nil

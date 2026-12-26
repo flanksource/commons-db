@@ -158,6 +158,16 @@ var _ = Describe("Installing in a project", func() {
 	It("asks nothing about a name that is not one", func(ctx SpecContext) {
 		_, err := client().GetServiceAccount(ctx, "projects/p/serviceAccounts/x/../y")
 		Expect(err).To(HaveOccurred())
+		for _, build := range []func(gcp.Options) error{
+			func(o gcp.Options) error { _, err := gcp.NewIAMClient(o); return err },
+			func(o gcp.Options) error { _, err := gcp.NewProjectsClient(o); return err },
+			func(o gcp.Options) error { _, err := gcp.NewServicesClient(o); return err },
+			func(o gcp.Options) error { _, err := gcp.NewNetworksClient("p", o); return err },
+		} {
+			err := build(gcp.Options{Endpoint: "http://ada:secret@example.com", TokenSource: staticToken(testToken)})
+			Expect(err).To(MatchError(ContainSubstring("https")))
+			Expect(err.Error()).NotTo(ContainSubstring("secret"))
+		}
 		for _, project := range []string{"..", "a%2F..%2Fb", "."} {
 			_, err = client().GetServiceAccount(ctx, "projects/"+project+"/serviceAccounts/x")
 			Expect(err).To(HaveOccurred())

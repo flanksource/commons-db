@@ -15,6 +15,8 @@ import (
 
 	commonshttp "github.com/flanksource/commons/http"
 	"github.com/flanksource/commons/http/middlewares/awssigv4"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 // Service names, as used by SessionOptions.ServiceEndpoints.
@@ -76,7 +78,7 @@ func NewSession(options SessionOptions) (*Session, error) {
 	if options.Credentials == nil {
 		return nil, fmt.Errorf("aws session requires a credentials provider")
 	}
-	endpoint, err := normalizeEndpoint(options.Endpoint)
+	base, err := normalizeEndpoint(options.Endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +91,7 @@ func NewSession(options SessionOptions) (*Session, error) {
 			return nil, fmt.Errorf("aws session: %s endpoint: %w", name, err)
 		}
 	}
-	session := &Session{options: options, endpoint: endpoint, serviceEndpoints: serviceEndpoints}
+	session := &Session{options: options, endpoint: base, serviceEndpoints: serviceEndpoints}
 	if _, err := session.newClient("s3"); err != nil {
 		return nil, err
 	}
@@ -113,10 +115,10 @@ func normalizeEndpoint(raw string) (string, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("invalid aws endpoint %q: %w", raw, err)
+		return "", fmt.Errorf("invalid aws endpoint: %s", endpoint.Redact(raw))
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return "", fmt.Errorf("invalid aws endpoint %q: want http(s)://host[:port] with no path, query or credentials", raw)
+		return "", fmt.Errorf("invalid aws endpoint %q: want http(s)://host[:port] with no path, query or credentials", endpoint.Redact(raw))
 	}
 	return u.Scheme + "://" + u.Host, nil
 }
@@ -137,6 +139,11 @@ func (s *Session) serviceURL(name, host string) string {
 	if s.endpoint != "" && endpointScoped[name] {
 		return s.endpoint
 	}
+	return s.awsURL(host)
+}
+
+// awsURL is where AWS itself has a service.
+func (s *Session) awsURL(host string) string {
 	return fmt.Sprintf("https://%s.%s.%s", host, s.options.Region, s.dnsSuffix())
 }
 
@@ -158,6 +165,10 @@ func (s *Session) newClient(signingName string) (*commonshttp.Client, error) {
 		RetryStrategy(awsRetryStrategy())
 	if _, err := client.TLSConfig(commonshttp.TLSConfig{InsecureSkipVerify: s.options.SkipTLSVerify}); err != nil {
 		return nil, fmt.Errorf("aws: configuring TLS: %w", err)
+	}
+	if signingName != "s3" {
+		// No other service redirects, and requests have secrets in the body.
+		client.RedirectPolicy(0)
 	}
 	if s.options.Customize != nil {
 		client = s.options.Customize(client)

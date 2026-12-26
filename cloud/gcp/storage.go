@@ -12,6 +12,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	chttp "github.com/flanksource/commons/http"
 )
 
 const (
@@ -34,6 +36,9 @@ const (
 // StorageClient talks to the Cloud Storage JSON API.
 type StorageClient struct {
 	*api
+	// once sends nothing again that may have worked: a second conditional upload would
+	// find the object of the first.
+	once *api
 	// uploadBase is the root of the upload endpoints.
 	uploadBase string
 }
@@ -80,13 +85,26 @@ func NewStorageClient(opts Options) (*StorageClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	client, err := newAPI(Options{Endpoint: root, TokenSource: opts.TokenSource, SkipTLSVerify: opts.SkipTLSVerify}, root, storageAPIPath)
+	opts.Endpoint = root
+	client, err := newAPI(opts, root, storageAPIPath)
 	if err != nil {
 		return nil, err
 	}
+	once, err := newAPI(opts, root, storageAPIPath)
+	if err != nil {
+		return nil, err
+	}
+	limited := chttp.RetryOnStatus(retryAttempts, retryDelay, http.StatusTooManyRequests)
+	once.http.RetryStrategy(func(resp *chttp.Response, err error, attempt int) (bool, time.Duration) {
+		if err != nil {
+			return false, 0
+		}
+		return limited(resp, err, attempt)
+	})
 	// Streams outlive the default whole-request timeout; contexts bound them.
 	client.http.Timeout(0)
-	return &StorageClient{api: client, uploadBase: root + storageUploadPath}, nil
+	once.http.Timeout(0)
+	return &StorageClient{api: client, once: once, uploadBase: root + storageUploadPath}, nil
 }
 
 func storageRoot(endpoint string) (string, error) {
@@ -191,7 +209,8 @@ type WriteObjectOptions struct {
 	ChunkSize int
 	// IfAbsent writes the object only if the name does not exist
 	// (ifGenerationMatch=0). An existing object fails with an error satisfying
-	// IsPreconditionFailed, and of several racing writers exactly one succeeds.
+	// IsPreconditionFailed, and of several racing writers exactly one succeeds. Any
+	// other error can mean that the object was written.
 	IfAbsent bool
 }
 
@@ -234,8 +253,12 @@ func (s *StorageClient) uploadURL(o WriteObjectOptions, uploadType string) strin
 }
 
 func (s *StorageClient) uploadMedia(ctx context.Context, o WriteObjectOptions, data []byte) (*Object, error) {
+	client := s.api
+	if o.IfAbsent {
+		client = s.once
+	}
 	var object Object
-	err := s.do(ctx, call{
+	err := client.do(ctx, call{
 		Method:  http.MethodPost,
 		URL:     s.uploadURL(o, "media"),
 		Headers: map[string]string{"Content-Type": o.contentType()},

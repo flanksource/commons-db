@@ -121,7 +121,7 @@ var _ = Describe("GetCaller", func() {
 		Entry("a person", `{"tid":"t","oid":"o","appid":"cli","upn":"ada@example.com"}`, azure.Caller{TenantID: "t", ObjectID: "o", ClientID: "cli", Username: "ada@example.com"}),
 		Entry("a person, version 2", `{"tid":"t","oid":"o","azp":"cli","preferred_username":"ada@example.com","idtyp":"user"}`, azure.Caller{TenantID: "t", ObjectID: "o", ClientID: "cli", Username: "ada@example.com"}),
 		Entry("a person whom only the scopes give away", `{"tid":"t","oid":"o","azp":"cli","scp":"user_impersonation"}`, azure.Caller{TenantID: "t", ObjectID: "o", ClientID: "cli"}),
-		Entry("a managed identity of version 1", `{"tid":"t","oid":"o","appid":"mi"}`, azure.Caller{TenantID: "t", ObjectID: "o", ClientID: "mi", Application: true}),
+		Entry("a managed identity of version 1", `{"tid":"t","oid":"o","sub":"o","appid":"mi"}`, azure.Caller{TenantID: "t", ObjectID: "o", ClientID: "mi", Application: true}),
 		Entry("a managed identity", `{"tid":"t","oid":"o","appid":"mi","idtyp":"app"}`, azure.Caller{TenantID: "t", ObjectID: "o", ClientID: "mi", Application: true}),
 	)
 
@@ -131,6 +131,7 @@ var _ = Describe("GetCaller", func() {
 		Expect(err.Error()).NotTo(ContainSubstring("opaque"))
 	},
 		Entry("opaque", fixedToken("opaque")), Entry("not base64", fixedToken("a.!opaque.c")), Entry("nobody", jwt(`{"tid":"t"}`)),
+		Entry("a person or an application", jwt(`{"tid":"t","oid":"o","sub":"other","azp":"cli"}`)),
 	)
 })
 

@@ -40,18 +40,31 @@ var _ = Describe("EC2", func() {
 	})
 
 	It("makes one instance, and every new one, refuse IMDSv1", func(ctx SpecContext) {
+		answers["DescribeInstances"] = `<reservationSet><item><instancesSet><item><instanceId>i-1</instanceId><metadataOptions><state>applied</state><httpTokens>optional</httpTokens><httpEndpoint>enabled</httpEndpoint></metadataOptions></item></instancesSet></item></reservationSet>`
 		answers["ModifyInstanceMetadataOptions"] = `<instanceId>i-1</instanceId><instanceMetadataOptions><state>pending</state><httpTokens>required</httpTokens></instanceMetadataOptions>`
-		Expect(client.RequireIMDSv2(ctx, "i-1", 1)).To(Equal("pending"))
+		Expect(client.RequireIMDSv2(ctx, "i-1", 1)).To(Equal(cloudaws.IMDSPending))
 		Expect(client.RequireIMDSv2ByDefault(ctx, cloudaws.IMDSDefaults{HopLimit: 2, Enforce: true})).To(Succeed())
 		Expect(client.RequireIMDSv2ByDefault(ctx, cloudaws.IMDSDefaults{HopLimit: 2})).To(Succeed())
 		_, err := client.RequireIMDSv2(ctx, "i-1", 0)
 		Expect(err).To(HaveOccurred())
 		Expect(client.RequireIMDSv2ByDefault(ctx, cloudaws.IMDSDefaults{})).NotTo(Succeed())
 		Expect(asked).To(Equal([]url.Values{
-			{"Action": {"ModifyInstanceMetadataOptions"}, "Version": version, "InstanceId": {"i-1"}, "HttpTokens": {"required"}, "HttpPutResponseHopLimit": {"1"}},
+			{"Action": {"DescribeInstances"}, "Version": version, "InstanceId.1": {"i-1"}},
+			{"Action": {"ModifyInstanceMetadataOptions"}, "Version": version, "InstanceId": {"i-1"}, "HttpEndpoint": {"enabled"}, "HttpTokens": {"required"}, "HttpPutResponseHopLimit": {"1"}},
 			{"Action": {"ModifyInstanceMetadataDefaults"}, "Version": version, "HttpTokens": {"required"}, "HttpTokensEnforced": {"enabled"}, "HttpPutResponseHopLimit": {"2"}},
 			{"Action": {"ModifyInstanceMetadataDefaults"}, "Version": version, "HttpTokens": {"required"}, "HttpTokensEnforced": {"disabled"}, "HttpPutResponseHopLimit": {"2"}},
 		}))
+	})
+
+	It("leaves an instance without metadata alone, and does not guess", func(ctx SpecContext) {
+		_, err := client.RequireIMDSv2(ctx, "i-1", 1)
+		Expect(err).To(HaveOccurred())
+		answers["DescribeInstances"] = `<reservationSet><item><instancesSet><item><metadataOptions><httpEndpoint>disabled</httpEndpoint></metadataOptions></item></instancesSet></item></reservationSet>`
+		Expect(client.RequireIMDSv2(ctx, "i-1", 1)).To(Equal(cloudaws.IMDSDisabled))
+		Expect(asked).To(HaveLen(2))
+		answers["DescribeInstances"] = `<reservationSet><item><instancesSet><item><metadataOptions><httpEndpoint>enabled</httpEndpoint></metadataOptions></item></instancesSet></item></reservationSet>`
+		_, err = client.RequireIMDSv2(ctx, "i-1", 1)
+		Expect(err).To(MatchError(ContainSubstring("unknown state")))
 	})
 
 	It("creates a VPC with a subnet, tagged from the start", func(ctx SpecContext) {
@@ -92,6 +105,7 @@ var _ = Describe("EC2", func() {
 	})
 
 	It("lets traffic through a security group", func(ctx SpecContext) {
+		answers["AuthorizeSecurityGroupIngress"], answers["RevokeSecurityGroupEgress"] = `<return>true</return>`, `<return>true</return>`
 		answers["CreateSecurityGroup"] = `<groupId>sg-1</groupId>`
 		answers["DescribeSecurityGroups"] = `<securityGroupInfo><item><groupId>sg-1</groupId><groupName>broker</groupName><groupDescription>d</groupDescription><vpcId>vpc-1</vpcId></item></securityGroupInfo>`
 		group := cloudaws.SecurityGroup{Name: "broker", Description: "d", VPCID: "vpc-1"}
@@ -120,6 +134,9 @@ var _ = Describe("EC2", func() {
 		Entry("a protocol whose ports EC2 ignores", cloudaws.Rule{Protocol: "132", FromPort: 443, ToPort: 443, CIDRs: []string{"10.0.0.0/8"}}),
 		Entry("ports of every protocol", cloudaws.Rule{Protocol: "-1", FromPort: 443, ToPort: 443, CIDRs: []string{"10.0.0.0/8"}}),
 		Entry("ports the wrong way round", cloudaws.Rule{Protocol: "tcp", FromPort: 443, ToPort: 80, CIDRs: []string{"10.0.0.0/8"}}),
+		Entry("every ICMP type, but one code", cloudaws.Rule{Protocol: "icmp", FromPort: -1, ToPort: 0, CIDRs: []string{"10.0.0.0/8"}}),
+		Entry("the number of a protocol that has ports", cloudaws.Rule{Protocol: "6", CIDRs: []string{"10.0.0.0/8"}}),
+		Entry("no protocol at all", cloudaws.Rule{Protocol: "sctp", CIDRs: []string{"10.0.0.0/8"}}),
 		Entry("no CIDR", cloudaws.Rule{Protocol: "tcp", CIDRs: []string{"10.0.0.1"}}),
 	)
 
@@ -129,8 +146,15 @@ var _ = Describe("EC2", func() {
 		Expect(client.RevokeRule(ctx, "sg-1", cloudaws.Ingress, rule)).To(Succeed())
 		answers["RevokeSecurityGroupIngress"] = `<return>true</return><unknownIpPermissionSet><item><ipProtocol>tcp</ipProtocol><fromPort>443</fromPort><toPort>443</toPort></item></unknownIpPermissionSet>`
 		Expect(cloudaws.IsNotFound(client.RevokeRule(ctx, "sg-1", cloudaws.Ingress, rule))).To(BeTrue())
-		answers["RevokeSecurityGroupIngress"] = `<return>false</return>`
-		Expect(client.RevokeRule(ctx, "sg-1", cloudaws.Ingress, rule)).NotTo(Succeed())
+		for _, unclear := range []string{`<return>false</return>`, ``} {
+			answers["RevokeSecurityGroupIngress"] = unclear
+			err := client.RevokeRule(ctx, "sg-1", cloudaws.Ingress, rule)
+			Expect(err).To(HaveOccurred())
+			Expect(cloudaws.IsNotFound(err)).To(BeFalse())
+		}
+		answers["RevokeSecurityGroupIngress"] = `<return>true</return>`
+		Expect(client.RevokeRule(ctx, "sg-1", cloudaws.Ingress, cloudaws.Rule{Protocol: "50", CIDRs: []string{"10.0.0.0/8"}})).To(Succeed())
+		Expect(asked[len(asked)-1]).NotTo(HaveKey("IpPermissions.1.FromPort"))
 	})
 
 	It("reaches AWS from a VPC through an interface or a gateway", func(ctx SpecContext) {

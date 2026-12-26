@@ -35,7 +35,10 @@ func (c *S3) CreateBucket(ctx context.Context, bucket string, options CreateBuck
 
 // checksumHeader has the SHA-256 of a body. S3 refuses what can be locked, or
 // changes a bucket, without a checksum. MD5 would do too, but panics in FIPS mode.
-const checksumHeader = "x-amz-checksum-sha256"
+const (
+	checksumHeader          = "x-amz-checksum-sha256"
+	checksumAlgorithmHeader = "x-amz-sdk-checksum-algorithm"
+)
 
 func checksum(body []byte) string {
 	sum := sha256.Sum256(body)
@@ -55,7 +58,7 @@ func (c *S3) putSetting(ctx context.Context, operation string, of subresource, i
 	}
 	op := c.objectCall(operation, http.MethodPut, of.S3ObjectRef)
 	op.Query, op.Body = url.Values{of.name: {""}}, body
-	op.Header = map[string]string{"Content-Type": "application/xml", checksumHeader: checksum(body)}
+	op.Header = map[string]string{"Content-Type": "application/xml", checksumHeader: checksum(body), checksumAlgorithmHeader: "SHA256"}
 	if of.Key != "" {
 		// It is for the newest version, and by the time of a retry that can be another.
 		return c.once.do(ctx, op, nil, nil)
@@ -124,7 +127,7 @@ func (c *S3) SetDefaultRetention(ctx context.Context, bucket string, retention D
 	if retention.Days < 0 || retention.Years < 0 || (retention.Days > 0) == (retention.Years > 0) {
 		return fmt.Errorf("aws s3: a default retention needs either days or years, got %+v", retention)
 	}
-	if _, err := c.GetDefaultRetention(ctx, bucket); err != nil {
+	if _, err := c.objectLock(ctx, bucket); err != nil {
 		return fmt.Errorf("aws s3: setting the default retention of %s: %w", bucket, err)
 	}
 	return c.putSetting(ctx, "PutObjectLockConfiguration", subresource{S3ObjectRef{Bucket: bucket}, "object-lock"},
@@ -135,20 +138,32 @@ func (c *S3) SetDefaultRetention(ctx context.Context, bucket string, retention D
 // bucket with ObjectLock that has no default, and an error satisfying IsNotFound
 // for one without ObjectLock.
 func (c *S3) GetDefaultRetention(ctx context.Context, bucket string) (*DefaultRetention, error) {
-	var out objectLockConfiguration
-	if err := c.getSetting(ctx, "GetObjectLockConfiguration", subresource{S3ObjectRef{Bucket: bucket}, "object-lock"}, &out); err != nil {
+	out, err := c.objectLock(ctx, bucket)
+	if err != nil {
 		return nil, err
 	}
 	return out.Default, nil
+}
+
+func (c *S3) objectLock(ctx context.Context, bucket string) (*objectLockConfiguration, error) {
+	const operation = "GetObjectLockConfiguration"
+	var out objectLockConfiguration
+	if err := c.getSetting(ctx, operation, subresource{S3ObjectRef{Bucket: bucket}, "object-lock"}, &out); err != nil {
+		return nil, err
+	}
+	if out.Enabled != "Enabled" {
+		return nil, &APIError{Service: "s3", Operation: operation, StatusCode: http.StatusOK, Code: "ObjectLockConfigurationNotFoundError", Message: "Object Lock is not enabled"}
+	}
+	return &out, nil
 }
 
 // Retention keeps one version of an object until a time.
 type Retention struct {
 	Mode  LockMode
 	Until time.Time
-	// EventHold is set by others, and this client cannot set it: while it is on, Until
-	// keeps moving.
-	EventHold bool
+	// EventHold is set by others, and this client cannot set it. While it is on, Until
+	// can still move: the object is kept for this long after somebody takes it off.
+	EventHold *EventHold
 }
 
 type retentionXML struct {
@@ -157,13 +172,15 @@ type retentionXML struct {
 	Mode      LockMode `xml:"Mode"`
 	Until     string   `xml:"RetainUntilDate"`
 	EventHold string   `xml:"EventHold,omitempty"`
+	// HoldFor is how long the object is kept after its event.
+	HoldFor *EventHold `xml:"EventHoldDuration"`
 }
 
 func (r Retention) validate() error {
 	if r.Until.IsZero() {
 		return fmt.Errorf("aws s3: a retention needs a time to end")
 	}
-	if r.EventHold {
+	if r.EventHold != nil {
 		return fmt.Errorf("aws s3: an event hold cannot be set")
 	}
 	return r.Mode.validate()
@@ -194,7 +211,14 @@ func (c *S3) GetRetention(ctx context.Context, ref S3ObjectRef) (*Retention, err
 	if err != nil {
 		return nil, fmt.Errorf("aws s3 GetObjectRetention: %w", err)
 	}
-	return &Retention{Mode: out.Mode, Until: until, EventHold: out.EventHold == "ON"}, nil
+	kept := &Retention{Mode: out.Mode, Until: until}
+	if out.EventHold == "ON" {
+		kept.EventHold = &EventHold{}
+		if out.HoldFor != nil {
+			kept.EventHold = out.HoldFor
+		}
+	}
+	return kept, nil
 }
 
 type legalHold struct {

@@ -153,6 +153,21 @@ var _ = Describe("Storage client", func() {
 		Expect(api.Requests()[0].Query["ifGenerationMatch"]).To(ConsistOf("0"))
 	})
 
+	It("does not take its own object for another writer's when the answer is lost", func() {
+		tries := 0
+		api = newFakeAPI(func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			if tries++; tries > 1 {
+				writeJSON(w, 412, `{"error":{"code":412}}`)
+				return
+			}
+			writeJSON(w, 502, `{}`)
+		})
+		_, err := newClient(api.URL).WriteObject(ctx, gcp.WriteObjectOptions{Bucket: "bkt", Name: "k", Body: strings.NewReader("mine"), IfAbsent: true})
+		Expect(err).To(HaveOccurred())
+		Expect(gcp.IsPreconditionFailed(err)).To(BeFalse(), "%v", err)
+		Expect(tries).To(Equal(1))
+	})
+
 	It("streams a body larger than one chunk through a resumable session", func() {
 		const chunk = 256 * 1024
 		payload := bytes.Repeat([]byte("x"), 2*chunk+100)

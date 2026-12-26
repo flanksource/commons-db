@@ -70,7 +70,10 @@ var _ = Describe("S3 write once, read many", func() {
 		status, answer = http.StatusNotFound, `<Error><Code>ObjectLockConfigurationNotFoundError</Code></Error>`
 		err := client.SetDefaultRetention(ctx, "audit", cloudaws.DefaultRetention{Mode: cloudaws.LockGovernance, Days: 1})
 		Expect(cloudaws.IsNotFound(err)).To(BeTrue(), "%v", err)
-		Expect(lines()).To(Equal([]string{`GET /audit?object-lock= `}))
+		status, answer = http.StatusOK, `<ObjectLockConfiguration/>`
+		err = client.SetDefaultRetention(ctx, "audit", cloudaws.DefaultRetention{Mode: cloudaws.LockGovernance, Days: 1})
+		Expect(cloudaws.IsNotFound(err)).To(BeTrue(), "%v", err)
+		Expect(lines()).To(Equal([]string{`GET /audit?object-lock= `, `GET /audit?object-lock= `}))
 	})
 
 	It("shows an event hold, and never shortens a time", func(ctx SpecContext) {
@@ -79,7 +82,7 @@ var _ = Describe("S3 write once, read many", func() {
 		Expect(client.GetDefaultRetention(ctx, "audit")).To(Equal(&held))
 		Expect(client.SetDefaultRetention(ctx, "audit", held)).NotTo(Succeed())
 		answer = `<Retention` + namespace + `><EventHold>ON</EventHold><EventHoldDuration><Years>7</Years></EventHoldDuration><Mode>COMPLIANCE</Mode><RetainUntilDate>2030-01-02T03:04:05.000Z</RetainUntilDate></Retention>`
-		kept := cloudaws.Retention{Mode: cloudaws.LockCompliance, Until: until, EventHold: true}
+		kept := cloudaws.Retention{Mode: cloudaws.LockCompliance, Until: until, EventHold: &cloudaws.EventHold{Years: 7}}
 		Expect(client.GetRetention(ctx, ref)).To(Equal(&kept))
 		Expect(client.SetRetention(ctx, ref, kept)).NotTo(Succeed())
 		kept = cloudaws.Retention{Mode: cloudaws.LockCompliance, Until: until.Add(-100 * time.Millisecond)}
@@ -113,6 +116,7 @@ var _ = Describe("S3 write once, read many", func() {
 		Expect(client.GetRetention(ctx, ref)).To(Equal(&cloudaws.Retention{Mode: cloudaws.LockCompliance, Until: until}))
 
 		header := seen[0].Header
+		Expect(header.Get("X-Amz-Sdk-Checksum-Algorithm")).To(Equal("SHA256"))
 		Expect([]string{header.Get("X-Amz-Object-Lock-Mode"), header.Get("X-Amz-Object-Lock-Retain-Until-Date"), header.Get("X-Amz-Object-Lock-Legal-Hold"), header.Get("If-None-Match")}).
 			To(Equal([]string{"COMPLIANCE", "2030-01-02T03:04:05Z", "ON", "*"}))
 		Expect(lines()[1:4]).To(Equal([]string{

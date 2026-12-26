@@ -59,7 +59,7 @@ func New(options Options) (*Client, error) {
 		address = defaultEndpoint
 	}
 	if !endpoint.Secure(address) {
-		return nil, fmt.Errorf("cloudflare: invalid endpoint %q: want an https URL", address)
+		return nil, fmt.Errorf("cloudflare: invalid endpoint %q: want an https URL", endpoint.Redact(address))
 	}
 	build := func(retry commonshttp.RetryStrategy) (*commonshttp.Client, error) {
 		// Bodies have secrets, and a redirect would take them elsewhere.

@@ -56,7 +56,7 @@ func NewResourceManagerClient(opts ResourceManagerOptions) (*ResourceManagerClie
 		root = resourceManagerRoot
 	}
 	if !endpoint.Secure(root) {
-		return nil, fmt.Errorf("azure: invalid endpoint %q: want an https URL", root)
+		return nil, fmt.Errorf("azure: invalid endpoint %q: want an https URL", endpoint.Redact(root))
 	}
 	scope := opts.Scope
 	if scope == "" {
@@ -226,7 +226,7 @@ type RoleAssignment struct {
 var (
 	guid = regexp.MustCompile(`^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$`)
 	// resourceID has no segment of dots alone, and nothing that ends a path.
-	resourceID = regexp.MustCompile(`^(/[.]*[A-Za-z0-9_()~-][A-Za-z0-9_.()~-]*)+$`)
+	resourceID = regexp.MustCompile(`^(/[.]*[\p{L}\p{N}_()~-][\p{L}\p{N}_.()~-]*)+$`)
 )
 
 // name is the same for the same assignment, so that repeating it changes nothing.

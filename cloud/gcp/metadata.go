@@ -85,7 +85,8 @@ type Instance struct {
 	// Zone is such as europe-west1-b.
 	Zone string
 	// ServiceAccount is the email of the account that it runs as, and is empty when it
-	// has none.
+	// has none. In a GKE pod that acts as no service account it is no email, but the
+	// name of the cluster's workload identity pool.
 	ServiceAccount string
 	// Interfaces is empty in a GKE pod with workload identity, which is not told.
 	Interfaces []NetworkInterface
@@ -122,12 +123,12 @@ func (m *Metadata) Instance(ctx context.Context) (*Instance, error) {
 		if err != nil && (!optional || !IsNotFound(err)) {
 			return nil, err
 		}
+		if value.into == &interfaces && err != nil {
+			got = "null"
+		}
 		*value.into = strings.TrimSpace(got)
 	}
 	_, out.Zone = cutLast(zone)
-	if interfaces == "" {
-		return &out, nil
-	}
 	if err := json.Unmarshal([]byte(interfaces), &out.Interfaces); err != nil {
 		return nil, fmt.Errorf("gcp: decoding the network interfaces of the instance: %w", err)
 	}

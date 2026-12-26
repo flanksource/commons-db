@@ -14,6 +14,15 @@ func TestEndpoint(t *testing.T) {
 	RunSpecs(t, "cloud/internal/endpoint")
 }
 
+var _ = DescribeTable("Redact", func(address, want string) {
+	Expect(endpoint.Redact(address)).To(Equal(want))
+},
+	Entry("userinfo, path and query", "http://user:secret@example.com:8080/path?key=secret#secret", "http://(hidden)@example.com:8080/path?(hidden)"),
+	Entry("unreadable", "http://user:secret@exa mple.com:x", "(hidden)"),
+	Entry("userinfo without a scheme", "user:secret@example.com", "(hidden)"),
+	Entry("no scheme", "localhost:9000", "localhost:9000"),
+)
+
 var _ = DescribeTable("Secure", func(address string, want bool) {
 	Expect(endpoint.Secure(address)).To(Equal(want))
 },

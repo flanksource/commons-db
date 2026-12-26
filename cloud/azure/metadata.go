@@ -35,7 +35,7 @@ func NewMetadata(address string) (*Metadata, error) {
 		root = metadataRoot
 	}
 	if u, err := url.Parse(root); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.Path != "" {
-		return nil, fmt.Errorf("azure: invalid metadata endpoint %q", address)
+		return nil, fmt.Errorf("azure: invalid metadata endpoint %q", endpoint.Redact(address))
 	}
 	// Azure wants no proxy in between.
 	transport := &http.Transport{DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext}

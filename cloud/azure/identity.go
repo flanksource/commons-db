@@ -45,7 +45,7 @@ func (w WorkloadIdentity) Token(ctx context.Context, scope string) (*oauth2.Toke
 		authority = azuread.DefaultAuthority
 	}
 	if !endpoint.Secure(authority) {
-		return nil, fmt.Errorf("azure: invalid authority %q: want an https URL", w.Authority)
+		return nil, fmt.Errorf("azure: invalid authority %q: want an https URL", endpoint.Redact(w.Authority))
 	}
 	assertion, err := w.Assertion(ctx)
 	if err != nil {
@@ -116,6 +116,7 @@ func GetCaller(ctx context.Context, credential azuread.Credential, scope string)
 	}
 	var claims struct {
 		Caller
+		Subject       string `json:"sub"`
 		AppID         string `json:"appid"`
 		AuthorizedApp string `json:"azp"`
 		UPN           string `json:"upn"`
@@ -133,6 +134,12 @@ func GetCaller(ctx context.Context, credential azuread.Credential, scope string)
 	caller := claims.Caller
 	// Tokens of version 1 have the first of each, and those of version 2 the second.
 	caller.ClientID, caller.Username = cmp.Or(claims.AppID, claims.AuthorizedApp), cmp.Or(claims.UPN, claims.Preferred)
-	caller.Application = claims.Kind == "app" || claims.Kind == "" && claims.Delegated == "" && caller.Username == ""
+	switch {
+	// Only an application is its own subject: a person has another one in each.
+	case claims.Kind == "app", claims.Kind == "" && claims.Delegated == "" && claims.Subject == claims.ObjectID:
+		caller.Application = true
+	case claims.Kind == "" && claims.Delegated == "" && caller.Username == "":
+		return nil, errors.New("azure: the access token does not say whether it is for a person or an application")
+	}
 	return &caller, nil
 }

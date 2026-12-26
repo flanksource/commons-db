@@ -24,7 +24,7 @@ type ProjectsClient struct{ *api }
 
 // NewProjectsClient builds a Resource Manager client.
 func NewProjectsClient(opts Options) (*ProjectsClient, error) {
-	client, err := newAPI(opts, resourceManagerDefaultRoot, resourceManagerAPIPath)
+	client, err := newInstallAPI(opts, resourceManagerDefaultRoot, resourceManagerAPIPath)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ type ServicesClient struct{ *api }
 
 // NewServicesClient builds a Service Usage client.
 func NewServicesClient(opts Options) (*ServicesClient, error) {
-	client, err := newAPI(opts, serviceUsageDefaultRoot, serviceUsageAPIPath)
+	client, err := newInstallAPI(opts, serviceUsageDefaultRoot, serviceUsageAPIPath)
 	if err != nil {
 		return nil, err
 	}

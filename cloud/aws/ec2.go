@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -34,22 +36,44 @@ func (c *EC2) create(ctx context.Context, operation string, params url.Values, o
 	return c.creating.queryCall(ctx, ec2APIVersion, operation, params, out)
 }
 
-// IMDSApplied is the state of an instance's metadata options once they are in force.
-const IMDSApplied = "applied"
+// What RequireIMDSv2 has done.
+const (
+	IMDSApplied = "applied"
+	// IMDSPending is until EC2 has done it, or until a stopped instance starts.
+	IMDSPending = "pending"
+	// IMDSDisabled is for an instance without metadata, which is left as it is.
+	IMDSDisabled = "disabled"
+)
 
-// RequireIMDSv2 makes an instance refuse IMDSv1, and returns how far that is:
-// IMDSApplied, or pending. Metadata that is turned off stays off. hopLimit is how
-// many network hops away a reader can be: 1 is the instance itself, and containers
-// with a network of their own need 2.
+// RequireIMDSv2 makes an instance refuse IMDSv1, and returns how far that is.
+// hopLimit is how many network hops away a reader can be: 1 is the instance itself,
+// and containers with a network of their own need 2.
 func (c *EC2) RequireIMDSv2(ctx context.Context, instanceID string, hopLimit int) (string, error) {
 	if err := validHopLimit(hopLimit); err != nil {
 		return "", err
 	}
+	// The other settings are only sure to be taken along with enabled, which must not
+	// turn on what somebody turned off.
+	var there struct {
+		Endpoints []string `xml:"reservationSet>item>instancesSet>item>metadataOptions>httpEndpoint"`
+	}
+	if err := c.query(ctx, "DescribeInstances", url.Values{"InstanceId.1": {instanceID}}, &there); err != nil {
+		return "", err
+	}
+	if len(there.Endpoints) != 1 {
+		return "", fmt.Errorf("aws ec2: DescribeInstances does not say whether %s has metadata", instanceID)
+	}
+	if there.Endpoints[0] == IMDSDisabled {
+		return IMDSDisabled, nil
+	}
 	var out struct {
 		State string `xml:"instanceMetadataOptions>state"`
 	}
-	err := c.query(ctx, "ModifyInstanceMetadataOptions", url.Values{"InstanceId": {instanceID}, "HttpTokens": {"required"},
-		"HttpPutResponseHopLimit": {fmt.Sprint(hopLimit)}}, &out)
+	err := c.query(ctx, "ModifyInstanceMetadataOptions", url.Values{"InstanceId": {instanceID}, "HttpEndpoint": {"enabled"},
+		"HttpTokens": {"required"}, "HttpPutResponseHopLimit": {fmt.Sprint(hopLimit)}}, &out)
+	if err == nil && out.State != IMDSApplied && out.State != IMDSPending {
+		err = fmt.Errorf("aws ec2: requiring IMDSv2 on %s was accepted, with the unknown state %q", instanceID, out.State)
+	}
 	return out.State, err
 }
 
@@ -281,8 +305,8 @@ func (c *EC2) DeleteSecurityGroup(ctx context.Context, id string) error {
 
 // Rule lets traffic through a security group.
 type Rule struct {
-	// Protocol is tcp, udp, icmp or icmpv6, or -1 for everything. EC2 opens every port
-	// for any other, whatever the ports say, so there is no other.
+	// Protocol is tcp, udp, icmp or icmpv6, or -1 for everything, or the number of
+	// another protocol, which has no ports.
 	Protocol string
 	// FromPort and ToPort are the type and code for icmp and icmpv6, where -1 is all.
 	FromPort, ToPort int
@@ -292,25 +316,39 @@ type Rule struct {
 	Description      string
 }
 
+func (r Rule) hasPorts() bool {
+	return r.Protocol == "tcp" || r.Protocol == "udp" || r.Protocol == "icmp" || r.Protocol == "icmpv6"
+}
+
+func (r Rule) validPorts() error {
+	number, err := strconv.Atoi(r.Protocol)
+	valid := false
+	switch r.Protocol {
+	case "tcp", "udp":
+		valid = r.FromPort >= 0 && r.FromPort <= r.ToPort && r.ToPort <= 65535
+	case "icmp", "icmpv6":
+		valid = r.FromPort >= -1 && r.FromPort <= 255 && r.ToPort >= -1 && r.ToPort <= 255 && (r.FromPort != -1 || r.ToPort == -1)
+	case "1", "6", "17", "58":
+		return fmt.Errorf("aws ec2: a rule needs the name of protocol %s, not its number", r.Protocol)
+	default:
+		// EC2 opens every port of these, whatever the ports say.
+		valid = err == nil && number >= -1 && number <= 255 && r.FromPort == 0 && r.ToPort == 0
+	}
+	if !valid {
+		return fmt.Errorf("aws ec2: invalid protocol %q with ports %d to %d in a rule", r.Protocol, r.FromPort, r.ToPort)
+	}
+	return nil
+}
+
 func (r Rule) params(groupID string) (url.Values, error) {
 	if r.Protocol == "" || len(r.CIDRs)+len(r.SecurityGroupIDs) == 0 {
 		return nil, fmt.Errorf("aws ec2: a rule needs a protocol and another side, got %+v", r)
 	}
 	params := url.Values{"GroupId": {groupID}, "IpPermissions.1.IpProtocol": {r.Protocol}}
-	switch r.Protocol {
-	case "tcp", "udp":
-		if r.FromPort < 0 || r.FromPort > r.ToPort || r.ToPort > 65535 {
-			return nil, fmt.Errorf("aws ec2: invalid ports %d to %d of a rule", r.FromPort, r.ToPort)
-		}
-	case "icmp", "icmpv6":
-	case "-1":
-		if r.FromPort != 0 || r.ToPort != 0 {
-			return nil, fmt.Errorf("aws ec2: a rule for every protocol is for every port, not %d to %d", r.FromPort, r.ToPort)
-		}
-	default:
-		return nil, fmt.Errorf("aws ec2: invalid protocol %q of a rule", r.Protocol)
+	if err := r.validPorts(); err != nil {
+		return nil, err
 	}
-	if r.Protocol != "-1" {
+	if r.hasPorts() {
 		params.Set("IpPermissions.1.FromPort", fmt.Sprint(r.FromPort))
 		params.Set("IpPermissions.1.ToPort", fmt.Sprint(r.ToPort))
 	}
@@ -377,8 +415,11 @@ func (c *EC2) rule(ctx context.Context, operation, groupID string, rule Rule) er
 	if err := c.query(ctx, operation, params, &out); err != nil {
 		return err
 	}
-	if out.Return == "false" || len(out.Unknown) > 0 {
-		return &APIError{Service: ServiceEC2, Operation: operation, StatusCode: 200, Code: "InvalidPermission.NotFound", Message: "the group has no such rule"}
+	if len(out.Unknown) > 0 {
+		return &APIError{Service: ServiceEC2, Operation: operation, StatusCode: http.StatusOK, Code: "InvalidPermission.NotFound", Message: "the group has no such rule"}
+	}
+	if out.Return != "true" {
+		return fmt.Errorf("aws ec2 %s: the answer does not say that it was done", operation)
 	}
 	return nil
 }

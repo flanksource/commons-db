@@ -98,6 +98,11 @@ var _ = Describe("ResourceManagerClient", func() {
 			"roleDefinitionId": "/subscriptions/s/providers/Microsoft.Authorization/roleDefinitions/acdd72a7-3385-48ef-bd42-f606fba81ae7"}}))
 	})
 
+	It("gives a role on a resource group whose name is not ASCII", func() {
+		Expect(client.AssignRole(ctx(), azure.RoleAssignment{Scope: "/subscriptions/s/resourceGroups/équipe", RoleDefinitionID: "acdd72a7-3385-48ef-bd42-f606fba81ae7", PrincipalID: "p"})).To(Succeed())
+		Expect(asked[0].Line).To(HavePrefix("PUT /subscriptions/s/resourceGroups/équipe/providers/"))
+	})
+
 	DescribeTable("takes a role that is there for given, and no other refusal", func(code string, ok bool) {
 		assignment := azure.RoleAssignment{Scope: group, RoleDefinitionID: "acdd72a7-3385-48ef-bd42-f606fba81ae7", PrincipalID: "p"}
 		Expect(client.AssignRole(ctx(), assignment)).To(Succeed())

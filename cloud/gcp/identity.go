@@ -63,7 +63,7 @@ func WorkloadIdentityTokenSource(ctx context.Context, options WorkloadIdentityOp
 	}
 	for _, address := range []string{options.STSEndpoint, options.CredentialsEndpoint} {
 		if address != "" && !endpoint.Secure(address) {
-			return nil, fmt.Errorf("gcp: invalid workload identity endpoint %q: want an https URL", address)
+			return nil, fmt.Errorf("gcp: invalid workload identity endpoint %q: want an https URL", endpoint.Redact(address))
 		}
 	}
 	config := externalaccount.Config{
@@ -83,8 +83,15 @@ func WorkloadIdentityTokenSource(ctx context.Context, options WorkloadIdentityOp
 		}
 		config.ServiceAccountImpersonationLifetimeSeconds = int(options.Lifetime.Seconds())
 	}
-	client := &http.Client{Timeout: exchangeTimeout, CheckRedirect: endpoint.NoRedirect}
-	source, err := externalaccount.NewTokenSource(context.WithValue(context.WithoutCancel(ctx), oauth2.HTTPClient, client), config)
+	client := http.Client{Timeout: exchangeTimeout}
+	if own, ok := ctx.Value(oauth2.HTTPClient).(*http.Client); ok {
+		client = *own
+		if client.Timeout == 0 || client.Timeout > exchangeTimeout {
+			client.Timeout = exchangeTimeout
+		}
+	}
+	client.CheckRedirect = endpoint.NoRedirect
+	source, err := externalaccount.NewTokenSource(context.WithValue(context.WithoutCancel(ctx), oauth2.HTTPClient, &client), config)
 	if err != nil {
 		return nil, fmt.Errorf("gcp: workload identity: %w", err)
 	}
@@ -94,7 +101,8 @@ func WorkloadIdentityTokenSource(ctx context.Context, options WorkloadIdentityOp
 // Caller is who an access token is for.
 type Caller struct {
 	Email string
-	// Subject is the unique ID of the person or service account.
+	// Subject is the unique ID of the person or service account. It is empty when a
+	// service account acts for a person, where Google only gives the email.
 	Subject string
 	// Scope has the token's scopes, with spaces between them.
 	Scope string
@@ -112,7 +120,7 @@ func GetCaller(ctx context.Context, options Options) (*Caller, error) {
 		return nil, errors.New("gcp: to say who the caller is, a token source is required")
 	}
 	if options.Endpoint != "" && !endpoint.Secure(options.Endpoint) {
-		return nil, fmt.Errorf("gcp: invalid endpoint %q: want an https URL", options.Endpoint)
+		return nil, fmt.Errorf("gcp: invalid endpoint %q: want an https URL", endpoint.Redact(options.Endpoint))
 	}
 	token, err := options.TokenSource.Token()
 	if err != nil {

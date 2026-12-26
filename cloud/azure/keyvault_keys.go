@@ -38,7 +38,7 @@ type KeyVault struct {
 // PutKeyVault creates a key vault, or replaces its settings, and returns its URL.
 // Role assignments alone say who can use it. What is deleted from it stays for 90
 // days, during which nobody can remove it for good, and this cannot be turned off
-// again.
+// again. Azure refuses that for a vault that was created with fewer days.
 func (c *ResourceManagerClient) PutKeyVault(ctx context.Context, vault KeyVault) (string, error) {
 	if vault.ResourceGroup == "" || vault.Name == "" || vault.Location == "" || vault.TenantID == "" {
 		return "", fmt.Errorf("azure: a key vault needs a resource group, a name, a location and a tenant, got %+v", vault)

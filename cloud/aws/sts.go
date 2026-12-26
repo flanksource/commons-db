@@ -82,7 +82,7 @@ func (i CallerIdentity) Principal() (Principal, error) {
 		return Principal{Kind: PrincipalUser, Name: last}, nil
 	case parts[2] == "sts" && kind == string(PrincipalFederatedUser) && name != "":
 		return Principal{Kind: PrincipalFederatedUser, Name: name}, nil
-	case parts[2] == "sts" && kind == string(PrincipalAssumedRole) && role != "" && session != "":
+	case parts[2] == "sts" && kind == string(PrincipalAssumedRole) && role != "" && session != "" && !strings.Contains(session, "/"):
 		return Principal{Kind: PrincipalAssumedRole, Name: role, Session: session}, nil
 	}
 	return Principal{}, fmt.Errorf("aws sts: %q names no kind of principal that is known", i.ARN)
@@ -116,7 +116,7 @@ func NewWebIdentityProvider(options WebIdentityOptions) (awssigv4.CredentialsPro
 		return nil, fmt.Errorf("aws sts: invalid region %q", options.Region)
 	}
 	if options.Endpoint != "" && !endpoint.Secure(options.Endpoint) {
-		return nil, fmt.Errorf("aws sts: invalid endpoint %q: want an https URL", options.Endpoint)
+		return nil, fmt.Errorf("aws sts: invalid endpoint %q: want an https URL", endpoint.Redact(options.Endpoint))
 	}
 	base, err := normalizeEndpoint(options.Endpoint)
 	if err != nil {

@@ -30,7 +30,7 @@ var _ = Describe("endpoint override", func() {
 		Entry("path prefix is rejected", "https://example.com/s3", "", `"https://example.com/s3"`),
 		Entry("scheme-less host is rejected", "localhost:9000", "", `"localhost:9000"`),
 		Entry("unsupported scheme", "ftp://example.com", "", `"ftp://example.com"`),
-		Entry("query is rejected", "https://example.com?x=1", "", `"https://example.com?x=1"`),
+		Entry("query is rejected", "https://example.com?x=1", "", `"https://example.com?(hidden)"`),
 	)
 
 	It("applies Endpoint to S3, SQS, CloudWatch and Logs only, as the SDK clients did", func() {

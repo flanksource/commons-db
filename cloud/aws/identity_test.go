@@ -150,6 +150,7 @@ var _ = Describe("Principals", func() {
 		Entry("no name", "arn:aws:iam::123456789012:user/"),
 		Entry("a role without a session", "arn:aws:sts::123456789012:assumed-role/admin"),
 		Entry("a role with an empty session", "arn:aws:sts::123456789012:assumed-role/admin/"),
+		Entry("a role with a slash in the session", "arn:aws:sts::123456789012:assumed-role/admin/a/b"),
 		Entry("more than root", "arn:aws:iam::123456789012:root/anything"),
 		Entry("root of the wrong service", "arn:aws:sts::123456789012:root"),
 		Entry("a new kind", "arn:aws:iam::123456789012:robot/ada"),

@@ -58,11 +58,11 @@ type KeyOperation struct {
 func KeyVaultScope(vaultURL string) (string, error) {
 	u, err := url.Parse(vaultURL)
 	if err != nil {
-		return "", fmt.Errorf("invalid vault URL %q: %w", vaultURL, err)
+		return "", fmt.Errorf("invalid vault URL: %s", endpoint.Redact(vaultURL))
 	}
 	_, suffix, ok := strings.Cut(u.Hostname(), ".")
 	if !ok || suffix == "" {
-		return "", fmt.Errorf("cannot derive the token scope from vault URL %q: host has no cloud suffix", vaultURL)
+		return "", fmt.Errorf("cannot derive the token scope from vault URL %q: host has no cloud suffix", endpoint.Redact(vaultURL))
 	}
 	return "https://" + suffix + "/.default", nil
 }
@@ -73,7 +73,7 @@ func NewKeyVaultClient(opts KeyVaultOptions) (*KeyVaultClient, error) {
 		return nil, errors.New("azure: vault URL is required")
 	}
 	if !endpoint.Secure(opts.VaultURL) {
-		return nil, fmt.Errorf("azure: invalid vault URL %q: want an https URL", opts.VaultURL)
+		return nil, fmt.Errorf("azure: invalid vault URL %q: want an https URL", endpoint.Redact(opts.VaultURL))
 	}
 	scope := opts.Scope
 	if scope == "" {

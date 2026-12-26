@@ -15,6 +15,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"golang.org/x/oauth2"
+
 	"github.com/flanksource/commons-db/cloud/gcp"
 )
 
@@ -136,6 +138,16 @@ var _ = Describe("Workload identity", func() {
 		Expect(form.Get("subject_token_type")).To(Equal("urn:ietf:params:oauth:token-type:jwt"))
 		Expect(requests[1].Header.Get("Authorization")).To(Equal("Bearer federated"))
 		Expect(jsonBody(requests[1])).To(Equal(map[string]any{"lifetime": "600s", "scope": []any{gcp.ScopeCloudPlatform}}))
+	})
+
+	It("goes through the caller's own HTTP client", func(ctx SpecContext) {
+		used := errors.New("the caller's transport")
+		own := &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) { return nil, used })}
+		source, err := gcp.WorkloadIdentityTokenSource(context.WithValue(ctx, oauth2.HTTPClient, own), setup())
+		Expect(err).NotTo(HaveOccurred())
+		_, err = source.Token()
+		Expect(err).To(MatchError(ContainSubstring(used.Error())))
+		Expect(own.CheckRedirect).To(BeNil())
 	})
 
 	It("takes the token nowhere else", func(ctx SpecContext) {
@@ -410,3 +422,7 @@ var _ = Describe("Networks", func() {
 		Expect(err).To(HaveOccurred())
 	})
 })
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

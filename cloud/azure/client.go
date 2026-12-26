@@ -31,7 +31,8 @@ func newClient(cred azuread.Credential, scope string, skipTLSVerify bool) (*comm
 	if scope == "" {
 		return nil, errors.New("azure: token scope is required")
 	}
-	client := commonshttp.NewClient().
+	// None of the services redirects, and bodies have secrets.
+	client := commonshttp.NewClient().RedirectPolicy(0).
 		RetryStrategy(commonshttp.RetryOnStatus(retryAttempts, retryDelay, 408, 429, 500, 502, 503, 504))
 	if _, err := client.TLSConfig(commonshttp.TLSConfig{InsecureSkipVerify: skipTLSVerify}); err != nil {
 		return nil, fmt.Errorf("azure: configuring TLS: %w", err)

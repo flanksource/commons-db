@@ -25,7 +25,7 @@ type IAMClient struct{ *api }
 
 // NewIAMClient builds an IAM client.
 func NewIAMClient(opts Options) (*IAMClient, error) {
-	client, err := newAPI(opts, iamDefaultRoot, iamAPIPath)
+	client, err := newInstallAPI(opts, iamDefaultRoot, iamAPIPath)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +208,9 @@ type OIDCSettings struct {
 	AllowedAudiences []string `json:"allowedAudiences"`
 	// JWKSJSON has the issuer's keys. Without it, Google reads them from the issuer.
 	JWKSJSON string `json:"jwksJson,omitempty"`
+	// DiscoveryURI is where the issuer says where its keys are, when that is not at
+	// the usual path.
+	DiscoveryURI string `json:"discoveryUri,omitempty"`
 }
 
 func (p WorkloadIdentityProvider) validate() error {
