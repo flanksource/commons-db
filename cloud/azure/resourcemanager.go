@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -52,6 +53,9 @@ func NewResourceManagerClient(opts ResourceManagerOptions) (*ResourceManagerClie
 	if root == "" {
 		root = resourceManagerRoot
 	}
+	if !secure(root) {
+		return nil, fmt.Errorf("azure: invalid endpoint %q: want an https URL", root)
+	}
 	scope := opts.Scope
 	if scope == "" {
 		scope = root + "/.default"
@@ -61,6 +65,17 @@ func NewResourceManagerClient(opts ResourceManagerOptions) (*ResourceManagerClie
 		return nil, err
 	}
 	return &ResourceManagerClient{client: client, root: root, subscription: "/subscriptions/" + url.PathEscape(opts.SubscriptionID)}, nil
+}
+
+// secure reports whether an endpoint can be sent a token: it is https, or on this
+// machine.
+func secure(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || ip != nil && ip.IsLoopback())
 }
 
 // resource is one request to Azure Resource Manager.

@@ -181,7 +181,7 @@ var _ = Describe("Client", func() {
 
 	It("needs an account, a token and an address", func() {
 		token := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "x"})
-		for i, wrong := range []cloudflare.Options{{Token: token}, {AccountID: "a"}, {AccountID: "a", Token: token, Endpoint: "api.example.com"}} {
+		for i, wrong := range []cloudflare.Options{{Token: token}, {AccountID: "a"}, {AccountID: "a", Token: token, Endpoint: "api.example.com"}, {AccountID: "a", Token: token, Endpoint: "http://api.example.com"}} {
 			_, err := cloudflare.New(wrong)
 			Expect(err).To(HaveOccurred(), fmt.Sprint(i))
 		}

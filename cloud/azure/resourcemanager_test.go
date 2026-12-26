@@ -125,5 +125,7 @@ var _ = Describe("ResourceManagerClient", func() {
 		Expect(asked).To(BeEmpty())
 		_, err = azure.NewResourceManagerClient(azure.ResourceManagerOptions{Credential: aad.Credential()})
 		Expect(err).To(HaveOccurred())
+		_, err = azure.NewResourceManagerClient(azure.ResourceManagerOptions{SubscriptionID: "s", Credential: aad.Credential(), Endpoint: "http://management.example.com"})
+		Expect(err).To(MatchError(ContainSubstring("https")))
 	})
 })

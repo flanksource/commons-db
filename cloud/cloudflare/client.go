@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -56,8 +57,8 @@ func New(options Options) (*Client, error) {
 	if endpoint == "" {
 		endpoint = defaultEndpoint
 	}
-	if u, err := url.Parse(endpoint); err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" {
-		return nil, fmt.Errorf("cloudflare: invalid endpoint %q: want an absolute http(s) URL", endpoint)
+	if !secure(endpoint) {
+		return nil, fmt.Errorf("cloudflare: invalid endpoint %q: want an https URL", endpoint)
 	}
 	build := func(retry commonshttp.RetryStrategy) (*commonshttp.Client, error) {
 		client := commonshttp.NewClient().RetryStrategy(retry)
@@ -82,6 +83,17 @@ func New(options Options) (*Client, error) {
 	}
 	base := strings.TrimRight(endpoint, "/")
 	return &Client{repeatable: repeatable, once: once, base: base, account: "/accounts/" + url.PathEscape(options.AccountID)}, nil
+}
+
+// secure reports whether an endpoint can be sent a token: it is https, or on this
+// machine.
+func secure(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || ip != nil && ip.IsLoopback())
 }
 
 // APIError is a refusal by the Cloudflare API.

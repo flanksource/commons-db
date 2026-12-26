@@ -36,10 +36,14 @@ func (a *api) start(ctx context.Context, c call) (*Operation, error) {
 
 // Wait returns once an operation of this client has succeeded, or an error when
 // it failed or ctx is over.
-func (c *IAMClient) Wait(ctx context.Context, operation *Operation) error { return c.wait(ctx, operation) }
+func (c *IAMClient) Wait(ctx context.Context, operation *Operation) error {
+	return c.wait(ctx, operation)
+}
 
 // Wait is IAMClient's, for services that are being enabled.
-func (c *ServicesClient) Wait(ctx context.Context, operation *Operation) error { return c.wait(ctx, operation) }
+func (c *ServicesClient) Wait(ctx context.Context, operation *Operation) error {
+	return c.wait(ctx, operation)
+}
 
 func (a *api) wait(ctx context.Context, operation *Operation) error {
 	for delay := operationFirstDelay; !operation.Done; delay = min(delay*2, operationMaxDelay) {
