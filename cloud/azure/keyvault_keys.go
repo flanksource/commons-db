@@ -53,6 +53,7 @@ func (c *ResourceManagerClient) PutKeyVault(ctx context.Context, vault KeyVault)
 	id := c.group(vault.ResourceGroup) + "/providers/Microsoft.KeyVault/vaults/" + url.PathEscape(vault.Name)
 	_, err := c.put(ctx, id, vaultAPIVersion, map[string]any{"location": vault.Location, "properties": map[string]any{
 		"tenantId": vault.TenantID, "sku": map[string]string{"family": "A", "name": sku}, "publicNetworkAccess": access,
+		"accessPolicies":          []any{},
 		"enableRbacAuthorization": true, "enableSoftDelete": true, "softDeleteRetentionInDays": 90, "enablePurgeProtection": true,
 	}})
 	if err != nil {
@@ -101,7 +102,7 @@ func (c *KeyVaultClient) CreateSigningKey(ctx context.Context, name, keyType str
 	}
 	var out keyBundle
 	in := map[string]any{"kty": keyType, "key_size": 2048, "key_ops": []string{"sign", "verify"}}
-	if err := postJSON(ctx, c.client, c.vault+"/keys/"+url.PathEscape(name)+"/create", url.Values{"api-version": {keyVaultAPIVersion}}, in, &out); err != nil {
+	if err := postJSON(ctx, c.once, c.vault+"/keys/"+url.PathEscape(name)+"/create", url.Values{"api-version": {keyVaultAPIVersion}}, in, &out); err != nil {
 		return nil, err
 	}
 	return out.key()

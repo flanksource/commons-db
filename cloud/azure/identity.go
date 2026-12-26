@@ -14,6 +14,8 @@ import (
 	commonshttp "github.com/flanksource/commons/http"
 	"github.com/flanksource/commons/http/middlewares/azuread"
 	"golang.org/x/oauth2"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 // WorkloadIdentity signs in as an application or a managed identity with an OIDC
@@ -42,7 +44,7 @@ func (w WorkloadIdentity) Token(ctx context.Context, scope string) (*oauth2.Toke
 	if authority == "" {
 		authority = azuread.DefaultAuthority
 	}
-	if !secure(authority) {
+	if !endpoint.Secure(authority) {
 		return nil, fmt.Errorf("azure: invalid authority %q: want an https URL", w.Authority)
 	}
 	assertion, err := w.Assertion(ctx)
@@ -55,12 +57,12 @@ func (w WorkloadIdentity) Token(ctx context.Context, scope string) (*oauth2.Toke
 	})
 }
 
-func signIn(ctx context.Context, endpoint string, form url.Values) (*oauth2.Token, error) {
-	client := commonshttp.NewClient().RetryStrategy(commonshttp.RetryOnStatus(retryAttempts, retryDelay, 408, 429, 500, 502, 503, 504))
+func signIn(ctx context.Context, address string, form url.Values) (*oauth2.Token, error) {
+	client := commonshttp.NewClient().RetryStrategy(commonshttp.RetryOnStatus(retryAttempts, retryDelay, 408, 429, 500, 502, 503, 504)).RedirectPolicy(0)
 	if _, err := client.TLSConfig(commonshttp.TLSConfig{}); err != nil {
 		return nil, fmt.Errorf("azure: configuring TLS: %w", err)
 	}
-	resp, err := client.R(ctx).Header("Content-Type", "application/x-www-form-urlencoded").Post(endpoint, form.Encode())
+	resp, err := client.R(ctx).Header("Content-Type", "application/x-www-form-urlencoded").Post(address, form.Encode())
 	if err != nil {
 		return nil, fmt.Errorf("azure: signing in: %w", err)
 	}
@@ -119,6 +121,8 @@ func GetCaller(ctx context.Context, credential azuread.Credential, scope string)
 		UPN           string `json:"upn"`
 		Preferred     string `json:"preferred_username"`
 		Kind          string `json:"idtyp"`
+		// Delegated has scopes, which only a token for a person has.
+		Delegated string `json:"scp"`
 	}
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return nil, fmt.Errorf("azure: decoding the claims of the access token: %w", err)
@@ -129,6 +133,6 @@ func GetCaller(ctx context.Context, credential azuread.Credential, scope string)
 	caller := claims.Caller
 	// Tokens of version 1 have the first of each, and those of version 2 the second.
 	caller.ClientID, caller.Username = cmp.Or(claims.AppID, claims.AuthorizedApp), cmp.Or(claims.UPN, claims.Preferred)
-	caller.Application = claims.Kind == "app" || claims.Kind == "" && caller.Username == ""
+	caller.Application = claims.Kind == "app" || claims.Kind == "" && claims.Delegated == "" && caller.Username == ""
 	return &caller, nil
 }

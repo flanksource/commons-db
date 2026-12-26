@@ -6,6 +6,7 @@ import (
 	"errors"
 	"hash/crc32"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
@@ -71,6 +72,12 @@ var _ = Describe("Metadata", func() {
 		Expect(gcp.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 
+	It("is not told its network in a GKE pod", func(ctx SpecContext) {
+		// What the GKE metadata server has, by its documentation.
+		delete(answers, "instance/network-interfaces/")
+		Expect(metadata().Instance(ctx)).To(Equal(&gcp.Instance{ProjectID: "p", ProjectNumber: "123", ID: "42", Zone: "europe-west1-b", ServiceAccount: "vm@p.iam.gserviceaccount.com"}))
+	})
+
 	It("proves to an audience what the instance is", func(ctx SpecContext) {
 		Expect(metadata().InstanceToken(ctx, "https://broker.example.com")).To(Equal("the.jwt"))
 		Expect(api.Requests()[0].Query).To(Equal(map[string][]string{"audience": {"https://broker.example.com"}, "format": {"full"}}))
@@ -131,6 +138,22 @@ var _ = Describe("Workload identity", func() {
 		Expect(jsonBody(requests[1])).To(Equal(map[string]any{"lifetime": "600s", "scope": []any{gcp.ScopeCloudPlatform}}))
 	})
 
+	It("takes the token nowhere else", func(ctx SpecContext) {
+		elsewhere := newFakeAPI(func(w http.ResponseWriter, _ *http.Request, _ []byte) { writeJSON(w, 200, `{}`) })
+		DeferCleanup(elsewhere.Close)
+		redirecting := httptest.NewServer(http.RedirectHandler(elsewhere.URL, http.StatusTemporaryRedirect))
+		DeferCleanup(redirecting.Close)
+		options := setup()
+		options.STSEndpoint = redirecting.URL
+		source, err := gcp.WorkloadIdentityTokenSource(ctx, options)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = source.Token()
+		Expect(err).To(HaveOccurred())
+		_, err = gcp.GetCaller(ctx, gcp.Options{Endpoint: redirecting.URL, TokenSource: staticToken(testToken)})
+		Expect(err).To(HaveOccurred())
+		Expect(elsewhere.Requests()).To(BeEmpty())
+	})
+
 	It("is the outside identity itself without a service account", func(ctx SpecContext) {
 		source, err := gcp.WorkloadIdentityTokenSource(ctx, setup())
 		Expect(err).NotTo(HaveOccurred())
@@ -151,6 +174,8 @@ var _ = Describe("Workload identity", func() {
 		for _, spoil := range []func(*gcp.WorkloadIdentityOptions){
 			func(o *gcp.WorkloadIdentityOptions) { o.Provider = "telltale" }, func(o *gcp.WorkloadIdentityOptions) { o.Token = nil },
 			func(o *gcp.WorkloadIdentityOptions) { o.Scopes = nil }, func(o *gcp.WorkloadIdentityOptions) { o.ServiceAccount = "a/../b" },
+			func(o *gcp.WorkloadIdentityOptions) { o.STSEndpoint = "http://sts.example.com" },
+			func(o *gcp.WorkloadIdentityOptions) { o.CredentialsEndpoint = "http://iam.example.com" },
 		} {
 			options := setup()
 			spoil(&options)
@@ -163,7 +188,7 @@ var _ = Describe("Workload identity", func() {
 
 var _ = Describe("GetCaller", func() {
 	It("asks who a token is for, without the token in the address", func(ctx SpecContext) {
-		answer := `{"email":"reader@p.iam.gserviceaccount.com","sub":"42","scope":"a b","expires_in":"3599"}`
+		answer := `{"azp":"42","aud":"42","scope":"a b","exp":"1","expires_in":"3599","email":"reader@p.iam.gserviceaccount.com","email_verified":"true","access_type":"online"}`
 		api := newFakeAPI(func(w http.ResponseWriter, _ *http.Request, _ []byte) { writeJSON(w, 200, answer) })
 		DeferCleanup(api.Close)
 		caller, err := gcp.GetCaller(ctx, options(api))
@@ -174,10 +199,16 @@ var _ = Describe("GetCaller", func() {
 		Expect(request.Method).To(Equal(http.MethodPost))
 		Expect(request.Query).To(BeEmpty())
 		Expect(string(request.Body)).To(Equal("access_token=" + testToken))
-		answer = `{"email":"ada@example.com","sub":"7"}`
+		answer = `{"azp":"cli.apps.googleusercontent.com","aud":"cli.apps.googleusercontent.com","sub":"7","email":"ada@example.com"}`
 		caller, err = gcp.GetCaller(ctx, options(api))
 		Expect(err).NotTo(HaveOccurred())
+		Expect(*caller).To(Equal(gcp.Caller{Email: "ada@example.com", Subject: "7"}))
 		Expect(caller.ServiceAccount()).To(BeFalse())
+		answer = `{"azp":"42","aud":"42","scope":"https://www.googleapis.com/auth/cloud-platform"}`
+		_, err = gcp.GetCaller(ctx, options(api))
+		Expect(err).To(MatchError(ContainSubstring(gcp.ScopeUserEmail)))
+		_, err = gcp.GetCaller(ctx, gcp.Options{Endpoint: "http://oauth2.example.com", TokenSource: staticToken(testToken)})
+		Expect(err).To(MatchError(ContainSubstring("https")))
 		_, err = gcp.GetCaller(ctx, gcp.Options{Endpoint: api.URL})
 		Expect(err).To(HaveOccurred())
 	})
@@ -331,6 +362,29 @@ var _ = Describe("Networks", func() {
 			"allowed": []any{map[string]any{"IPProtocol": "tcp", "ports": []any{"443"}}}, "targetServiceAccounts": []any{"a"}, "priority": 900.0}))
 		Expect(jsonBody(requests[1])).To(Equal(map[string]any{"name": "nothing-out", "network": "projects/p/global/networks/main", "direction": "EGRESS", "destinationRanges": []any{"0.0.0.0/0"},
 			"denied": []any{map[string]any{"IPProtocol": "all"}}}))
+	})
+
+	It("asks for a change under one ID, and again when Google is busy", func(ctx SpecContext) {
+		answers["POST global/networks"] = `{"name":"operation-1","status":"RUNNING"}`
+		busy := 2
+		api.Close()
+		api = newFakeAPI(func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			if strings.HasSuffix(r.URL.Path, "/wait") && busy == 0 {
+				writeJSON(w, 200, `{"name":"operation-1","status":"DONE"}`)
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/wait") {
+				busy--
+			}
+			writeJSON(w, 200, `{"name":"operation-1","status":"RUNNING"}`)
+		})
+		DeferCleanup(api.Close)
+		began := time.Now()
+		Expect(client().CreateNetwork(ctx, gcp.Network{Name: "main"})).To(Succeed())
+		Expect(time.Since(began)).To(BeNumerically(">", 500*time.Millisecond))
+		requests := api.Requests()
+		Expect(requests).To(HaveLen(4))
+		Expect(requests[0].Query["requestId"]).To(HaveExactElements(HaveLen(36)))
 	})
 
 	It("says why a change failed", func(ctx SpecContext) {

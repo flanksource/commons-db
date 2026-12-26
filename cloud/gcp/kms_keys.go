@@ -13,9 +13,9 @@ import (
 )
 
 var (
-	keyRingName    = regexp.MustCompile(`^projects/[^/?#]+/locations/[a-z0-9-]+/keyRings/[a-zA-Z0-9_-]{1,63}$`)
-	keyName        = regexp.MustCompile(`^projects/[^/?#]+/locations/[a-z0-9-]+/keyRings/[a-zA-Z0-9_-]{1,63}/cryptoKeys/[a-zA-Z0-9_-]{1,63}$`)
-	keyVersionName = regexp.MustCompile(`^projects/[^/?#]+/locations/[a-z0-9-]+/keyRings/[a-zA-Z0-9_-]{1,63}/cryptoKeys/[a-zA-Z0-9_-]{1,63}/cryptoKeyVersions/[0-9]+$`)
+	keyRingName    = regexp.MustCompile(`^projects/(?:-|[a-z0-9][a-z0-9.:-]*)/locations/[a-z0-9-]+/keyRings/[a-zA-Z0-9_-]{1,63}$`)
+	keyName        = regexp.MustCompile(`^projects/(?:-|[a-z0-9][a-z0-9.:-]*)/locations/[a-z0-9-]+/keyRings/[a-zA-Z0-9_-]{1,63}/cryptoKeys/[a-zA-Z0-9_-]{1,63}$`)
+	keyVersionName = regexp.MustCompile(`^projects/(?:-|[a-z0-9][a-z0-9.:-]*)/locations/[a-z0-9-]+/keyRings/[a-zA-Z0-9_-]{1,63}/cryptoKeys/[a-zA-Z0-9_-]{1,63}/cryptoKeyVersions/[0-9]+$`)
 )
 
 // Purposes, algorithms and protection levels to create a CryptoKey with. Cloud KMS
@@ -34,8 +34,8 @@ const (
 )
 
 // CreateKeyRing creates the key ring of a resource name,
-// projects/<project>/locations/<location>/keyRings/<id>. A key ring can never be
-// deleted, and one that is there is an error satisfying IsConflict.
+// projects/<project>/locations/<location>/keyRings/<id>. One that is there is an
+// error satisfying IsConflict.
 func (k *KMSClient) CreateKeyRing(ctx context.Context, name string) error {
 	if !keyRingName.MatchString(name) {
 		return fmt.Errorf("gcp: invalid key ring name %q", name)
@@ -70,9 +70,9 @@ type CryptoKeyVersion struct {
 	ProtectionLevel string `json:"protectionLevel,omitempty"`
 }
 
-// CreateCryptoKey creates the key that key.Name names, with a first version. A key
-// can never be deleted, only its versions, and one that is there is an error
-// satisfying IsConflict.
+// CreateCryptoKey creates the key that key.Name names, with a first version. One
+// that is there is an error satisfying IsConflict, and the name of one that was
+// deleted can never be used again.
 func (k *KMSClient) CreateCryptoKey(ctx context.Context, key CryptoKey) (*CryptoKey, error) {
 	if !keyName.MatchString(key.Name) || key.Purpose == "" {
 		return nil, fmt.Errorf("gcp: a key needs a purpose and a valid name, got %+v", key)

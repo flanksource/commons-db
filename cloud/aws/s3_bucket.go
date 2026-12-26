@@ -2,7 +2,7 @@ package aws
 
 import (
 	"context"
-	"crypto/md5"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
@@ -33,10 +33,12 @@ func (c *S3) CreateBucket(ctx context.Context, bucket string, options CreateBuck
 	return c.svc.do(ctx, op, nil, nil)
 }
 
-// contentMD5 is what S3 wants with everything that can be locked, or that changes
-// a bucket. It guards against damage in transit, not against anybody.
-func contentMD5(body []byte) string {
-	sum := md5.Sum(body)
+// checksumHeader has the SHA-256 of a body. S3 refuses what can be locked, or
+// changes a bucket, without a checksum. MD5 would do too, but panics in FIPS mode.
+const checksumHeader = "x-amz-checksum-sha256"
+
+func checksum(body []byte) string {
+	sum := sha256.Sum256(body)
 	return base64.StdEncoding.EncodeToString(sum[:])
 }
 
@@ -53,7 +55,11 @@ func (c *S3) putSetting(ctx context.Context, operation string, of subresource, i
 	}
 	op := c.objectCall(operation, http.MethodPut, of.S3ObjectRef)
 	op.Query, op.Body = url.Values{of.name: {""}}, body
-	op.Header = map[string]string{"Content-Type": "application/xml", "Content-MD5": contentMD5(body)}
+	op.Header = map[string]string{"Content-Type": "application/xml", checksumHeader: checksum(body)}
+	if of.Key != "" {
+		// It is for the newest version, and by the time of a retry that can be another.
+		return c.once.do(ctx, op, nil, nil)
+	}
 	return c.svc.do(ctx, op, nil, nil)
 }
 
@@ -87,6 +93,15 @@ type DefaultRetention struct {
 	Mode  LockMode `xml:"Mode"`
 	Days  int      `xml:"Days,omitempty"`
 	Years int      `xml:"Years,omitempty"`
+	// EventHold is set by others, and this client cannot set it: new objects are then
+	// kept for this long after somebody takes the hold off.
+	EventHold *EventHold `xml:"DefaultEventHold"`
+}
+
+// EventHold is for how long an object is kept after its event: Days or Years.
+type EventHold struct {
+	Days  int `xml:"Days,omitempty"`
+	Years int `xml:"Years,omitempty"`
 }
 
 type objectLockConfiguration struct {
@@ -97,13 +112,20 @@ type objectLockConfiguration struct {
 }
 
 // SetDefaultRetention keeps the objects that are written to a bucket from now on.
-// The bucket must have ObjectLock. Objects that are there stay as they are.
+// Objects that are there stay as they are. A bucket without ObjectLock is an error
+// satisfying IsNotFound: S3 would turn it on, which cannot be undone.
 func (c *S3) SetDefaultRetention(ctx context.Context, bucket string, retention DefaultRetention) error {
 	if err := retention.Mode.validate(); err != nil {
 		return err
 	}
+	if retention.EventHold != nil {
+		return fmt.Errorf("aws s3: a default event hold cannot be set, got %+v", *retention.EventHold)
+	}
 	if retention.Days < 0 || retention.Years < 0 || (retention.Days > 0) == (retention.Years > 0) {
 		return fmt.Errorf("aws s3: a default retention needs either days or years, got %+v", retention)
+	}
+	if _, err := c.GetDefaultRetention(ctx, bucket); err != nil {
+		return fmt.Errorf("aws s3: setting the default retention of %s: %w", bucket, err)
 	}
 	return c.putSetting(ctx, "PutObjectLockConfiguration", subresource{S3ObjectRef{Bucket: bucket}, "object-lock"},
 		objectLockConfiguration{Namespace: s3Namespace, Enabled: "Enabled", Default: &retention})
@@ -124,6 +146,9 @@ func (c *S3) GetDefaultRetention(ctx context.Context, bucket string) (*DefaultRe
 type Retention struct {
 	Mode  LockMode
 	Until time.Time
+	// EventHold is set by others, and this client cannot set it: while it is on, Until
+	// keeps moving.
+	EventHold bool
 }
 
 type retentionXML struct {
@@ -131,16 +156,23 @@ type retentionXML struct {
 	Namespace string   `xml:"xmlns,attr,omitempty"`
 	Mode      LockMode `xml:"Mode"`
 	Until     string   `xml:"RetainUntilDate"`
+	EventHold string   `xml:"EventHold,omitempty"`
 }
 
 func (r Retention) validate() error {
 	if r.Until.IsZero() {
 		return fmt.Errorf("aws s3: a retention needs a time to end")
 	}
+	if r.EventHold {
+		return fmt.Errorf("aws s3: an event hold cannot be set")
+	}
 	return r.Mode.validate()
 }
 
-func (r Retention) until() string { return r.Until.UTC().Format(time.RFC3339) }
+// until is in whole seconds, and never earlier than Until.
+func (r Retention) until() string {
+	return r.Until.Add(time.Second - 1).UTC().Truncate(time.Second).Format(time.RFC3339)
+}
 
 // SetRetention keeps the newest version of an object. S3 refuses to shorten what
 // is there.
@@ -162,7 +194,7 @@ func (c *S3) GetRetention(ctx context.Context, ref S3ObjectRef) (*Retention, err
 	if err != nil {
 		return nil, fmt.Errorf("aws s3 GetObjectRetention: %w", err)
 	}
-	return &Retention{Mode: out.Mode, Until: until}, nil
+	return &Retention{Mode: out.Mode, Until: until, EventHold: out.EventHold == "ON"}, nil
 }
 
 type legalHold struct {
@@ -193,7 +225,8 @@ type publicAccessBlock struct {
 	RestrictPublicBuckets bool     `xml:"RestrictPublicBuckets"`
 }
 
-// BlockPublicAccess keeps a bucket private, whatever its policy and ACLs say.
+// BlockPublicAccess keeps the public out of a bucket, whatever its policy and ACLs
+// say. Another account that the policy names is not the public.
 func (c *S3) BlockPublicAccess(ctx context.Context, bucket string) error {
 	return c.putSetting(ctx, "PutPublicAccessBlock", subresource{S3ObjectRef{Bucket: bucket}, "publicAccessBlock"},
 		publicAccessBlock{Namespace: s3Namespace, BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true})
@@ -207,7 +240,8 @@ type encryptionConfiguration struct {
 	BucketKey bool     `xml:"Rule>BucketKeyEnabled"`
 }
 
-// EncryptWithKey encrypts new objects of a bucket with a KMS key, given by its ARN.
+// EncryptWithKey encrypts new objects of a bucket with a KMS key, given by its ARN,
+// unless an upload asks for something else: only a bucket policy can prevent that.
 // Whoever reads them then needs kms:Decrypt on it, and deleting the key loses them.
 func (c *S3) EncryptWithKey(ctx context.Context, bucket, keyARN string) error {
 	return c.putSetting(ctx, "PutBucketEncryption", subresource{S3ObjectRef{Bucket: bucket}, "encryption"},

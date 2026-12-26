@@ -5,11 +5,15 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	commonshttp "github.com/flanksource/commons/http"
 	"github.com/flanksource/commons/http/middlewares/azuread"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 const (
@@ -34,7 +38,9 @@ type KeyVaultOptions struct {
 // KeyVaultClient performs Key Vault key cryptographic operations.
 type KeyVaultClient struct {
 	client *commonshttp.Client
-	vault  string
+	// once repeats only what was turned away before anything happened.
+	once  *commonshttp.Client
+	vault string
 }
 
 // KeyOperation names a key and the data an encrypt/decrypt call operates on.
@@ -66,6 +72,9 @@ func NewKeyVaultClient(opts KeyVaultOptions) (*KeyVaultClient, error) {
 	if opts.VaultURL == "" {
 		return nil, errors.New("azure: vault URL is required")
 	}
+	if !endpoint.Secure(opts.VaultURL) {
+		return nil, fmt.Errorf("azure: invalid vault URL %q: want an https URL", opts.VaultURL)
+	}
 	scope := opts.Scope
 	if scope == "" {
 		derived, err := KeyVaultScope(opts.VaultURL)
@@ -78,7 +87,18 @@ func NewKeyVaultClient(opts KeyVaultOptions) (*KeyVaultClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &KeyVaultClient{client: client, vault: strings.TrimRight(opts.VaultURL, "/")}, nil
+	once, err := newClient(opts.Credential, scope, opts.SkipTLSVerify)
+	if err != nil {
+		return nil, err
+	}
+	limited := commonshttp.RetryOnStatus(retryAttempts, retryDelay, http.StatusTooManyRequests)
+	once.RetryStrategy(func(resp *commonshttp.Response, err error, attempt int) (bool, time.Duration) {
+		if err != nil {
+			return false, 0
+		}
+		return limited(resp, err, attempt)
+	})
+	return &KeyVaultClient{client: client, once: once, vault: strings.TrimRight(opts.VaultURL, "/")}, nil
 }
 
 // Encrypt encrypts op.Value with the key and returns the ciphertext.
@@ -105,10 +125,10 @@ func (c *KeyVaultClient) operate(ctx context.Context, action string, op KeyOpera
 	}
 	// An empty version leaves "//", which Key Vault resolves to the latest
 	// version (the same request the Azure SDK produced).
-	endpoint := fmt.Sprintf("%s/keys/%s/%s/%s", c.vault, url.PathEscape(op.Name), url.PathEscape(op.Version), action)
+	address := fmt.Sprintf("%s/keys/%s/%s/%s", c.vault, url.PathEscape(op.Name), url.PathEscape(op.Version), action)
 	in := keyOperationBody{Algorithm: op.Algorithm, Value: base64.RawURLEncoding.EncodeToString(op.Value)}
 	var out keyOperationBody
-	if err := postJSON(ctx, c.client, endpoint, url.Values{"api-version": {keyVaultAPIVersion}}, in, &out); err != nil {
+	if err := postJSON(ctx, c.client, address, url.Values{"api-version": {keyVaultAPIVersion}}, in, &out); err != nil {
 		return nil, err
 	}
 	result, err := base64.RawURLEncoding.DecodeString(out.Value)

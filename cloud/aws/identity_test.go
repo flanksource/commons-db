@@ -2,11 +2,13 @@ package aws_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -102,6 +104,25 @@ var _ = Describe("Metadata", func() {
 		Expect(methods).To(Equal([]string{"PUT"}))
 	})
 
+	It("keeps its session to itself", func(ctx SpecContext) {
+		elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { Fail("asked another host") }))
+		DeferCleanup(elsewhere.Close)
+		_, err := metadata.Get(ctx, "@"+strings.TrimPrefix(elsewhere.URL, "http://")+"/latest/meta-data/mac")
+		Expect(err).To(MatchError(ContainSubstring("start with /")))
+		redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPut {
+				_, _ = w.Write([]byte("t"))
+				return
+			}
+			http.Redirect(w, r, elsewhere.URL, http.StatusFound)
+		}))
+		DeferCleanup(redirecting.Close)
+		other, err := cloudaws.NewMetadata(redirecting.URL)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = other.Get(ctx, "/latest/meta-data/mac")
+		Expect(err).To(MatchError(ContainSubstring("302")))
+	})
+
 	It("can be turned off", func(ctx SpecContext) {
 		GinkgoT().Setenv("AWS_EC2_METADATA_DISABLED", "true")
 		_, err := metadata.Instance(ctx)
@@ -128,6 +149,9 @@ var _ = Describe("Principals", func() {
 		Entry("another service", "arn:aws:s3:::user/ada"),
 		Entry("no name", "arn:aws:iam::123456789012:user/"),
 		Entry("a role without a session", "arn:aws:sts::123456789012:assumed-role/admin"),
+		Entry("a role with an empty session", "arn:aws:sts::123456789012:assumed-role/admin/"),
+		Entry("more than root", "arn:aws:iam::123456789012:root/anything"),
+		Entry("root of the wrong service", "arn:aws:sts::123456789012:root"),
 		Entry("a new kind", "arn:aws:iam::123456789012:robot/ada"),
 	)
 })
@@ -175,9 +199,37 @@ var _ = Describe("Web identity", func() {
 		failure = errors.New("no broker")
 		_, err = provider.Retrieve(ctx)
 		Expect(err).To(MatchError(failure))
-		options.Token = nil
-		_, err = cloudaws.NewWebIdentityProvider(options)
-		Expect(err).To(HaveOccurred())
+		for _, spoil := range []func(*cloudaws.WebIdentityOptions){
+			func(o *cloudaws.WebIdentityOptions) { o.Token = nil },
+			func(o *cloudaws.WebIdentityOptions) { o.Region = "example.com/" },
+			func(o *cloudaws.WebIdentityOptions) { o.Endpoint = "http://sts.example.com" },
+		} {
+			wrong := options
+			spoil(&wrong)
+			_, err = cloudaws.NewWebIdentityProvider(wrong)
+			Expect(err).To(HaveOccurred())
+		}
+	})
+
+	It("takes the token nowhere else, and no credentials that never end", func(ctx SpecContext) {
+		elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { Fail("sent the token on") }))
+		DeferCleanup(elsewhere.Close)
+		redirect := true
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if redirect {
+				http.Redirect(w, r, elsewhere.URL, http.StatusTemporaryRedirect)
+				return
+			}
+			_, _ = io.WriteString(w, `<R><AssumeRoleWithWebIdentityResult><Credentials><AccessKeyId>A</AccessKeyId><SecretAccessKey>S</SecretAccessKey><SessionToken>T</SessionToken></Credentials></AssumeRoleWithWebIdentityResult></R>`)
+		}))
+		DeferCleanup(server.Close)
+		provider, err := cloudaws.NewWebIdentityProvider(cloudaws.WebIdentityOptions{Region: testRegion, RoleARN: role, SessionName: "ada", Endpoint: server.URL, Token: func(context.Context) (string, error) { return "the.jwt", nil }})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = provider.Retrieve(ctx)
+		Expect(err).To(MatchError(ContainSubstring("307")))
+		redirect = false
+		_, err = provider.Retrieve(ctx)
+		Expect(err).To(MatchError(ContainSubstring("expire")))
 	})
 })
 
@@ -211,9 +263,20 @@ var _ = Describe("Pod identity", func() {
 		_, err = eks.CreatePodIdentity(ctx, "prod", cloudaws.PodIdentity{Namespace: "access", ServiceAccount: "broker"})
 		Expect(err).To(HaveOccurred())
 
+		for _, id := range []string{"", "a/../../other", ".."} {
+			Expect(eks.DeletePodIdentity(ctx, "prod", id)).NotTo(Succeed())
+			Expect(eks.DeletePodIdentity(ctx, id, "a-1")).NotTo(Succeed())
+		}
+
+		var sent map[string]string
+		Expect(json.Unmarshal([]byte(seen[0].Body), &sent)).To(Succeed())
+		Expect(sent["clientRequestToken"]).To(HaveLen(36))
+		delete(sent, "clientRequestToken")
+		Expect(sent).To(Equal(map[string]string{"namespace": "access", "serviceAccount": "broker", "roleArn": "arn:r"}))
+		seen[0].Body = ""
 		const path = "/clusters/prod/pod-identity-associations"
 		Expect(seen).To(Equal([]recorded{
-			{Method: "POST", Path: path, Body: `{"namespace":"access","serviceAccount":"broker","roleArn":"arn:r"}`},
+			{Method: "POST", Path: path},
 			{Method: "GET", Path: path, Query: "namespace=access&serviceAccount=broker"},
 			{Method: "GET", Path: path, Query: "namespace=access&serviceAccount=other"},
 			{Method: "DELETE", Path: path + "/a-1"},

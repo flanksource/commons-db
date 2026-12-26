@@ -47,7 +47,7 @@ var _ = Describe("installing on ministack", Label("integration"), Ordered, Conti
 
 	It("trades a web identity token for credentials that work", func(ctx SpecContext) {
 		role, err := session.IAM().CreateRole(ctx, cloudaws.Role{Name: name, Trust: cloudaws.PolicyDocument{Version: cloudaws.PolicyVersion, Statement: []cloudaws.PolicyStatement{{
-			Effect: "Allow", Principal: map[string]string{"Federated": "broker.example.com"}, Action: []string{"sts:AssumeRoleWithWebIdentity"}}}}})
+			Effect: "Allow", Principal: cloudaws.Principals{"Federated": {"broker.example.com"}}, Action: []string{"sts:AssumeRoleWithWebIdentity"}}}}})
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func(ctx SpecContext) { Expect(session.IAM().DeleteRole(ctx, name)).To(Succeed()) })
 		provider, err := cloudaws.NewWebIdentityProvider(cloudaws.WebIdentityOptions{Region: emulator.Region, RoleARN: role, SessionName: "ada", Endpoint: emulator.Endpoint,
@@ -166,6 +166,8 @@ var _ = Describe("installing on ministack", Label("integration"), Ordered, Conti
 		s3, bucket := session.S3(cloudaws.S3Options{PathStyle: true}), name+"-open"
 		Expect(s3.CreateBucket(ctx, bucket, cloudaws.CreateBucketOptions{})).To(Succeed())
 		_, err := s3.GetDefaultRetention(ctx, bucket)
+		Expect(cloudaws.IsNotFound(err)).To(BeTrue(), "%v", err)
+		err = s3.SetDefaultRetention(ctx, bucket, cloudaws.DefaultRetention{Mode: cloudaws.LockGovernance, Days: 1})
 		Expect(cloudaws.IsNotFound(err)).To(BeTrue(), "%v", err)
 	})
 })

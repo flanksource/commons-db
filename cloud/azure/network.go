@@ -41,9 +41,15 @@ func (c *ResourceManagerClient) put(ctx context.Context, id, version string, in 
 	if err := c.do(ctx, resource{method: http.MethodPut, id: id, version: version, in: in, out: &out}); err != nil {
 		return "", err
 	}
+	return c.await(ctx, id, version, out)
+}
+
+// await returns the ID of a resource once Azure is done with it.
+func (c *ResourceManagerClient) await(ctx context.Context, id, version string, out provisioned) (string, error) {
 	for delay := provisioningFirstDelay; ; delay = min(delay*2, provisioningMaxDelay) {
 		switch out.Properties.State {
-		case "Succeeded":
+		// A resource that says nothing was there at once.
+		case "Succeeded", "":
 			return out.ID, nil
 		case "Failed", "Canceled":
 			return "", fmt.Errorf("azure: %s: provisioning ended as %s", id, out.Properties.State)
@@ -69,8 +75,9 @@ type VirtualNetwork struct {
 }
 
 // CreateVirtualNetwork creates a virtual network without subnets, and returns its
-// resource ID. One that is there stays as it is, whatever its CIDRs: writing it
-// again could take its subnets away.
+// resource ID. One that is there stays as it is, whatever its CIDRs. Only one
+// installer may do this at a time: Azure has no way to create but not replace, so
+// two at once can end with the CIDRs of either.
 func (c *ResourceManagerClient) CreateVirtualNetwork(ctx context.Context, network VirtualNetwork) (string, error) {
 	id, err := c.networkID("virtualNetworks", network.ResourceRef)
 	if err != nil {
@@ -81,7 +88,7 @@ func (c *ResourceManagerClient) CreateVirtualNetwork(ctx context.Context, networ
 	}
 	var found provisioned
 	if err := c.do(ctx, resource{method: http.MethodGet, id: id, version: networkAPIVersion, out: &found}); err == nil {
-		return found.ID, nil
+		return c.await(ctx, id, networkAPIVersion, found)
 	} else if !IsNotFound(err) {
 		return "", err
 	}

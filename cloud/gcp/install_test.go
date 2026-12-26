@@ -158,6 +158,11 @@ var _ = Describe("Installing in a project", func() {
 	It("asks nothing about a name that is not one", func(ctx SpecContext) {
 		_, err := client().GetServiceAccount(ctx, "projects/p/serviceAccounts/x/../y")
 		Expect(err).To(HaveOccurred())
+		for _, project := range []string{"..", "a%2F..%2Fb", "."} {
+			_, err = client().GetServiceAccount(ctx, "projects/"+project+"/serviceAccounts/x")
+			Expect(err).To(HaveOccurred())
+		}
+		Expect(client().Wait(ctx, &gcp.Operation{Name: "../../operations/x"})).To(MatchError(ContainSubstring("invalid operation")))
 		_, err = client().GetWorkloadIdentityPool(ctx, "telltale")
 		Expect(err).To(HaveOccurred())
 		_, err = client().CreateWorkloadIdentityProvider(ctx, gcp.WorkloadIdentityProvider{Name: provider})

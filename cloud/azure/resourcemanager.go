@@ -5,13 +5,15 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	commonshttp "github.com/flanksource/commons/http"
 	"github.com/flanksource/commons/http/middlewares/azuread"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 const (
@@ -53,7 +55,7 @@ func NewResourceManagerClient(opts ResourceManagerOptions) (*ResourceManagerClie
 	if root == "" {
 		root = resourceManagerRoot
 	}
-	if !secure(root) {
+	if !endpoint.Secure(root) {
 		return nil, fmt.Errorf("azure: invalid endpoint %q: want an https URL", root)
 	}
 	scope := opts.Scope
@@ -65,17 +67,6 @@ func NewResourceManagerClient(opts ResourceManagerOptions) (*ResourceManagerClie
 		return nil, err
 	}
 	return &ResourceManagerClient{client: client, root: root, subscription: "/subscriptions/" + url.PathEscape(opts.SubscriptionID)}, nil
-}
-
-// secure reports whether an endpoint can be sent a token: it is https, or on this
-// machine.
-func secure(endpoint string) bool {
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Host == "" {
-		return false
-	}
-	ip := net.ParseIP(u.Hostname())
-	return u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || ip != nil && ip.IsLoopback())
 }
 
 // resource is one request to Azure Resource Manager.
@@ -224,12 +215,19 @@ func (c *ResourceManagerClient) PutFederatedCredential(ctx context.Context, ref 
 
 // RoleAssignment gives a service principal, such as a managed identity, a role.
 type RoleAssignment struct {
-	// Scope is the resource ID that the role is on, such as a ResourceGroup's.
+	// Scope is the resource ID that the role is on, such as a ResourceGroup's. It must
+	// be the client's subscription or something in it.
 	Scope string
 	// RoleDefinitionID is the GUID of the role.
 	RoleDefinitionID string
 	PrincipalID      string
 }
+
+var (
+	guid = regexp.MustCompile(`^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$`)
+	// resourceID has no segment of dots alone, and nothing that ends a path.
+	resourceID = regexp.MustCompile(`^(/[.]*[A-Za-z0-9_()~-][A-Za-z0-9_.()~-]*)+$`)
+)
 
 // name is the same for the same assignment, so that repeating it changes nothing.
 func (a RoleAssignment) name() string {
@@ -240,8 +238,12 @@ func (a RoleAssignment) name() string {
 
 // AssignRole gives a role. It succeeds when the principal has it already.
 func (c *ResourceManagerClient) AssignRole(ctx context.Context, assignment RoleAssignment) error {
-	if !strings.HasPrefix(assignment.Scope, "/") || assignment.RoleDefinitionID == "" || assignment.PrincipalID == "" {
-		return fmt.Errorf("azure: a role assignment needs a scope that starts with /, a role and a principal, got %+v", assignment)
+	scope := strings.TrimRight(assignment.Scope, "/")
+	if !resourceID.MatchString(scope) || !strings.HasPrefix(strings.ToLower(scope)+"/", strings.ToLower(c.subscription)+"/") {
+		return fmt.Errorf("azure: a role assignment needs a scope in %s, got %q", c.subscription, assignment.Scope)
+	}
+	if !guid.MatchString(assignment.RoleDefinitionID) || assignment.PrincipalID == "" {
+		return fmt.Errorf("azure: a role assignment needs the GUID of a role and a principal, got %+v", assignment)
 	}
 	in := map[string]any{"properties": map[string]string{
 		"roleDefinitionId": c.subscription + "/providers/Microsoft.Authorization/roleDefinitions/" + assignment.RoleDefinitionID,
@@ -251,7 +253,7 @@ func (c *ResourceManagerClient) AssignRole(ctx context.Context, assignment RoleA
 		"principalType": "ServicePrincipal",
 	}}
 	err := c.do(ctx, resource{method: http.MethodPut, version: authorizationAPIVersion, in: in,
-		id: strings.TrimRight(assignment.Scope, "/") + "/providers/Microsoft.Authorization/roleAssignments/" + assignment.name()})
+		id: scope + "/providers/Microsoft.Authorization/roleAssignments/" + assignment.name()})
 	// Somebody else may have given the role, under another name.
 	var apiErr *APIError
 	if errors.As(err, &apiErr) && apiErr.Code == "RoleAssignmentExists" {

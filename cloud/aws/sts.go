@@ -5,14 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
 	commonshttp "github.com/flanksource/commons/http"
 	"github.com/flanksource/commons/http/middlewares/awssigv4"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 const stsAPIVersion = "2011-06-15"
+
+var regionName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // STS is the Security Token Service client (query protocol).
 type STS struct{ svc *service }
@@ -68,21 +73,17 @@ func (i CallerIdentity) Principal() (Principal, error) {
 		return Principal{}, fmt.Errorf("aws sts: %q is not the ARN of a principal", i.ARN)
 	}
 	kind, name, _ := strings.Cut(parts[5], "/")
-	switch PrincipalKind(kind) {
-	case PrincipalRoot:
+	last := name[strings.LastIndex(name, "/")+1:]
+	role, session, _ := strings.Cut(name, "/")
+	switch {
+	case parts[2] == "iam" && parts[5] == string(PrincipalRoot):
 		return Principal{Kind: PrincipalRoot}, nil
-	case PrincipalUser:
-		if name != "" {
-			return Principal{Kind: PrincipalUser, Name: name[strings.LastIndex(name, "/")+1:]}, nil
-		}
-	case PrincipalFederatedUser:
-		if name != "" {
-			return Principal{Kind: PrincipalFederatedUser, Name: name}, nil
-		}
-	case PrincipalAssumedRole:
-		if role, session, ok := strings.Cut(name, "/"); ok {
-			return Principal{Kind: PrincipalAssumedRole, Name: role, Session: session}, nil
-		}
+	case parts[2] == "iam" && kind == string(PrincipalUser) && last != "":
+		return Principal{Kind: PrincipalUser, Name: last}, nil
+	case parts[2] == "sts" && kind == string(PrincipalFederatedUser) && name != "":
+		return Principal{Kind: PrincipalFederatedUser, Name: name}, nil
+	case parts[2] == "sts" && kind == string(PrincipalAssumedRole) && role != "" && session != "":
+		return Principal{Kind: PrincipalAssumedRole, Name: role, Session: session}, nil
 	}
 	return Principal{}, fmt.Errorf("aws sts: %q names no kind of principal that is known", i.ARN)
 }
@@ -110,13 +111,20 @@ func NewWebIdentityProvider(options WebIdentityOptions) (awssigv4.CredentialsPro
 	if options.Region == "" || options.RoleARN == "" || options.SessionName == "" || options.Token == nil {
 		return nil, errors.New("aws sts: a web identity needs a region, a role, a session name and a token")
 	}
-	endpoint, err := normalizeEndpoint(options.Endpoint)
+	// It becomes part of the host that the token goes to.
+	if !regionName.MatchString(options.Region) {
+		return nil, fmt.Errorf("aws sts: invalid region %q", options.Region)
+	}
+	if options.Endpoint != "" && !endpoint.Secure(options.Endpoint) {
+		return nil, fmt.Errorf("aws sts: invalid endpoint %q: want an https URL", options.Endpoint)
+	}
+	base, err := normalizeEndpoint(options.Endpoint)
 	if err != nil {
 		return nil, err
 	}
-	session := Session{options: SessionOptions{Region: options.Region}, serviceEndpoints: map[string]string{ServiceSTS: endpoint}}
+	session := Session{options: SessionOptions{Region: options.Region}, serviceEndpoints: map[string]string{ServiceSTS: base}}
 	// The token is the proof, and the request is not signed.
-	client := commonshttp.NewClient().RetryStrategy(awsRetryStrategy())
+	client := commonshttp.NewClient().RetryStrategy(awsRetryStrategy()).RedirectPolicy(0)
 	if _, err := client.TLSConfig(commonshttp.TLSConfig{}); err != nil {
 		return nil, fmt.Errorf("aws sts: configuring TLS: %w", err)
 	}
@@ -147,8 +155,8 @@ func (s *service) assumeWithWebIdentity(ctx context.Context, options WebIdentity
 		return awssigv4.Credentials{}, err
 	}
 	got := out.Credentials
-	if got.AccessKeyID == "" || got.SecretAccessKey == "" || got.SessionToken == "" {
-		return awssigv4.Credentials{}, errors.New("aws sts AssumeRoleWithWebIdentity: the response has no credentials")
+	if got.AccessKeyID == "" || got.SecretAccessKey == "" || got.SessionToken == "" || got.Expiration.IsZero() {
+		return awssigv4.Credentials{}, errors.New("aws sts AssumeRoleWithWebIdentity: the response has no credentials that expire")
 	}
 	return awssigv4.Credentials{AccessKeyID: got.AccessKeyID, SecretAccessKey: got.SecretAccessKey, SessionToken: got.SessionToken, Expires: got.Expiration}, nil
 }

@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -68,11 +70,13 @@ type computeOperation struct {
 
 // change makes a change and waits for it.
 func (c *NetworksClient) change(ctx context.Context, method, path string, body any) error {
+	// With the same ID in every try, Google does not make a change twice.
+	address := withQuery(c.base+path, url.Values{"requestId": {uuid.NewString()}})
 	var operation computeOperation
-	if err := c.do(ctx, call{Method: method, URL: c.base + path, Body: body, Out: &operation}); err != nil {
+	if err := c.do(ctx, call{Method: method, URL: address, Body: body, Out: &operation}); err != nil {
 		return err
 	}
-	for operation.Status != "DONE" {
+	for delay := operationFirstDelay; operation.Status != "DONE"; delay = min(delay*2, operationMaxDelay) {
 		scope := "global"
 		if operation.Region != "" {
 			_, region := cutLast(operation.Region)
@@ -81,13 +85,20 @@ func (c *NetworksClient) change(ctx context.Context, method, path string, body a
 		if !operationName.MatchString(scope + "/operations/" + operation.Name) {
 			return fmt.Errorf("gcp: invalid operation name %q", operation.Name)
 		}
-		// Google answers when it is done, or after two minutes at most, so there is no
-		// need to pause.
+		// Google answers when it is done, or after two minutes, or sooner when it is busy.
 		var next computeOperation
 		if err := c.do(ctx, call{Method: http.MethodPost, URL: c.base + c.project + "/" + scope + "/operations/" + operation.Name + "/wait", Out: &next}); err != nil {
 			return fmt.Errorf("gcp: waiting for %s: %w", operation.Name, err)
 		}
 		operation = next
+		if operation.Status == "DONE" {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("gcp: waiting for %s: %w", operation.Name, ctx.Err())
+		case <-time.After(delay):
+		}
 	}
 	if len(operation.Error.Errors) > 0 {
 		failure := operation.Error.Errors[0]

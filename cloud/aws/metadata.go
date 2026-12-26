@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 const (
@@ -34,21 +36,25 @@ type Metadata struct {
 	expires time.Time
 }
 
-// NewMetadata builds a metadata client. An empty endpoint is
+// NewMetadata builds a metadata client. An empty address is
 // AWS_EC2_METADATA_SERVICE_ENDPOINT, or else http://169.254.169.254.
-func NewMetadata(endpoint string) (*Metadata, error) {
-	base, err := normalizeEndpoint(strings.TrimRight(firstNonEmpty(endpoint, os.Getenv("AWS_EC2_METADATA_SERVICE_ENDPOINT"), metadataEndpoint), "/"))
+func NewMetadata(address string) (*Metadata, error) {
+	base, err := normalizeEndpoint(strings.TrimRight(firstNonEmpty(address, os.Getenv("AWS_EC2_METADATA_SERVICE_ENDPOINT"), metadataEndpoint), "/"))
 	if err != nil {
 		return nil, err
 	}
 	// Without a proxy, which would answer for its own instance.
 	transport := &http.Transport{DialContext: (&net.Dialer{Timeout: time.Second}).DialContext}
-	return &Metadata{client: &http.Client{Timeout: 5 * time.Second, Transport: transport}, endpoint: base}, nil
+	return &Metadata{client: &http.Client{Timeout: 5 * time.Second, Transport: transport, CheckRedirect: endpoint.NoRedirect}, endpoint: base}, nil
 }
 
 // Get reads a path such as /latest/meta-data/instance-id. What an instance does
 // not have is an error satisfying IsNotFound.
 func (m *Metadata) Get(ctx context.Context, path string) (string, error) {
+	// Without the slash it could be the rest of another host's name.
+	if !strings.HasPrefix(path, "/") {
+		return "", fmt.Errorf("aws imds: the path %q does not start with /", path)
+	}
 	token, err := m.session(ctx, "")
 	if err != nil {
 		return "", err

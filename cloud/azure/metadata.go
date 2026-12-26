@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 const (
@@ -25,19 +27,19 @@ type Metadata struct {
 	root   string
 }
 
-// NewMetadata builds a metadata client. An empty endpoint is
+// NewMetadata builds a metadata client. An empty address is
 // http://169.254.169.254.
-func NewMetadata(endpoint string) (*Metadata, error) {
-	root := strings.TrimRight(endpoint, "/")
+func NewMetadata(address string) (*Metadata, error) {
+	root := strings.TrimRight(address, "/")
 	if root == "" {
 		root = metadataRoot
 	}
 	if u, err := url.Parse(root); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.Path != "" {
-		return nil, fmt.Errorf("azure: invalid metadata endpoint %q", endpoint)
+		return nil, fmt.Errorf("azure: invalid metadata endpoint %q", address)
 	}
 	// Azure wants no proxy in between.
 	transport := &http.Transport{DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext}
-	return &Metadata{client: &http.Client{Timeout: 10 * time.Second, Transport: transport}, root: root}, nil
+	return &Metadata{client: &http.Client{Timeout: 10 * time.Second, Transport: transport, CheckRedirect: endpoint.NoRedirect}, root: root}, nil
 }
 
 func (m *Metadata) get(ctx context.Context, path string, query url.Values, out any) error {

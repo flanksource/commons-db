@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -17,6 +16,8 @@ import (
 
 	commonshttp "github.com/flanksource/commons/http"
 	"golang.org/x/oauth2"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 const (
@@ -53,15 +54,16 @@ func New(options Options) (*Client, error) {
 	if options.AccountID == "" || options.Token == nil {
 		return nil, errors.New("cloudflare: an account ID and an API token are required")
 	}
-	endpoint := options.Endpoint
-	if endpoint == "" {
-		endpoint = defaultEndpoint
+	address := options.Endpoint
+	if address == "" {
+		address = defaultEndpoint
 	}
-	if !secure(endpoint) {
-		return nil, fmt.Errorf("cloudflare: invalid endpoint %q: want an https URL", endpoint)
+	if !endpoint.Secure(address) {
+		return nil, fmt.Errorf("cloudflare: invalid endpoint %q: want an https URL", address)
 	}
 	build := func(retry commonshttp.RetryStrategy) (*commonshttp.Client, error) {
-		client := commonshttp.NewClient().RetryStrategy(retry)
+		// Bodies have secrets, and a redirect would take them elsewhere.
+		client := commonshttp.NewClient().RetryStrategy(retry).RedirectPolicy(0)
 		if _, err := client.TLSConfig(commonshttp.TLSConfig{InsecureSkipVerify: options.SkipTLSVerify}); err != nil {
 			return nil, fmt.Errorf("cloudflare: configuring TLS: %w", err)
 		}
@@ -81,19 +83,8 @@ func New(options Options) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	base := strings.TrimRight(endpoint, "/")
+	base := strings.TrimRight(address, "/")
 	return &Client{repeatable: repeatable, once: once, base: base, account: "/accounts/" + url.PathEscape(options.AccountID)}, nil
-}
-
-// secure reports whether an endpoint can be sent a token: it is https, or on this
-// machine.
-func secure(endpoint string) bool {
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Host == "" {
-		return false
-	}
-	ip := net.ParseIP(u.Hostname())
-	return u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || ip != nil && ip.IsLoopback())
 }
 
 // APIError is a refusal by the Cloudflare API.
@@ -126,7 +117,8 @@ type envelope struct {
 // do sends a request for path, which is escaped, and decodes the result into out.
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	client := c.repeatable
-	if method == http.MethodPost {
+	// A late PATCH could put an old secret back.
+	if method == http.MethodPost || method == http.MethodPatch {
 		client = c.once
 	}
 	where, _, _ := strings.Cut(path, "?")

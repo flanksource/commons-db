@@ -12,6 +12,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 const (
@@ -29,22 +31,22 @@ type Metadata struct {
 	base   string
 }
 
-// NewMetadata builds a metadata client. An empty endpoint is GCE_METADATA_HOST, or
+// NewMetadata builds a metadata client. An empty address is GCE_METADATA_HOST, or
 // else http://metadata.google.internal.
-func NewMetadata(endpoint string) (*Metadata, error) {
-	if endpoint == "" {
-		endpoint = metadataRoot
+func NewMetadata(address string) (*Metadata, error) {
+	if address == "" {
+		address = metadataRoot
 		if host := os.Getenv(MetadataHostEnv); host != "" {
-			endpoint = "http://" + host
+			address = "http://" + host
 		}
 	}
-	root, err := cleanRoot(endpoint)
+	root, err := cleanRoot(address)
 	if err != nil {
 		return nil, err
 	}
 	// Without a proxy, which would answer for its own machine.
 	transport := &http.Transport{DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext}
-	return &Metadata{client: &http.Client{Timeout: 10 * time.Second, Transport: transport}, base: root + metadataPath}, nil
+	return &Metadata{client: &http.Client{Timeout: 10 * time.Second, Transport: transport, CheckRedirect: endpoint.NoRedirect}, base: root + metadataPath}, nil
 }
 
 // Get reads a path such as instance/id. What there is not is an error satisfying
@@ -85,7 +87,8 @@ type Instance struct {
 	// ServiceAccount is the email of the account that it runs as, and is empty when it
 	// has none.
 	ServiceAccount string
-	Interfaces     []NetworkInterface
+	// Interfaces is empty in a GKE pod with workload identity, which is not told.
+	Interfaces []NetworkInterface
 }
 
 // NetworkInterface connects an instance to a network.
@@ -115,12 +118,16 @@ func (m *Metadata) Instance(ctx context.Context) (*Instance, error) {
 		{"instance/service-accounts/default/email", &out.ServiceAccount}, {"instance/network-interfaces/?recursive=true", &interfaces},
 	} {
 		got, err := m.Get(ctx, value.path)
-		if err != nil && (value.into != &out.ServiceAccount || !IsNotFound(err)) {
+		optional := value.into == &out.ServiceAccount || value.into == &interfaces
+		if err != nil && (!optional || !IsNotFound(err)) {
 			return nil, err
 		}
 		*value.into = strings.TrimSpace(got)
 	}
 	_, out.Zone = cutLast(zone)
+	if interfaces == "" {
+		return &out, nil
+	}
 	if err := json.Unmarshal([]byte(interfaces), &out.Interfaces); err != nil {
 		return nil, fmt.Errorf("gcp: decoding the network interfaces of the instance: %w", err)
 	}

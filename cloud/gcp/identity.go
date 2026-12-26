@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,12 +12,17 @@ import (
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google/externalaccount"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 const (
 	stsTokenURL    = "https://sts.googleapis.com/v1/token"
 	credentialsURL = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
 	tokenInfoURL   = "https://oauth2.googleapis.com/tokeninfo"
+
+	// exchangeTimeout is for each of the requests that make a token.
+	exchangeTimeout = 30 * time.Second
 )
 
 // WorkloadIdentityOptions say what to trade an OIDC token for.
@@ -40,6 +46,8 @@ type WorkloadIdentityOptions struct {
 type subjectToken func(context.Context) (string, error)
 
 func (t subjectToken) SubjectToken(ctx context.Context, _ externalaccount.SupplierOptions) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, exchangeTimeout)
+	defer cancel()
 	return t(ctx)
 }
 
@@ -52,6 +60,11 @@ func WorkloadIdentityTokenSource(ctx context.Context, options WorkloadIdentityOp
 	}
 	if options.Token == nil || len(options.Scopes) == 0 {
 		return nil, errors.New("gcp: workload identity needs a token and scopes")
+	}
+	for _, address := range []string{options.STSEndpoint, options.CredentialsEndpoint} {
+		if address != "" && !endpoint.Secure(address) {
+			return nil, fmt.Errorf("gcp: invalid workload identity endpoint %q: want an https URL", address)
+		}
 	}
 	config := externalaccount.Config{
 		Audience: "//iam.googleapis.com/" + options.Provider, SubjectTokenType: "urn:ietf:params:oauth:token-type:jwt",
@@ -70,7 +83,8 @@ func WorkloadIdentityTokenSource(ctx context.Context, options WorkloadIdentityOp
 		}
 		config.ServiceAccountImpersonationLifetimeSeconds = int(options.Lifetime.Seconds())
 	}
-	source, err := externalaccount.NewTokenSource(context.WithoutCancel(ctx), config)
+	client := &http.Client{Timeout: exchangeTimeout, CheckRedirect: endpoint.NoRedirect}
+	source, err := externalaccount.NewTokenSource(context.WithValue(context.WithoutCancel(ctx), oauth2.HTTPClient, client), config)
 	if err != nil {
 		return nil, fmt.Errorf("gcp: workload identity: %w", err)
 	}
@@ -79,42 +93,60 @@ func WorkloadIdentityTokenSource(ctx context.Context, options WorkloadIdentityOp
 
 // Caller is who an access token is for.
 type Caller struct {
-	// Email is empty for a token without the scope for it.
-	Email string `json:"email"`
+	Email string
 	// Subject is the unique ID of the person or service account.
-	Subject string `json:"sub"`
+	Subject string
 	// Scope has the token's scopes, with spaces between them.
-	Scope string `json:"scope"`
+	Scope string
 }
 
 // ServiceAccount reports whether the caller is one, and not a person.
 func (c Caller) ServiceAccount() bool { return strings.HasSuffix(c.Email, ".gserviceaccount.com") }
 
-// GetCaller asks Google who the tokens of a source are for. An outside identity
-// that acts as no service account is nobody that Google can name here, and an
-// error. Endpoint of options overrides https://oauth2.googleapis.com/tokeninfo.
+// GetCaller asks Google who the tokens of a source are for. They need
+// ScopeUserEmail: without it Google does not say, not even whether it is a person,
+// and that is an error. So is an outside identity that acts as no service account.
+// Endpoint of options overrides https://oauth2.googleapis.com/tokeninfo.
 func GetCaller(ctx context.Context, options Options) (*Caller, error) {
 	if options.TokenSource == nil {
 		return nil, errors.New("gcp: to say who the caller is, a token source is required")
+	}
+	if options.Endpoint != "" && !endpoint.Secure(options.Endpoint) {
+		return nil, fmt.Errorf("gcp: invalid endpoint %q: want an https URL", options.Endpoint)
 	}
 	token, err := options.TokenSource.Token()
 	if err != nil {
 		return nil, fmt.Errorf("gcp: getting a token: %w", err)
 	}
-	endpoint := options.Endpoint
-	if endpoint == "" {
-		endpoint = tokenInfoURL
+	address := options.Endpoint
+	if address == "" {
+		address = tokenInfoURL
 	}
 	// The token is the question, and goes in the body, where nobody logs it.
 	client, err := newHTTPClient(Options{SkipTLSVerify: options.SkipTLSVerify})
 	if err != nil {
 		return nil, err
 	}
-	var out Caller
-	err = (&api{http: client}).do(ctx, call{Method: http.MethodPost, URL: endpoint, Out: &out,
+	client.RedirectPolicy(0)
+	var out struct {
+		Email string `json:"email"`
+		// Subject is only there for a person, and AuthorizedParty is the unique ID of a
+		// service account.
+		Subject         string `json:"sub"`
+		AuthorizedParty string `json:"azp"`
+		Scope           string `json:"scope"`
+	}
+	err = (&api{http: client}).do(ctx, call{Method: http.MethodPost, URL: address, Out: &out,
 		Headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, Body: url.Values{"access_token": {token.AccessToken}}.Encode()})
 	if err != nil {
 		return nil, err
 	}
-	return &out, nil
+	if out.Email == "" {
+		return nil, fmt.Errorf("gcp: the token does not say who it is for: it needs the scope %s", ScopeUserEmail)
+	}
+	caller := &Caller{Email: out.Email, Subject: out.Subject, Scope: out.Scope}
+	if caller.ServiceAccount() {
+		caller.Subject = cmp.Or(out.Subject, out.AuthorizedParty)
+	}
+	return caller, nil
 }

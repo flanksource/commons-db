@@ -99,7 +99,7 @@ var _ = Describe("ResourceManagerClient", func() {
 	})
 
 	DescribeTable("takes a role that is there for given, and no other refusal", func(code string, ok bool) {
-		assignment := azure.RoleAssignment{Scope: group, RoleDefinitionID: "r", PrincipalID: "p"}
+		assignment := azure.RoleAssignment{Scope: group, RoleDefinitionID: "acdd72a7-3385-48ef-bd42-f606fba81ae7", PrincipalID: "p"}
 		Expect(client.AssignRole(ctx(), assignment)).To(Succeed())
 		status, answers[asked[0].Line] = http.StatusConflict, `{"error":{"code":"`+code+`","message":"m"}}`
 		err := client.AssignRole(ctx(), assignment)
@@ -121,7 +121,11 @@ var _ = Describe("ResourceManagerClient", func() {
 		_, err = client.PutManagedIdentity(ctx(), azure.IdentityRef{Name: "broker"}, "westeurope")
 		Expect(err).To(HaveOccurred())
 		Expect(client.PutFederatedCredential(ctx(), azure.IdentityRef{ResourceGroup: "g", Name: "broker"}, azure.FederatedCredential{Name: "x"})).NotTo(Succeed())
-		Expect(client.AssignRole(ctx(), azure.RoleAssignment{RoleDefinitionID: "r", PrincipalID: "p"})).NotTo(Succeed())
+		const reader = "acdd72a7-3385-48ef-bd42-f606fba81ae7"
+		for _, scope := range []string{"", "/", "/subscriptions/other", "/subscriptions/s-2", group + "?x=", group + "#x", group + "/../other", group + "%2F.."} {
+			Expect(client.AssignRole(ctx(), azure.RoleAssignment{Scope: scope, RoleDefinitionID: reader, PrincipalID: "p"})).NotTo(Succeed(), scope)
+		}
+		Expect(client.AssignRole(ctx(), azure.RoleAssignment{Scope: group, RoleDefinitionID: "Reader", PrincipalID: "p"})).NotTo(Succeed())
 		Expect(asked).To(BeEmpty())
 		_, err = azure.NewResourceManagerClient(azure.ResourceManagerOptions{Credential: aad.Credential()})
 		Expect(err).To(HaveOccurred())

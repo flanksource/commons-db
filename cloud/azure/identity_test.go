@@ -97,6 +97,14 @@ var _ = Describe("WorkloadIdentity", func() {
 		status, answer = http.StatusOK, `{}`
 		_, err = identity.Token(ctx, "s")
 		Expect(err).To(MatchError(ContainSubstring("no access token")))
+		elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { Fail("sent the assertion on") }))
+		DeferCleanup(elsewhere.Close)
+		redirecting := httptest.NewServer(http.RedirectHandler(elsewhere.URL, http.StatusTemporaryRedirect))
+		DeferCleanup(redirecting.Close)
+		moved := identity
+		moved.Authority = redirecting.URL
+		_, err = moved.Token(ctx, "s")
+		Expect(err).To(MatchError(ContainSubstring("307")))
 		failure = errors.New("no broker")
 		_, err = identity.Token(ctx, "s")
 		Expect(err).To(MatchError(failure))
@@ -112,6 +120,8 @@ var _ = Describe("GetCaller", func() {
 	},
 		Entry("a person", `{"tid":"t","oid":"o","appid":"cli","upn":"ada@example.com"}`, azure.Caller{TenantID: "t", ObjectID: "o", ClientID: "cli", Username: "ada@example.com"}),
 		Entry("a person, version 2", `{"tid":"t","oid":"o","azp":"cli","preferred_username":"ada@example.com","idtyp":"user"}`, azure.Caller{TenantID: "t", ObjectID: "o", ClientID: "cli", Username: "ada@example.com"}),
+		Entry("a person whom only the scopes give away", `{"tid":"t","oid":"o","azp":"cli","scp":"user_impersonation"}`, azure.Caller{TenantID: "t", ObjectID: "o", ClientID: "cli"}),
+		Entry("a managed identity of version 1", `{"tid":"t","oid":"o","appid":"mi"}`, azure.Caller{TenantID: "t", ObjectID: "o", ClientID: "mi", Application: true}),
 		Entry("a managed identity", `{"tid":"t","oid":"o","appid":"mi","idtyp":"app"}`, azure.Caller{TenantID: "t", ObjectID: "o", ClientID: "mi", Application: true}),
 	)
 
@@ -171,6 +181,11 @@ var _ = Describe("Networks and vaults", func() {
 		answers["GET "+network] = `{"id":"` + network + `","properties":{"provisioningState":"Succeeded"}}`
 		Expect(client.CreateVirtualNetwork(ctx, main)).To(Equal(network))
 		Expect(asked).To(Equal([]string{"GET " + network, "PUT " + network, "GET " + network}))
+		answers["GET "+network] = `{"id":"` + network + `","properties":{"provisioningState":"Failed"}}`
+		_, err := client.CreateVirtualNetwork(ctx, main)
+		Expect(err).To(MatchError(ContainSubstring("Failed")))
+		answers["GET "+network] = `{"id":"` + network + `","properties":{}}`
+		Expect(client.CreateVirtualNetwork(ctx, main)).To(Equal(network))
 		Expect(bodies).To(Equal([]map[string]any{{"location": "westeurope", "properties": map[string]any{"addressSpace": map[string]any{"addressPrefixes": []any{"10.0.0.0/16"}}}}}))
 	})
 
@@ -210,7 +225,7 @@ var _ = Describe("Networks and vaults", func() {
 		id := group + "Microsoft.KeyVault/vaults/access"
 		answers["GET "+id] = `{"properties":{"vaultUri":"https://access.vault.azure.net/"}}`
 		Expect(client.PutKeyVault(ctx, azure.KeyVault{ResourceRef: ref("access"), Location: "westeurope", TenantID: "t", Premium: true})).To(Equal("https://access.vault.azure.net/"))
-		Expect(bodies).To(Equal([]map[string]any{{"location": "westeurope", "properties": map[string]any{"tenantId": "t", "sku": map[string]any{"family": "A", "name": "premium"}, "publicNetworkAccess": "Disabled",
+		Expect(bodies).To(Equal([]map[string]any{{"location": "westeurope", "properties": map[string]any{"tenantId": "t", "sku": map[string]any{"family": "A", "name": "premium"}, "publicNetworkAccess": "Disabled", "accessPolicies": []any{},
 			"enableRbacAuthorization": true, "enableSoftDelete": true, "softDeleteRetentionInDays": 90.0, "enablePurgeProtection": true}}}))
 	})
 
@@ -234,7 +249,7 @@ var _ = Describe("Vault keys", func() {
 		const bundle = `{"key":{"kid":"https://v.vault.azure.net/keys/signing/v1","kty":"RSA","n":"AQAB","e":"AQAB"}}`
 		var asked []string
 		var bodies []string
-		answer := bundle
+		answer, status := bundle, http.StatusOK
 		aad := newFakeAAD()
 		DeferCleanup(aad.Close)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -242,6 +257,7 @@ var _ = Describe("Vault keys", func() {
 			body, err := io.ReadAll(r.Body)
 			Expect(err).NotTo(HaveOccurred())
 			asked, bodies = append(asked, r.Method+" "+r.URL.RequestURI()), append(bodies, string(body))
+			w.WriteHeader(status)
 			_, _ = io.WriteString(w, answer)
 		}))
 		DeferCleanup(server.Close)
@@ -263,5 +279,11 @@ var _ = Describe("Vault keys", func() {
 		Expect(err).To(MatchError(ContainSubstring("not an RSA key")))
 		_, err = client.CreateSigningKey(ctx, "signing", "EC")
 		Expect(err).To(HaveOccurred())
+		status, asked = http.StatusBadGateway, nil
+		_, err = client.CreateSigningKey(ctx, "signing", azure.KeyRSA)
+		Expect(err).To(HaveOccurred())
+		Expect(asked).To(HaveLen(1), "a second try could make a second version")
+		_, err = azure.NewKeyVaultClient(azure.KeyVaultOptions{VaultURL: "http://v.vault.azure.net", Credential: aad.Credential()})
+		Expect(err).To(MatchError(ContainSubstring("https")))
 	})
 })

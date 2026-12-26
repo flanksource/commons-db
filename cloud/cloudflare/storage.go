@@ -2,6 +2,7 @@ package cloudflare
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 )
@@ -38,7 +39,18 @@ func (c *Client) Exec(ctx context.Context, databaseID, sql string, params ...str
 	if len(params) > 0 {
 		in["params"] = params
 	}
-	return c.do(ctx, http.MethodPost, c.account+"/d1/database/"+url.PathEscape(databaseID)+"/query", in, nil)
+	var results []struct {
+		Success *bool `json:"success"`
+	}
+	if err := c.do(ctx, http.MethodPost, c.account+"/d1/database/"+url.PathEscape(databaseID)+"/query", in, &results); err != nil {
+		return err
+	}
+	for i, result := range results {
+		if result.Success != nil && !*result.Success {
+			return fmt.Errorf("cloudflare: statement %d of the SQL failed", i+1)
+		}
+	}
+	return nil
 }
 
 // SecretStore holds the secrets of an account.
@@ -74,14 +86,14 @@ func (c *Client) FindSecret(ctx context.Context, storeID, name string) (*Secret,
 }
 
 // PutSecret creates a secret that only Workers can use, or gives the one that is
-// there a new value.
+// there a new value. Who can use that one stays as it is.
 func (c *Client) PutSecret(ctx context.Context, storeID, name, value string) error {
 	there, err := c.FindSecret(ctx, storeID, name)
 	if err != nil {
 		return err
 	}
 	if there != nil {
-		return c.do(ctx, http.MethodPatch, c.secrets(storeID)+"/"+url.PathEscape(there.ID), map[string]any{"value": value, "scopes": []string{"workers"}}, nil)
+		return c.do(ctx, http.MethodPatch, c.secrets(storeID)+"/"+url.PathEscape(there.ID), map[string]string{"value": value}, nil)
 	}
 	return c.do(ctx, http.MethodPost, c.secrets(storeID), []map[string]any{{"name": name, "value": value, "scopes": []string{"workers"}}}, nil)
 }

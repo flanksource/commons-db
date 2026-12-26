@@ -79,7 +79,7 @@ var _ = Describe("Client", func() {
 				{Name: "worker.mjs", ContentType: cloudflare.JavaScriptModule, Content: []byte("export default {}")},
 				{Name: "app.wasm", ContentType: cloudflare.WASM, Content: []byte{0, 'a', 's', 'm'}},
 			},
-			Bindings: []cloudflare.Binding{cloudflare.D1Binding("DB", "d"), cloudflare.SecretBinding("KEY", "s", "SIGNING_KEY"), cloudflare.TextBinding("ADDRESS", "x"), cloudflare.ServiceBinding("CEL", "transform")}})
+			Bindings: []cloudflare.Binding{cloudflare.D1Binding("DB", "d"), cloudflare.SecretBinding("KEY", "s", "SIGNING_KEY"), cloudflare.TextBinding("ADDRESS", ""), cloudflare.ServiceBinding("CEL", "transform")}})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(client.DeployVersion(ctx, "broker", version)).To(Succeed())
 		Expect(client.SetSchedules(ctx, "broker", "*/5 * * * *")).To(Succeed())
@@ -95,7 +95,7 @@ var _ = Describe("Client", func() {
 			"bindings": []any{
 				map[string]any{"type": "d1", "name": "DB", "database_id": "d"},
 				map[string]any{"type": "secrets_store_secret", "name": "KEY", "store_id": "s", "secret_name": "SIGNING_KEY"},
-				map[string]any{"type": "plain_text", "name": "ADDRESS", "text": "x"},
+				map[string]any{"type": "plain_text", "name": "ADDRESS", "text": ""},
 				map[string]any{"type": "service", "name": "CEL", "service": "transform"},
 			}}))
 		Expect(asked[2].Line).To(Equal("POST /accounts/a/workers/scripts/broker/deployments"))
@@ -128,6 +128,34 @@ var _ = Describe("Client", func() {
 		))
 	})
 
+	It("says which statement failed, though the answer is a success", func(ctx SpecContext) {
+		answers["POST /accounts/a/d1/database/d/query"] = `[{"success":true,"results":[]},{"success":false}]`
+		Expect(client.Exec(ctx, "d", "A; B")).To(MatchError(ContainSubstring("statement 2")))
+	})
+
+	It("does not change a secret again when it cannot tell, nor somewhere else", func(ctx SpecContext) {
+		elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { Fail("sent the secret on") }))
+		DeferCleanup(elsewhere.Close)
+		changes, status := 0, http.StatusBadGateway
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				_, _ = io.WriteString(w, `{"success":true,"result":[{"id":"2","name":"KEY"}]}`)
+				return
+			}
+			changes++
+			w.Header().Set("Location", elsewhere.URL)
+			w.WriteHeader(status)
+		}))
+		DeferCleanup(server.Close)
+		other, err := cloudflare.New(cloudflare.Options{AccountID: "a", Token: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "the-token"}), Endpoint: server.URL})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(other.PutSecret(ctx, "s", "KEY", "two")).To(MatchError(ContainSubstring("502")))
+		Expect(changes).To(Equal(1))
+		status = http.StatusTemporaryRedirect
+		Expect(other.PutSecret(ctx, "s", "KEY", "two")).To(MatchError(ContainSubstring("307")))
+		Expect(changes).To(Equal(2))
+	})
+
 	It("finds by the whole name, on any page", func(ctx SpecContext) {
 		similar := strings.TrimSuffix(strings.Repeat(`{"uuid":"x","name":"access-old"},`, 50), ",")
 		answers["GET /accounts/a/d1/database#1"] = `[` + similar + `]`
@@ -155,7 +183,7 @@ var _ = Describe("Client", func() {
 		Expect(client.PutSecret(ctx, "s", "KEY", "two")).To(Succeed())
 		Expect([]request{asked[3], asked[5]}).To(Equal([]request{
 			{Line: "POST " + secrets, Query: map[string][]string{}, Body: []any{map[string]any{"name": "KEY", "value": "one", "scopes": []any{"workers"}}}},
-			{Line: "PATCH " + secrets + "/2", Query: map[string][]string{}, Body: map[string]any{"value": "two", "scopes": []any{"workers"}}},
+			{Line: "PATCH " + secrets + "/2", Query: map[string][]string{}, Body: map[string]any{"value": "two"}},
 		}))
 	})
 

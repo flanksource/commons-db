@@ -33,26 +33,6 @@ func (s *Session) IAM() *IAM {
 	return &IAM{svc: svc}
 }
 
-// PolicyDocument is an IAM trust or permissions policy.
-type PolicyDocument struct {
-	Version   string            `json:"Version"`
-	Statement []PolicyStatement `json:"Statement"`
-}
-
-// PolicyVersion is the version of the policy language to write.
-const PolicyVersion = "2012-10-17"
-
-// PolicyStatement is one statement of a PolicyDocument.
-type PolicyStatement struct {
-	Sid       string            `json:"Sid,omitempty"`
-	Effect    string            `json:"Effect"`
-	Principal map[string]string `json:"Principal,omitempty"`
-	Action    []string          `json:"Action"`
-	Resource  []string          `json:"Resource,omitempty"`
-	// Condition maps an operator to the keys it tests, and each key to its values.
-	Condition map[string]map[string][]string `json:"Condition,omitempty"`
-}
-
 // OIDCProvider is an issuer whose tokens roles can trust. URL has no scheme when
 // IAM returns it.
 type OIDCProvider struct {
@@ -135,7 +115,7 @@ func (c *IAM) GetRole(ctx context.Context, name string) (*Role, error) {
 		return nil, fmt.Errorf("aws iam GetRole: decoding the trust policy of %s: %w", name, err)
 	}
 	if err := json.Unmarshal([]byte(trust), &role.Trust); err != nil {
-		return nil, fmt.Errorf("aws iam GetRole: the trust policy of %s has a form this client does not write: %w", name, err)
+		return nil, fmt.Errorf("aws iam GetRole: decoding the trust policy of %s: %w", name, err)
 	}
 	return role, nil
 }

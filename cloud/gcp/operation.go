@@ -18,7 +18,7 @@ type Operation struct {
 	} `json:"error"`
 }
 
-var operationName = regexp.MustCompile(`^([A-Za-z0-9_.~-]+/)*operations/[A-Za-z0-9_.~-]+$`)
+var operationName = regexp.MustCompile(`^([A-Za-z0-9_~-][A-Za-z0-9_.~-]*/)*operations/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*$`)
 
 const (
 	operationFirstDelay = 200 * time.Millisecond

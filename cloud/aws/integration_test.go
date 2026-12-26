@@ -64,7 +64,7 @@ var _ = Describe("ministack integration", Label("integration"), Ordered, func() 
 		Expect(found.ClientIDs).To(ConsistOf("a", "b"))
 
 		trust := cloudaws.PolicyDocument{Version: cloudaws.PolicyVersion, Statement: []cloudaws.PolicyStatement{{Effect: "Allow",
-			Principal: map[string]string{"Federated": provider}, Action: []string{"sts:AssumeRoleWithWebIdentity"},
+			Principal: cloudaws.Principals{"Federated": {provider}}, Action: []string{"sts:AssumeRoleWithWebIdentity"},
 			Condition: map[string]map[string][]string{"StringEquals": {name + ".example.com:aud": {"a"}}}}}}
 		arn, err := iam.CreateRole(ctx, cloudaws.Role{Name: name, Trust: trust})
 		Expect(err).ToNot(HaveOccurred())

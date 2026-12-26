@@ -30,8 +30,9 @@ type Binding struct {
 	DatabaseID string `json:"database_id,omitempty"`
 	StoreID    string `json:"store_id,omitempty"`
 	SecretName string `json:"secret_name,omitempty"`
-	Text       string `json:"text,omitempty"`
-	Service    string `json:"service,omitempty"`
+	// Text can be there and empty.
+	Text    *string `json:"text,omitempty"`
+	Service string  `json:"service,omitempty"`
 }
 
 // D1Binding gives a Worker a D1 database.
@@ -47,7 +48,7 @@ func SecretBinding(name, storeID, secret string) Binding {
 // TextBinding gives a Worker a setting, which everybody who can see the Worker
 // can read.
 func TextBinding(name, text string) Binding {
-	return Binding{Type: "plain_text", Name: name, Text: text}
+	return Binding{Type: "plain_text", Name: name, Text: &text}
 }
 
 // ServiceBinding lets a Worker call another one.
@@ -93,7 +94,7 @@ func (c *Client) GetWorker(ctx context.Context, name string) (*Worker, error) {
 }
 
 // CreateWorker creates a Worker that has no public address: neither workers.dev
-// nor previews. PutDomain gives it one.
+// nor previews. PutDomain gives it one. Cloudflare keeps its logs.
 func (c *Client) CreateWorker(ctx context.Context, name string) (*Worker, error) {
 	in := map[string]any{"name": name, "subdomain": map[string]bool{"enabled": false, "previews_enabled": false}, "observability": map[string]bool{"enabled": true}}
 	var out Worker

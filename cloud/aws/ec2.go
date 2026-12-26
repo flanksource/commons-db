@@ -34,15 +34,23 @@ func (c *EC2) create(ctx context.Context, operation string, params url.Values, o
 	return c.creating.queryCall(ctx, ec2APIVersion, operation, params, out)
 }
 
-// RequireIMDSv2 makes an instance refuse IMDSv1. hopLimit is how many network
-// hops away a reader can be: 1 is the instance itself, and containers with a
-// network of their own need 2.
-func (c *EC2) RequireIMDSv2(ctx context.Context, instanceID string, hopLimit int) error {
+// IMDSApplied is the state of an instance's metadata options once they are in force.
+const IMDSApplied = "applied"
+
+// RequireIMDSv2 makes an instance refuse IMDSv1, and returns how far that is:
+// IMDSApplied, or pending. Metadata that is turned off stays off. hopLimit is how
+// many network hops away a reader can be: 1 is the instance itself, and containers
+// with a network of their own need 2.
+func (c *EC2) RequireIMDSv2(ctx context.Context, instanceID string, hopLimit int) (string, error) {
 	if err := validHopLimit(hopLimit); err != nil {
-		return err
+		return "", err
 	}
-	return c.query(ctx, "ModifyInstanceMetadataOptions", url.Values{"InstanceId": {instanceID}, "HttpEndpoint": {"enabled"},
-		"HttpTokens": {"required"}, "HttpPutResponseHopLimit": {fmt.Sprint(hopLimit)}}, nil)
+	var out struct {
+		State string `xml:"instanceMetadataOptions>state"`
+	}
+	err := c.query(ctx, "ModifyInstanceMetadataOptions", url.Values{"InstanceId": {instanceID}, "HttpTokens": {"required"},
+		"HttpPutResponseHopLimit": {fmt.Sprint(hopLimit)}}, &out)
+	return out.State, err
 }
 
 func validHopLimit(limit int) error {
@@ -273,8 +281,10 @@ func (c *EC2) DeleteSecurityGroup(ctx context.Context, id string) error {
 
 // Rule lets traffic through a security group.
 type Rule struct {
-	// Protocol is tcp, udp or icmp, or -1 for all of them and every port.
-	Protocol         string
+	// Protocol is tcp, udp, icmp or icmpv6, or -1 for everything. EC2 opens every port
+	// for any other, whatever the ports say, so there is no other.
+	Protocol string
+	// FromPort and ToPort are the type and code for icmp and icmpv6, where -1 is all.
 	FromPort, ToPort int
 	// CIDRs, IPv4 or IPv6, and SecurityGroupIDs are the other side of it.
 	CIDRs            []string
@@ -287,6 +297,19 @@ func (r Rule) params(groupID string) (url.Values, error) {
 		return nil, fmt.Errorf("aws ec2: a rule needs a protocol and another side, got %+v", r)
 	}
 	params := url.Values{"GroupId": {groupID}, "IpPermissions.1.IpProtocol": {r.Protocol}}
+	switch r.Protocol {
+	case "tcp", "udp":
+		if r.FromPort < 0 || r.FromPort > r.ToPort || r.ToPort > 65535 {
+			return nil, fmt.Errorf("aws ec2: invalid ports %d to %d of a rule", r.FromPort, r.ToPort)
+		}
+	case "icmp", "icmpv6":
+	case "-1":
+		if r.FromPort != 0 || r.ToPort != 0 {
+			return nil, fmt.Errorf("aws ec2: a rule for every protocol is for every port, not %d to %d", r.FromPort, r.ToPort)
+		}
+	default:
+		return nil, fmt.Errorf("aws ec2: invalid protocol %q of a rule", r.Protocol)
+	}
 	if r.Protocol != "-1" {
 		params.Set("IpPermissions.1.FromPort", fmt.Sprint(r.FromPort))
 		params.Set("IpPermissions.1.ToPort", fmt.Sprint(r.ToPort))
@@ -332,7 +355,8 @@ func (c *EC2) AllowRule(ctx context.Context, groupID string, direction Direction
 }
 
 // RevokeRule takes a rule away from a group, such as the one that lets everything
-// out of a new group.
+// out of a new group. It must be the whole rule: one that the group does not have in
+// just that form is an error satisfying IsNotFound, and stays.
 func (c *EC2) RevokeRule(ctx context.Context, groupID string, direction Direction, rule Rule) error {
 	rule.Description = ""
 	return c.rule(ctx, "RevokeSecurityGroup"+string(direction), groupID, rule)
@@ -343,7 +367,20 @@ func (c *EC2) rule(ctx context.Context, operation, groupID string, rule Rule) er
 	if err != nil {
 		return err
 	}
-	return c.query(ctx, operation, params, nil)
+	// In a default VPC, EC2 answers 200 also for a rule that it did not take away.
+	var out struct {
+		Return  string `xml:"return"`
+		Unknown []struct {
+			Protocol string `xml:"ipProtocol"`
+		} `xml:"unknownIpPermissionSet>item"`
+	}
+	if err := c.query(ctx, operation, params, &out); err != nil {
+		return err
+	}
+	if out.Return == "false" || len(out.Unknown) > 0 {
+		return &APIError{Service: ServiceEC2, Operation: operation, StatusCode: 200, Code: "InvalidPermission.NotFound", Message: "the group has no such rule"}
+	}
+	return nil
 }
 
 // VPCEndpoint reaches an AWS service from a VPC without the internet.

@@ -17,10 +17,10 @@ var _ = Describe("IAM", func() {
 		role     = "arn:aws:iam::123456789012:role/staging-admin"
 	)
 	trust := cloudaws.PolicyDocument{Version: cloudaws.PolicyVersion, Statement: []cloudaws.PolicyStatement{{
-		Effect: "Allow", Principal: map[string]string{"Federated": provider}, Action: []string{"sts:AssumeRoleWithWebIdentity"},
+		Effect: "Allow", Principal: cloudaws.Principals{"Federated": {provider}}, Action: []string{"sts:AssumeRoleWithWebIdentity"},
 		Condition: map[string]map[string][]string{"StringEquals": {"broker.example.com:aud": {"sts.amazonaws.com"}}},
 	}}}
-	const trustJSON = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":"` + provider + `"},"Action":["sts:AssumeRoleWithWebIdentity"],"Condition":{"StringEquals":{"broker.example.com:aud":["sts.amazonaws.com"]}}}]}`
+	const trustJSON = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":["` + provider + `"]},"Action":["sts:AssumeRoleWithWebIdentity"],"Condition":{"StringEquals":{"broker.example.com:aud":["sts.amazonaws.com"]}}}]}`
 
 	// iam answers each operation with body, and records what it was asked.
 	iam := func(answers map[string]string) (*cloudaws.IAM, *[]url.Values) {

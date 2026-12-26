@@ -87,9 +87,9 @@ type ServiceAccount struct {
 }
 
 var (
-	accountName  = regexp.MustCompile(`^projects/[^/?#]+/serviceAccounts/[^/?#:]+$`)
-	poolName     = regexp.MustCompile(`^projects/[^/?#]+/locations/global/workloadIdentityPools/[a-z0-9-]{4,32}$`)
-	providerName = regexp.MustCompile(`^(projects/[^/?#]+/locations/global/workloadIdentityPools/[a-z0-9-]{4,32})/providers/([a-z0-9-]{4,32})$`)
+	accountName  = regexp.MustCompile(`^projects/(?:-|[a-z0-9][a-z0-9.:-]*)/serviceAccounts/[A-Za-z0-9][A-Za-z0-9@._-]*$`)
+	poolName     = regexp.MustCompile(`^projects/(?:-|[a-z0-9][a-z0-9.:-]*)/locations/global/workloadIdentityPools/[a-z0-9-]{4,32}$`)
+	providerName = regexp.MustCompile(`^(projects/(?:-|[a-z0-9][a-z0-9.:-]*)/locations/global/workloadIdentityPools/[a-z0-9-]{4,32})/providers/([a-z0-9-]{4,32})$`)
 )
 
 // GetServiceAccount reads a service account by its resource name.
@@ -206,6 +206,8 @@ type OIDCSettings struct {
 	IssuerURI string `json:"issuerUri"`
 	// AllowedAudiences is the provider's own resource name when it is empty.
 	AllowedAudiences []string `json:"allowedAudiences"`
+	// JWKSJSON has the issuer's keys. Without it, Google reads them from the issuer.
+	JWKSJSON string `json:"jwksJson,omitempty"`
 }
 
 func (p WorkloadIdentityProvider) validate() error {

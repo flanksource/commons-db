@@ -22,7 +22,9 @@ type S3Options struct {
 
 // S3 is the Simple Storage Service client (REST-XML).
 type S3 struct {
-	svc       *service
+	svc *service
+	// once is for what a retry could do to another version of an object.
+	once      *service
 	session   *Session
 	pathStyle bool
 }
@@ -31,6 +33,7 @@ type S3 struct {
 func (s *Session) S3(options S3Options) *S3 {
 	return &S3{
 		svc:       s.newService("s3", "s3", "s3"),
+		once:      s.newService("s3", "s3", "s3").once(),
 		session:   s,
 		pathStyle: options.PathStyle,
 	}
@@ -196,7 +199,7 @@ func (c *S3) PutObject(ctx context.Context, ref S3ObjectRef, body io.Reader, opt
 	}
 	// S3 refuses an upload without it when the bucket has a default retention, which
 	// is not known here.
-	op.Header["Content-MD5"] = contentMD5(data)
+	op.Header[checksumHeader] = checksum(data)
 	if !options.IfAbsent {
 		return c.svc.do(ctx, op, nil, nil)
 	}
