@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { mountPath } from "./mount";
+import { WORKSPACES_QUERY_KEY } from "./workspacesQuery";
 
 /** An index family the server recognised (cmd/query/connections/browser_formats.go). */
 export type DetectedFormat = {
@@ -98,6 +99,7 @@ export function useSaveFormat(id: string, onSaved?: (format: DetectedFormat) => 
       await Promise.all([
         client.invalidateQueries({ queryKey: ["connection-record", id] }),
         client.invalidateQueries({ queryKey: ["connection-formats", id] }),
+        client.invalidateQueries({ queryKey: WORKSPACES_QUERY_KEY }),
       ]);
       onSaved?.(format);
     },

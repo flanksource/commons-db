@@ -22,6 +22,10 @@ const exportParam = "__export"
 // maxPDFSpans is the largest trace laid out as a PDF.
 const maxPDFSpans = 1000
 
+// maxIndentLevels is the deepest a span is indented in the timeline. Indenting
+// a chain of calls in full takes space quadratic in its length.
+const maxIndentLevels = 32
+
 type exportFormat struct{ render, mime, extension string }
 
 var exportFormats = map[string]exportFormat{
@@ -199,7 +203,7 @@ func (spanRow) Columns() []api.ColumnDef {
 
 func (r spanRow) Row() map[string]any {
 	return map[string]any{
-		"number": r.number, "span": strings.Repeat("› ", r.depth) + r.span.Operation, "service": r.span.Service,
+		"number": r.number, "span": strings.Repeat("› ", min(r.depth, maxIndentLevels)) + r.span.Operation, "service": r.span.Service,
 		"start": "+" + milliseconds(ms(r.offset)), "duration": milliseconds(r.span.DurationMs), "status": cmp.Or(r.span.Status, "unset"),
 	}
 }

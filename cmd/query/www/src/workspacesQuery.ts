@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { mountPath } from "./mount";
 import type { Workspace } from "./workspacesModel";
 
-const WORKSPACES_QUERY_KEY = ["connection-workspaces"] as const;
+export const WORKSPACES_QUERY_KEY = ["connection-workspaces"] as const;
 const workspacesUrl = `${mountPath}/api/v1/connections/workspaces`;
 
 async function readWorkspaces(init?: RequestInit): Promise<Workspace[]> {

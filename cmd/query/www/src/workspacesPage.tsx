@@ -24,6 +24,7 @@ import {
   logsView,
   needsDiscovery,
   routeKey,
+  routeScopes,
   scopeNoun,
   scopeOptions,
   sourceHref,
@@ -206,7 +207,8 @@ function SourceView({ workspace, scope, route, openView, profiles, views, render
   const others = compatibleViews(profiles, scope).filter(
     (view) => !viewing || view.surfaceKey !== route.view,
   );
-  const scoped = workspace.scopes.length > 1;
+  const scopes = routeScopes(workspace, profiles, route);
+  const scoped = scopes.length > 1;
   const host = workspace.stage ? `${workspace.host}, ${workspace.stage}` : workspace.host;
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 p-4">
@@ -222,7 +224,7 @@ function SourceView({ workspace, scope, route, openView, profiles, views, render
                   <Select
                     className="w-40"
                     value={scope.connectionId}
-                    options={scopeOptions(workspace)}
+                    options={scopeOptions(scopes)}
                     onChange={(event) => navigate(sourceHref({ ...route, connectionId: event.target.value }))}
                   />
                 </label>
@@ -288,7 +290,11 @@ function ToolView({
     return (
       <div className="space-y-3">
         <p className="text-sm">No saved view reads logs yet. Create one from a format this cluster holds.</p>
-        <DetectedFormats id={scope.connectionId} client={rendering.client} />
+        <DetectedFormats
+          id={scope.connectionId}
+          client={rendering.client}
+          tracesPath={sourceHref({ connectionId: scope.connectionId, tool: "traces" })}
+        />
       </div>
     );
   }

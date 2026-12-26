@@ -93,7 +93,7 @@ export function scopeSummary({ kind, scopes }: Workspace): string {
 }
 
 /** Scope labels for a picker, told apart by connection where two share one. */
-export function scopeOptions({ scopes }: Workspace): Array<{ value: string; label: string }> {
+export function scopeOptions(scopes: readonly WorkspaceScope[]): Array<{ value: string; label: string }> {
   const seen = new Map<string, number>();
   for (const { label } of scopes) seen.set(label, (seen.get(label) ?? 0) + 1);
   return scopes.map((scope) => ({
@@ -159,6 +159,20 @@ export function compatibleViews(profiles: readonly ProfileDocument[], scope: Wor
       connectionId: scope.connectionId,
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The scopes the route can move to: a saved view reads only some connection types. */
+export function routeScopes(
+  { scopes }: Workspace,
+  profiles: readonly ProfileDocument[],
+  route: SourceRoute,
+): WorkspaceScope[] {
+  if (!("view" in route)) return scopes;
+  return scopes.filter(
+    (scope) =>
+      scope.connectionId === route.connectionId ||
+      compatibleViews(profiles, scope).some((view) => view.surfaceKey === route.view),
+  );
 }
 
 /**

@@ -2,6 +2,7 @@ package tracequery
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,6 +56,17 @@ var _ = Describe("exporting an opened trace", func() {
 		page := export("html").Body.String()
 		Expect(page).To(HavePrefix("<!DOCTYPE html>"))
 		Expect(page).NotTo(ContainSubstring("<script>alert(1)"))
+	})
+
+	It("stops indenting a chain of calls past the deepest level", func() {
+		chain := Detail{}
+		for i := range 2 * maxIndentLevels {
+			chain.Spans = append(chain.Spans, Span{SpanID: fmt.Sprint(i), ParentID: fmt.Sprint(i - 1), StartedAt: at.Add(time.Duration(i) * time.Millisecond), Operation: "call"})
+		}
+		text, err := chain.Export("markdown")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(text).To(ContainSubstring(strings.Repeat("› ", maxIndentLevels) + "call"))
+		Expect(text).NotTo(ContainSubstring(strings.Repeat("› ", maxIndentLevels+1)))
 	})
 
 	It("refuses a format it does not have", func() {
