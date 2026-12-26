@@ -78,6 +78,13 @@ func IsPreconditionFailed(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusPreconditionFailed
 }
 
+// IsConflict reports whether err is a Google API 409: what is to be created is
+// there, or an IAM policy changed since it was read.
+func IsConflict(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict
+}
+
 // IsNotFound reports whether err is a Google API 404.
 func IsNotFound(err error) bool {
 	var apiErr *APIError

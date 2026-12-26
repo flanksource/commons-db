@@ -43,7 +43,7 @@ func fakeAWS(handler func(w http.ResponseWriter, r *http.Request)) (*cloudaws.Se
 		Region:   testRegion,
 		Endpoint: server.URL,
 		ServiceEndpoints: map[string]string{
-			cloudaws.ServiceSTS: server.URL, cloudaws.ServiceKMS: server.URL, cloudaws.ServiceEKS: server.URL,
+			cloudaws.ServiceSTS: server.URL, cloudaws.ServiceKMS: server.URL, cloudaws.ServiceEKS: server.URL, cloudaws.ServiceIAM: server.URL,
 		},
 		Credentials: awssigv4.NewStaticCredentialsProvider(awssigv4.Credentials{
 			AccessKeyID: testAccessKey, SecretAccessKey: testSecretKey, SessionToken: "example-token",

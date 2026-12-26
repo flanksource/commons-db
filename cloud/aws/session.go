@@ -25,16 +25,17 @@ const (
 	ServiceSTS        = "sts"
 	ServiceKMS        = "kms"
 	ServiceEKS        = "eks"
+	ServiceIAM        = "iam"
 )
 
 // endpointScoped are the services SessionOptions.Endpoint applies to: the ones
-// the AWS SDK clients were given a BaseEndpoint for. STS, KMS and EKS always use
+// the AWS SDK clients were given a BaseEndpoint for. STS, KMS, EKS and IAM always use
 // the AWS endpoints unless named in ServiceEndpoints.
 var endpointScoped = map[string]bool{ServiceS3: true, ServiceSQS: true, ServiceCloudWatch: true, ServiceLogs: true}
 
 var knownServices = map[string]bool{
 	ServiceS3: true, ServiceSQS: true, ServiceCloudWatch: true, ServiceLogs: true,
-	ServiceSTS: true, ServiceKMS: true, ServiceEKS: true,
+	ServiceSTS: true, ServiceKMS: true, ServiceEKS: true, ServiceIAM: true,
 }
 
 // SessionOptions configures a Session.
@@ -46,7 +47,7 @@ type SessionOptions struct {
 	// addresses buckets as subdomains of it unless S3Options.PathStyle is set.
 	Endpoint string
 	// ServiceEndpoints overrides individual services by name (the Service*
-	// constants), for emulators that also serve STS, KMS or EKS. Entries take
+	// constants), for emulators that also serve STS, KMS, EKS or IAM. Entries take
 	// precedence over Endpoint.
 	ServiceEndpoints map[string]string
 	// Credentials signs every request.

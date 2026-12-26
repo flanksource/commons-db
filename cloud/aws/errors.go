@@ -36,14 +36,15 @@ func (e *APIError) Is(target error) bool {
 
 func (e *APIError) notFound() bool {
 	switch e.Code {
-	case "NoSuchKey", "NotFound", "NoSuchBucket", "NotFoundException":
+	case "NoSuchKey", "NotFound", "NoSuchBucket", "NotFoundException", "NoSuchEntity":
 		return true
 	}
 	return e.Code == "" && e.StatusCode == http.StatusNotFound
 }
 
-// IsNotFound reports whether err is an AWS response saying the object, bucket
-// or key does not exist: S3 NoSuchKey/NoSuchBucket/404 and KMS NotFoundException.
+// IsNotFound reports whether err is an AWS response saying the object, bucket,
+// key, role or provider does not exist: S3 NoSuchKey/NoSuchBucket/404, KMS
+// NotFoundException and IAM NoSuchEntity.
 func IsNotFound(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.notFound()
@@ -55,6 +56,12 @@ func IsNotFound(err error) bool {
 func IsPreconditionFailed(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && (apiErr.Code == "PreconditionFailed" || apiErr.StatusCode == http.StatusPreconditionFailed)
+}
+
+// IsAlreadyExists reports whether err is IAM refusing to create what is there.
+func IsAlreadyExists(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Code == "EntityAlreadyExists"
 }
 
 // throttleCodes are the error codes AWS protocols use for rate limiting.

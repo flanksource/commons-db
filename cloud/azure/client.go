@@ -1,5 +1,6 @@
 // Package azure provides thin typed REST clients for the Azure services
-// commons-db uses (Key Vault keys, Log Analytics queries), built on
+// commons-db uses (Key Vault keys, Log Analytics queries, and what an installer
+// sets up through Resource Manager), built on
 // commons/http with SDK-free Azure AD bearer tokens.
 package azure
 

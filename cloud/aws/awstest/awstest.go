@@ -68,7 +68,7 @@ func (e *Emulator) SessionOptions() cloudaws.SessionOptions {
 		Region:   e.Region,
 		Endpoint: e.Endpoint,
 		ServiceEndpoints: map[string]string{
-			cloudaws.ServiceSTS: e.Endpoint, cloudaws.ServiceKMS: e.Endpoint, cloudaws.ServiceEKS: e.Endpoint,
+			cloudaws.ServiceSTS: e.Endpoint, cloudaws.ServiceKMS: e.Endpoint, cloudaws.ServiceEKS: e.Endpoint, cloudaws.ServiceIAM: e.Endpoint,
 		},
 		Credentials: awssigv4.NewStaticCredentialsProvider(awssigv4.Credentials{
 			AccessKeyID: e.AccessKey, SecretAccessKey: e.SecretKey,
