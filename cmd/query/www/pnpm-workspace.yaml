@@ -78,6 +78,7 @@ catalog:
   storybook: ^8.6.18
   tailwind-merge: ^3.6.0
   tailwindcss: ^4.3.3
+  tsrs: 7.1.0
   typescript: ^5.7.2
   vite: ^6.0.3
   vite-plugin-dts: ^4.3.0
@@ -102,6 +103,10 @@ packageExtensions:
   '@flanksource/clicky-ui@0.3.43':
     dependencies:
       '@codemirror/language': ^6.12.4
+  # Its flags are React components, but it does not say that it needs React.
+  country-flag-icons:
+    peerDependencies:
+      react: '*'
 
 preferWorkspacePackages: true
 
