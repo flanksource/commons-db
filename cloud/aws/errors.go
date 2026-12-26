@@ -36,15 +36,17 @@ func (e *APIError) Is(target error) bool {
 
 func (e *APIError) notFound() bool {
 	switch e.Code {
-	case "NoSuchKey", "NotFound", "NoSuchBucket", "NotFoundException", "NoSuchEntity":
+	case "NoSuchKey", "NotFound", "NoSuchBucket", "NotFoundException", "NoSuchEntity",
+		"ResourceNotFoundException", "ObjectLockConfigurationNotFoundError", "NoSuchObjectLockConfiguration":
 		return true
 	}
-	return e.Code == "" && e.StatusCode == http.StatusNotFound
+	// EC2 has a code for each kind of resource, such as InvalidVpcID.NotFound.
+	return strings.HasSuffix(e.Code, ".NotFound") || e.Code == "" && e.StatusCode == http.StatusNotFound
 }
 
 // IsNotFound reports whether err is an AWS response saying the object, bucket,
-// key, role or provider does not exist: S3 NoSuchKey/NoSuchBucket/404, KMS
-// NotFoundException and IAM NoSuchEntity.
+// key, role, network or setting does not exist, such as S3 NoSuchKey, KMS
+// NotFoundException, IAM NoSuchEntity and EC2 InvalidVpcID.NotFound.
 func IsNotFound(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.notFound()
@@ -58,10 +60,18 @@ func IsPreconditionFailed(err error) bool {
 	return errors.As(err, &apiErr) && (apiErr.Code == "PreconditionFailed" || apiErr.StatusCode == http.StatusPreconditionFailed)
 }
 
-// IsAlreadyExists reports whether err is IAM refusing to create what is there.
+// IsAlreadyExists reports whether err is AWS refusing to create what the account
+// has. A bucket of another account is not.
 func IsAlreadyExists(err error) bool {
 	var apiErr *APIError
-	return errors.As(err, &apiErr) && apiErr.Code == "EntityAlreadyExists"
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch apiErr.Code {
+	case "EntityAlreadyExists", "AlreadyExistsException", "ResourceInUseException", "BucketAlreadyOwnedByYou", "InvalidGroup.Duplicate", "InvalidPermission.Duplicate":
+		return true
+	}
+	return false
 }
 
 // throttleCodes are the error codes AWS protocols use for rate limiting.
@@ -73,12 +83,12 @@ var throttleCodes = map[string]bool{
 // maxErrorPeek bounds how much of a 400 body is read to find its error code.
 const maxErrorPeek = 64 << 10
 
-// isThrottled reports whether resp is an HTTP 400 carrying a throttling error
-// code. It reads the head of the body to find the code and puts it back, so the
+// isThrottled reports whether resp is an HTTP 400, or the 503 of EC2, carrying a
+// throttling error code. It reads the head of the body to find the code and puts it back, so the
 // caller still sees the whole body. A throttled response's body is closed, as
 // the attempt is about to be retried.
 func isThrottled(resp *commonshttp.Response) bool {
-	if resp == nil || resp.Response == nil || resp.StatusCode != http.StatusBadRequest {
+	if resp == nil || resp.Response == nil || resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusServiceUnavailable {
 		return false
 	}
 	head := []byte{}
@@ -113,6 +123,11 @@ type xmlErrorBody struct {
 		Message string `xml:"Message"`
 	} `xml:"Error"`
 	NestedRequestID string `xml:"RequestID"`
+	// EC2 has a list of errors, and only ever one in it.
+	EC2 struct {
+		Code    string `xml:"Error>Code"`
+		Message string `xml:"Error>Message"`
+	} `xml:"Errors"`
 }
 
 type jsonErrorBody struct {
@@ -168,8 +183,8 @@ func fillFromXML(apiErr *APIError, body []byte) {
 	if xml.Unmarshal(body, &parsed) != nil {
 		return
 	}
-	apiErr.Code = firstNonEmpty(parsed.Code, parsed.Nested.Code)
-	apiErr.Message = firstNonEmpty(parsed.Message, parsed.Nested.Message)
+	apiErr.Code = firstNonEmpty(parsed.Code, parsed.Nested.Code, parsed.EC2.Code)
+	apiErr.Message = firstNonEmpty(parsed.Message, parsed.Nested.Message, parsed.EC2.Message)
 	if apiErr.RequestID == "" {
 		apiErr.RequestID = firstNonEmpty(parsed.RequestID, parsed.NestedRequestID)
 	}

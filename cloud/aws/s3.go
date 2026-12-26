@@ -171,6 +171,10 @@ type PutObjectOptions struct {
 	// (If-None-Match: *). An existing key fails with an error satisfying
 	// IsPreconditionFailed, and of several racing writers exactly one succeeds.
 	IfAbsent bool
+	// Retention and LegalHold keep the object from deletion as it is written. The
+	// bucket must have been created with ObjectLock.
+	Retention *Retention
+	LegalHold bool
 }
 
 // conditionalConflictRetries bounds the retries of a conditional upload S3
@@ -187,10 +191,16 @@ func (c *S3) PutObject(ctx context.Context, ref S3ObjectRef, body io.Reader, opt
 	}
 	op := c.objectCall("PutObject", http.MethodPut, ref)
 	op.Body = data
+	if op.Header, err = options.lockHeaders(); err != nil {
+		return err
+	}
+	// S3 refuses an upload without it when the bucket has a default retention, which
+	// is not known here.
+	op.Header["Content-MD5"] = contentMD5(data)
 	if !options.IfAbsent {
 		return c.svc.do(ctx, op, nil, nil)
 	}
-	op.Header = map[string]string{"If-None-Match": "*"}
+	op.Header["If-None-Match"] = "*"
 	for attempt := 1; ; attempt++ {
 		err := c.svc.do(ctx, op, nil, nil)
 		var apiErr *APIError

@@ -85,7 +85,7 @@ var _ = Describe("ministack integration", Label("integration"), Ordered, func() 
 
 	It("S3 write, stat, list, read and delete through the fs filesystem", func(ctx SpecContext) {
 		bucket := "commons-db-" + suffix
-		Expect(session.S3(cloudaws.S3Options{PathStyle: true}).CreateBucket(ctx, bucket)).To(Succeed())
+		Expect(session.S3(cloudaws.S3Options{PathStyle: true}).CreateBucket(ctx, bucket, cloudaws.CreateBucketOptions{})).To(Succeed())
 		conn := connection.S3Connection{AWSConnection: awsConnection(), Bucket: bucket, UsePathStyle: true}
 		filesystem, err := conn.Filesystem(dbctx.New())
 		Expect(err).ToNot(HaveOccurred())
@@ -118,7 +118,7 @@ var _ = Describe("ministack integration", Label("integration"), Ordered, func() 
 		func(ctx SpecContext, key string) {
 			s3 := session.S3(cloudaws.S3Options{PathStyle: true})
 			bucket := fmt.Sprintf("keys-%s-%d", suffix, GinkgoParallelProcess())
-			if err := s3.CreateBucket(ctx, bucket); err != nil {
+			if err := s3.CreateBucket(ctx, bucket, cloudaws.CreateBucketOptions{}); err != nil {
 				Expect(err).To(MatchError(ContainSubstring("BucketAlready")))
 			}
 			ref := cloudaws.S3ObjectRef{Bucket: bucket, Key: key}
@@ -144,10 +144,10 @@ var _ = Describe("ministack integration", Label("integration"), Ordered, func() 
 
 	It("KMS encrypt then decrypt round-trips through the KMS client", func(ctx SpecContext) {
 		kms := session.KMS()
-		keyID, err := kms.CreateKey(ctx)
+		key, err := kms.CreateKey(ctx, cloudaws.KMSKey{}, cloudaws.CreateKeyOptions{})
 		Expect(err).ToNot(HaveOccurred())
 
-		ciphertext, err := kms.Encrypt(ctx, cloudaws.KMSEncryptInput{KeyID: keyID, Plaintext: []byte("top secret")})
+		ciphertext, err := kms.Encrypt(ctx, cloudaws.KMSEncryptInput{KeyID: key.ID, Plaintext: []byte("top secret")})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(ciphertext).ToNot(Equal([]byte("top secret")))
 		plaintext, err := kms.Decrypt(ctx, cloudaws.KMSDecryptInput{CiphertextBlob: ciphertext})

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/flanksource/commons/http/middlewares/awssigv4"
 	"github.com/flanksource/deps/start"
@@ -16,6 +17,10 @@ import (
 )
 
 const serviceName = "ministack"
+
+// EndpointEnv names a ministack that is running already, such as
+// http://127.0.0.1:4566, for hosts where the specs cannot start one.
+const EndpointEnv = "COMMONS_DB_AWS_TEST_ENDPOINT"
 
 // Emulator is a running ministack instance.
 type Emulator struct {
@@ -27,10 +32,13 @@ type Emulator struct {
 	instances map[string]*start.Instance
 }
 
-// Start launches an ephemeral ministack. It is an error when Docker is
-// unavailable; there is no fallback. Any instance that did start is stopped
-// before the error is returned.
+// Start launches an ephemeral ministack, unless EndpointEnv names one. It is an
+// error when Docker is unavailable; there is no fallback. Any instance that did
+// start is stopped before the error is returned.
 func Start(ctx context.Context) (*Emulator, error) {
+	if endpoint := os.Getenv(EndpointEnv); endpoint != "" {
+		return &Emulator{Endpoint: endpoint, Region: "us-east-1", AccessKey: "test", SecretKey: "test"}, nil
+	}
 	// ministack keeps no data directory, so the spec defines no docker volume and
 	// start rejects any volume mode for it.
 	instances, err := start.StartServices(ctx, []start.ServiceRequest{{Name: serviceName}})
@@ -57,8 +65,11 @@ func fromInstance(instance *start.Instance) (*Emulator, error) {
 	return e, nil
 }
 
-// Stop stops the emulator.
+// Stop stops the emulator, if Start launched it.
 func (e *Emulator) Stop(ctx context.Context) error {
+	if e.instances == nil {
+		return nil
+	}
 	return start.StopServices(ctx, e.instances)
 }
 
@@ -68,7 +79,7 @@ func (e *Emulator) SessionOptions() cloudaws.SessionOptions {
 		Region:   e.Region,
 		Endpoint: e.Endpoint,
 		ServiceEndpoints: map[string]string{
-			cloudaws.ServiceSTS: e.Endpoint, cloudaws.ServiceKMS: e.Endpoint, cloudaws.ServiceEKS: e.Endpoint, cloudaws.ServiceIAM: e.Endpoint,
+			cloudaws.ServiceSTS: e.Endpoint, cloudaws.ServiceKMS: e.Endpoint, cloudaws.ServiceEKS: e.Endpoint, cloudaws.ServiceIAM: e.Endpoint, cloudaws.ServiceEC2: e.Endpoint,
 		},
 		Credentials: awssigv4.NewStaticCredentialsProvider(awssigv4.Credentials{
 			AccessKeyID: e.AccessKey, SecretAccessKey: e.SecretKey,

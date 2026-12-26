@@ -8,6 +8,7 @@ package aws
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -26,16 +27,17 @@ const (
 	ServiceKMS        = "kms"
 	ServiceEKS        = "eks"
 	ServiceIAM        = "iam"
+	ServiceEC2        = "ec2"
 )
 
 // endpointScoped are the services SessionOptions.Endpoint applies to: the ones
-// the AWS SDK clients were given a BaseEndpoint for. STS, KMS, EKS and IAM always use
-// the AWS endpoints unless named in ServiceEndpoints.
+// the AWS SDK clients were given a BaseEndpoint for. STS, KMS, EKS, IAM and EC2 always
+// use the AWS endpoints unless named in ServiceEndpoints.
 var endpointScoped = map[string]bool{ServiceS3: true, ServiceSQS: true, ServiceCloudWatch: true, ServiceLogs: true}
 
 var knownServices = map[string]bool{
 	ServiceS3: true, ServiceSQS: true, ServiceCloudWatch: true, ServiceLogs: true,
-	ServiceSTS: true, ServiceKMS: true, ServiceEKS: true, ServiceIAM: true,
+	ServiceSTS: true, ServiceKMS: true, ServiceEKS: true, ServiceIAM: true, ServiceEC2: true,
 }
 
 // SessionOptions configures a Session.
@@ -47,8 +49,8 @@ type SessionOptions struct {
 	// addresses buckets as subdomains of it unless S3Options.PathStyle is set.
 	Endpoint string
 	// ServiceEndpoints overrides individual services by name (the Service*
-	// constants), for emulators that also serve STS, KMS, EKS or IAM. Entries take
-	// precedence over Endpoint.
+	// constants), for emulators that also serve STS, KMS, EKS, IAM or EC2. Entries
+	// take precedence over Endpoint.
 	ServiceEndpoints map[string]string
 	// Credentials signs every request.
 	Credentials awssigv4.CredentialsProvider
@@ -168,6 +170,21 @@ func (s *Session) newClient(signingName string) (*commonshttp.Client, error) {
 func (s *Session) newService(name, signingName, host string) *service {
 	client, err := s.newClient(signingName)
 	return &service{name: name, baseURL: s.serviceURL(name, host), client: client, err: err}
+}
+
+// once makes a service repeat only what AWS turned away before doing anything. A
+// request that may have been carried out is not sent again.
+func (s *service) once() *service {
+	if s.err != nil {
+		return s
+	}
+	s.client = s.client.RetryStrategy(func(resp *commonshttp.Response, err error, attempt int) (bool, time.Duration) {
+		if err != nil || attempt+1 >= retryAttempts || resp.StatusCode != http.StatusTooManyRequests && !isThrottled(resp) {
+			return false, 0
+		}
+		return true, retryDelay << attempt
+	})
+	return s
 }
 
 const (
