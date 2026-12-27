@@ -31,7 +31,7 @@ require (
 	github.com/extism/go-sdk v1.7.1
 	github.com/fergusstrange/embedded-postgres v1.34.0
 	github.com/flanksource/clicky v1.21.139
-	github.com/flanksource/commons v1.65.0
+	github.com/flanksource/commons v1.67.2
 	github.com/flanksource/deps v1.0.53
 	github.com/flanksource/deps/start v1.0.53
 	github.com/flanksource/gomplate/v4 v4.0.15
