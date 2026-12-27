@@ -4,8 +4,8 @@ go 1.27.5
 
 require (
 	github.com/apache/arrow-go/v18 v18.5.2
-	github.com/flanksource/commons-db v0.1.159
-	github.com/flanksource/commons-db/recordstore v0.1.159
+	github.com/flanksource/commons-db v0.1.163
+	github.com/flanksource/commons-db/recordstore v0.1.163
 	github.com/onsi/ginkgo/v2 v2.33.1
 	github.com/onsi/gomega v1.44.0
 )
@@ -131,7 +131,6 @@ require (
 	github.com/hairyhenderson/yaml v0.0.0-20220618171115-2d35fca545ce // indirect
 	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
 	github.com/hashicorp/hcl/v2 v2.24.0 // indirect
-	github.com/henvic/httpretty v0.1.4 // indirect
 	github.com/hexops/gotextdiff v1.0.3 // indirect
 	github.com/hirochachacha/go-smb2 v1.1.0 // indirect
 	github.com/ianlancetaylor/demangle v0.0.0-20251118225945-96ee0021ea0f // indirect

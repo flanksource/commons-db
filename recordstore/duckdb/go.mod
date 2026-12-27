@@ -11,9 +11,9 @@ replace github.com/flanksource/commons-db/recordstore/parquet => ../parquet
 require (
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/flanksource/commons v1.67.3
-	github.com/flanksource/commons-db v0.1.159
-	github.com/flanksource/commons-db/recordstore v0.1.159
-	github.com/flanksource/commons-db/recordstore/parquet v0.1.159
+	github.com/flanksource/commons-db v0.1.163
+	github.com/flanksource/commons-db/recordstore v0.1.163
+	github.com/flanksource/commons-db/recordstore/parquet v0.1.163
 	github.com/onsi/ginkgo/v2 v2.37.0
 	github.com/onsi/gomega v1.45.0
 )
@@ -141,7 +141,6 @@ require (
 	github.com/hairyhenderson/yaml v0.0.0-20220618171115-2d35fca545ce // indirect
 	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
 	github.com/hashicorp/hcl/v2 v2.24.0 // indirect
-	github.com/henvic/httpretty v0.1.4 // indirect
 	github.com/hexops/gotextdiff v1.0.3 // indirect
 	github.com/hirochachacha/go-smb2 v1.1.0 // indirect
 	github.com/ianlancetaylor/demangle v0.0.0-20251118225945-96ee0021ea0f // indirect
