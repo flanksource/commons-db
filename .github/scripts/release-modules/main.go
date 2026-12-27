@@ -26,9 +26,18 @@ type releaseOptions struct {
 
 var modules = []moduleSpec{
 	{
+		file:   "curl/go.mod",
+		module: "github.com/flanksource/commons-db/curl",
+	},
+	{
 		file:         "recordstore/go.mod",
 		module:       "github.com/flanksource/commons-db/recordstore",
 		dependencies: []string{"github.com/flanksource/commons-db"},
+	},
+	{
+		file:         "cmd/fcurl/go.mod",
+		module:       "github.com/flanksource/commons-db/cmd/fcurl",
+		dependencies: []string{"github.com/flanksource/commons-db/curl"},
 	},
 	{
 		file:         "git/comments/go.mod",

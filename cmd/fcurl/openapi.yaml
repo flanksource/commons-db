@@ -1,0 +1,159 @@
+openapi: 3.1.0
+info:
+  title: fcurl local workspace
+  version: 1.0.0
+security:
+  - session: []
+paths:
+  /api/session:
+    get:
+      security: []
+      summary: Bootstrap the same-origin workspace
+      responses:
+        '200':
+          description: Server token, initial source and installed curl capabilities
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: {type: string}
+                  initial: {$ref: '#/components/schemas/Source'}
+                  capabilities:
+                    type: object
+                    properties:
+                      version: {type: string}
+                      protocols: {type: array, items: {type: string}}
+                      features: {type: array, items: {type: string}}
+                      flags: {type: array, items: {type: string}}
+  /api/schema/{protocol}:
+    get:
+      summary: Generate the form schema for this curl installation and policy
+      parameters:
+        - in: path
+          name: protocol
+          required: true
+          schema: {type: string, example: https}
+      responses:
+        '200':
+          description: JSON Schema for one YAML document
+          content:
+            application/json:
+              schema: {type: object}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/validate:
+    post:
+      summary: Validate selected documents without running them
+      parameters:
+        - {$ref: '#/components/parameters/Origin'}
+      requestBody: {$ref: '#/components/requestBodies/Batch'}
+      responses:
+        '200':
+          description: Matching request locations in execution order
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Position'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/preview:
+    post:
+      summary: Preview requests with masked header values and body size
+      parameters:
+        - {$ref: '#/components/parameters/Origin'}
+      requestBody: {$ref: '#/components/requestBodies/Batch'}
+      responses:
+        '200':
+          description: Request summaries in execution order
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name: {type: string}
+                    method: {type: string}
+                    url: {type: string}
+                    timeout: {type: string}
+                    headers: {type: object, additionalProperties: {type: string}}
+                    bodyBytes: {type: integer}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/run:
+    post:
+      summary: Execute in order and stream results until completion or disconnect
+      parameters:
+        - {$ref: '#/components/parameters/Origin'}
+      requestBody: {$ref: '#/components/requestBodies/Batch'}
+      responses:
+        '200':
+          description: |
+            Server-sent events with JSON data. Each start carries a Position.
+            Each result includes that position, protocol, curl statistics (http_code,
+            url_effective, size_download, size_upload, num_redirects and time_* in seconds),
+            optional headers, diagnostics and error, and a base64 body or null.
+            The terminal event is done with true or error with a message.
+            Disconnecting cancels outstanding work.
+          content:
+            text/event-stream:
+              schema: {type: string}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: header
+      name: X-Fcurl-Token
+  parameters:
+    Origin:
+      name: Origin
+      in: header
+      required: true
+      description: Must match the local fcurl origin including port
+      schema: {type: string}
+  responses:
+    Invalid:
+      description: Invalid request or failed preflight
+      content:
+        text/plain:
+          schema: {type: string}
+    Forbidden:
+      description: Host, origin or token rejected
+  requestBodies:
+    Batch:
+      required: true
+      description: Up to 4 MiB. Select by name or index, or omit both for all enabled requests.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [sources]
+            properties:
+              sources:
+                type: array
+                minItems: 1
+                items: {$ref: '#/components/schemas/Source'}
+              variables: {type: object, additionalProperties: {type: string}}
+              name: {type: string}
+              index: {type: integer, minimum: 0, description: One-based selection or zero for no index filter}
+              continueOnError: {type: boolean, default: false}
+  schemas:
+    Source:
+      type: object
+      required: [text]
+      properties:
+        file: {type: string, description: Display label only}
+        text: {type: string, description: Multi-document YAML}
+    Position:
+      type: object
+      properties:
+        index: {type: integer}
+        file: {type: string}
+        document: {type: integer}
+        line: {type: integer}
+        name: {type: string}

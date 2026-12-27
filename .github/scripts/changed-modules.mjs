@@ -1,11 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const optional = ["recordstore/parquet", "recordstore/duckdb"];
+const curlModules = ["curl", "cmd/fcurl"];
+const optional = ["recordstore/parquet", "recordstore/duckdb", ...curlModules];
 
 export function selection(files) {
-  const changed = dir => files.some(file => file.startsWith(dir + "/"));
-  const formats = optional.filter(changed);
+  // Release tags include the generated bundle, which is always absent on main.
+  const sources = files.filter(file => !file.startsWith("cmd/fcurl/www/assets/dist/"));
+  const changed = dir => sources.some(file => file.startsWith(dir + "/"));
+  const formats = optional.filter(dir => curlModules.includes(dir) ? curlModules.some(changed) : changed(dir));
   const valkey = changed("lease/redis");
   const ignore = dirs => dirs.map(dir => "--ignore ./" + dir).join(" ");
   return {
@@ -14,7 +17,7 @@ export function selection(files) {
     valkey,
     testSparse: ["/*", ...optional.map(dir => "!/" + dir + "/")],
     testIgnore: valkey ? "" : ignore(["lease/redis"]),
-    lintIgnore: ignore([...optional, "lease/redis"].filter(dir => !changed(dir))),
+    lintIgnore: ignore([...optional.filter(dir => !formats.includes(dir)), ...(valkey ? [] : ["lease/redis"])]),
   };
 }
 

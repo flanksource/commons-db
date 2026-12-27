@@ -1,0 +1,23 @@
+# Replace the example hosts with your own services before running.
+name: Service health
+url: https://api.example.test/health
+method: GET
+headers:
+  Accept: application/json
+timeout: 5s
+---
+name: List FTP reports
+url: ftp://files.example.test/reports/
+method: singlecwd
+transfer:
+  listOnly: true
+timeout: 10s
+---
+name: Mailbox status
+url: imaps://mail.example.test/
+method: 'STATUS INBOX (MESSAGES UNSEEN)'
+timeout: 10s
+---
+name: Dictionary lookup
+url: dict://dictionary.example.test/d:portable
+timeout: 5s

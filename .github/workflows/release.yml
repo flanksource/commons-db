@@ -106,6 +106,10 @@ jobs:
           go run ./.github/scripts/release-modules --modules "$GO_MODULES" --check "$RELEASE_VERSION"
           git diff --check
 
+      - name: Build the fcurl UI for release tags
+        if: steps.version.outputs.changed == 'true' && contains(steps.paths.outputs.modules, 'cmd/fcurl')
+        run: make -C cmd/fcurl ui
+
       - name: Commit and publish the module release
         if: steps.version.outputs.changed == 'true'
         env:
@@ -126,6 +130,9 @@ jobs:
           # Release tags carry the pinned bundle and its embed provider so Go
           # module consumers still get a self-contained query UI.
           git add -f cmd/query/www/dist cmd/query/www/assets-release.json cmd/query/www/embed_release.go
+          if [[ " $GO_MODULES " == *" cmd/fcurl "* ]]; then
+            git add -f cmd/fcurl/www/assets/dist
+          fi
           git commit -m "chore(release): embed query UI for ${RELEASE_VERSION}"
           refs=("${main_sha}:refs/heads/main")
           for dir in "${modules[@]}"; do
