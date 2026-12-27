@@ -96,6 +96,26 @@ Encryption uses `RSA-OAEP-256`. A `keyID` that does not match the vault URL patt
 
 A `local_kms` connection holds a URL-safe base64 key in its `password`. A process that already holds its own key, from an OS keyring or a key file, can skip the connection and pass the inline form `local_kms://<url-safe base64 32-byte key>` as the reference. An empty key is refused, because encrypting under a key nobody can reproduce would lose the data.
 
+## Issuing tokens
+
+A key that signs can say who somebody is without leaving its KMS. `keeper.TokenIssuer` gives short-lived tokens, and has several makers:
+
+| Maker | Token |
+| --- | --- |
+| `AWSKMS.TokenIssuer`, `GCPKMS.TokenIssuer` | A JWT signed by the KMS |
+| `jwtissuer.New` with `jwtissuer.FromKey(key)` | A JWT signed by any `crypto.Signer`, such as a key in a Secure Enclave |
+| `oidcissuer.New` | One from any OpenID Connect provider, by client credentials or token exchange |
+
+```go
+issuer, err := secret.TokenIssuerFromConnection(ctx, "connection://acme/token-key", jwtissuer.Options{Issuer: "https://tokens.example.com"})
+token, err := issuer.Issue(ctx, keeper.TokenRequest{Subject: "deploy", Audience: "sts.amazonaws.com", Lifetime: 10 * time.Minute})
+```
+
+- **The key only signs.** Use RSA of at least 2048 bits (`RS256`) or P-256 (`ES256`). A KMS key either signs or encrypts, so it is never the one of a `Keeper`. On Google Cloud `keyID` names a version: `<key>/cryptoKeyVersions/1`.
+- **`Handler()`** serves the issuer's configuration and public keys, by which AWS, Google Cloud or Kubernetes can trust it.
+- **To change keys**, publish the new one in `Others` first, then swap the two, and take the old one out once its last token is over.
+- **An OpenID Connect provider decides the subject and the claims itself**, so a request that has them fails. So does a token for another audience, or one that lasts longer than was asked for.
+
 ## Selecting the key for secrets
 
 `secret.KMSConnection` holds the reference of the connection used to encrypt and decrypt secrets. The keeper built from it is cached for ten minutes, or the `secretkeeper.cache.ttl` property, and `secret.InvalidateKeeper()` drops it so a change takes effect at once.

@@ -14,6 +14,7 @@ import (
 	"github.com/samber/oops"
 
 	secretkeeper "github.com/flanksource/commons-db/secret/keeper"
+	"github.com/flanksource/commons-db/secret/keeper/jwtissuer"
 )
 
 const defaultKeeperTTL = time.Minute * 10
@@ -136,6 +137,32 @@ func KeeperFromConnection(ctx context.Context, connectionString string) (secretk
 	}
 
 	return nil, fmt.Errorf("connection type %s has no SecretKeeper implementation", conn.Type)
+}
+
+// TokenIssuerFromConnection signs tokens with the key of an aws_kms or gcp_kms
+// connection, which has to be one to sign with: a KMS key either signs or encrypts,
+// so it is never that of KeeperFromConnection. It sets the Signer of options.
+func TokenIssuerFromConnection(ctx context.Context, connectionString string, options jwtissuer.Options) (*jwtissuer.Issuer, error) {
+	conn, err := ctx.HydrateConnectionByURL(connectionString)
+	if err != nil {
+		return nil, fmt.Errorf("failed to hydrate connection: %w", err)
+	} else if conn == nil {
+		return nil, fmt.Errorf("connection not found: %s", connectionString)
+	}
+
+	switch conn.Type {
+	case models.ConnectionTypeAWSKMS:
+		var kmsConn connection.AWSKMS
+		kmsConn.FromModel(*conn)
+		return kmsConn.TokenIssuer(ctx, options)
+
+	case models.ConnectionTypeGCPKMS:
+		var kmsConn connection.GCPKMS
+		kmsConn.FromModel(*conn)
+		return kmsConn.TokenIssuer(ctx, options)
+	}
+
+	return nil, fmt.Errorf("connection type %s cannot be used to sign tokens", conn.Type)
 }
 
 // openLocalKMSKeeper builds a local keeper from a url-safe base64 key, shared
