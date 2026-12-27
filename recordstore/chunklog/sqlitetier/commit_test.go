@@ -72,3 +72,90 @@ var _ = Describe("a sqlite generation whose reply is lost", func() {
 		Expect(store.List(ctx, sqlitetier.Dir(prefix, "full"))).To(ConsistOf(HaveSuffix(".db")))
 	})
 })
+
+// secondListStore runs before ahead of the second listing of the tier: after a
+// pass read the latest generation, and before it cleans up.
+type secondListStore struct {
+	chunklog.Store
+	before func()
+	lists  int
+}
+
+func (s *secondListStore) List(ctx context.Context, prefix string) ([]string, error) {
+	if strings.Contains(prefix, "/_sqlite/") {
+		if s.lists++; s.lists == 2 {
+			s.before()
+		}
+	}
+	return s.Store.List(ctx, prefix)
+}
+
+var _ = Describe("a sqlite tier pass that fell behind", func() {
+	var (
+		clk    *clock
+		store  *chunklog.DirStore
+		writer *chunklog.Writer
+		hourly = sqlitetier.Tier{Name: "full", Partition: time.Hour}
+	)
+	fold := func(ctx context.Context, on chunklog.Store, ref chunklog.StreamRef) error {
+		GinkgoHelper()
+		return newBuilder(ctx, on, clk.Now, hourly).Pass(ctx, hold(ctx), ref)
+	}
+	add := func(ctx context.Context, ref chunklog.StreamRef, first, last int) {
+		GinkgoHelper()
+		ship(ctx, writer, ref, first, last)
+		compact(ctx, store, clk.Now)
+	}
+	count := func(ctx context.Context, kind string) []string {
+		GinkgoHelper()
+		manifest, err := sqlitetier.Latest(ctx, store, prefix, "full")
+		Expect(err).NotTo(HaveOccurred())
+		var out []string
+		for _, partition := range manifest.Partitions {
+			db := openPartition(ctx, store, partition.Key)
+			if len(values(ctx, db, "SELECT name FROM sqlite_master WHERE type = 'view' AND name = '"+kind+"'")) > 0 {
+				out = append(out, values(ctx, db, "SELECT count(*) FROM "+kind)...)
+			}
+		}
+		return out
+	}
+	BeforeEach(func(ctx SpecContext) {
+		var err error
+		clk = &clock{now: time.Date(2026, 1, 1, 0, 10, 0, 0, time.UTC)}
+		store, err = chunklog.NewDirStore(GinkgoT().TempDir())
+		Expect(err).NotTo(HaveOccurred())
+		writer = newWriter(store, "n1", clk.Now)
+		add(ctx, samples, 1, 3)
+		Expect(fold(ctx, store, samples)).To(Succeed())
+	})
+
+	It("deletes nothing when it takes the freed name of an old generation", func(ctx SpecContext) {
+		add(ctx, samples, 4, 5)
+		late := &raceStore{Store: store, before: func() {
+			clk.Advance(time.Hour)
+			for row := 1; row <= 2; row++ {
+				add(ctx, keyed, row, row)
+				Expect(fold(ctx, store, keyed)).To(Succeed())
+			}
+		}}
+		Expect(fold(ctx, late, samples)).To(MatchError(sqlitetier.ErrLostRace))
+		Expect(count(ctx, samples.Kind)).To(Equal([]string{"3"}))
+		Expect(count(ctx, keyed.Kind)).To(Equal([]string{"2"}))
+
+		Expect(fold(ctx, store, samples)).To(Succeed())
+		Expect(count(ctx, samples.Kind)).To(Equal([]string{"5"}))
+		keys, err := store.List(ctx, sqlitetier.Dir(prefix, "full"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(keys).To(ConsistOf(HaveSuffix(".manifest.json"), HaveSuffix(".db"), HaveSuffix(".db")))
+	})
+
+	It("deletes nothing of a generation committed since it looked", func(ctx SpecContext) {
+		add(ctx, samples, 4, 5)
+		behind := &secondListStore{Store: store, before: func() {
+			Expect(fold(ctx, store, samples)).To(Succeed())
+			clk.Advance(24 * time.Hour)
+		}}
+		Expect(fold(ctx, behind, samples)).To(MatchError(sqlitetier.ErrLostRace))
+		Expect(count(ctx, samples.Kind)).To(Equal([]string{"5"}))
+	})
+})

@@ -67,10 +67,9 @@ type view struct {
 	FloorGseq int64
 
 	// Garbage are keys a commit superseded, interim chunks every row of which
-	// is sequenced, uncommitted tier chunks with their generation, and floors
-	// below the highest.
-	Garbage     []string
-	Uncommitted map[string]int64
+	// is sequenced, tier chunks that can no longer be committed, and floors below
+	// the highest.
+	Garbage []string
 }
 
 // manifests caches manifests and floors by key: each key is written once.
@@ -115,11 +114,11 @@ func loadView(ctx context.Context, store Store, cache *manifests, prefix string,
 	if err != nil {
 		return view{}, err
 	}
-	v := view{ref: ref, Nodes: map[string]int64{}, Uncommitted: map[string]int64{}}
+	v := view{ref: ref, Nodes: map[string]int64{}}
 	var (
 		all       []Manifest
 		interim   []interimChunk
-		chunkKeys = map[string]bool{}
+		chunkKeys = map[string]tierChunk{}
 		floors    []string
 	)
 	for _, key := range keys {
@@ -142,16 +141,17 @@ func loadView(ctx context.Context, store Store, cache *manifests, prefix string,
 		default:
 			if chunk, ok := parseInterim(key); ok {
 				interim = append(interim, chunk)
-			} else if _, ok := tierChunkGen(key); ok {
-				chunkKeys[key] = true
+			} else if chunk, ok := parseTierChunk(key); ok {
+				chunkKeys[key] = chunk
 			}
 		}
 	}
 	if err := v.readFloor(ctx, store, cache, floors); err != nil {
 		return view{}, err
 	}
-	superseded := map[string]bool{}
+	superseded, taken := map[string]bool{}, map[string]bool{}
 	for _, manifest := range all {
+		taken[manifestKey(prefix, ref, manifest.Tier, manifest.FirstGseq)] = true
 		for _, input := range manifest.Inputs {
 			superseded[input] = true
 		}
@@ -174,12 +174,11 @@ func loadView(ctx context.Context, store Store, cache *manifests, prefix string,
 			return view{}, fmt.Errorf("stream %s: committed chunks %s and %s overlap in gseq", ref, v.Chunks[index-1].Chunk, v.Chunks[index].Chunk)
 		}
 	}
-	for key := range chunkKeys {
-		if superseded[key] {
+	// A chunk without a manifest can be about to get it, whatever its age, unless
+	// another chunk has that manifest, which stays, or the floor covers it.
+	for key, chunk := range chunkKeys {
+		if superseded[key] || taken[manifestKey(prefix, ref, chunk.Tier, chunk.First)] || chunk.Last <= v.FloorGseq {
 			v.Garbage = append(v.Garbage, key)
-		} else {
-			gen, _ := tierChunkGen(key)
-			v.Uncommitted[key] = gen
 		}
 	}
 	for _, chunk := range interim {
