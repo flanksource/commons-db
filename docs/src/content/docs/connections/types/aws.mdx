@@ -96,6 +96,6 @@ The `cloudwatch` and `cloudwatchmetrics` profile providers run against `aws` con
 
 - **No region fails.** `Client` returns `aws connection has no region: set region on the connection or AWS_REGION` when none of the sources names one.
 - **Profiles and SSO need `awssdk.Install()`.** Without it a failed built-in chain lists the sources it tried and says to import `connection/awssdk`.
-- **STS ignores `endpoint`.** The endpoint override applies to S3, SQS and CloudWatch only. An assumed role always calls the AWS STS endpoint.
+- **STS ignores `endpoint`.** The endpoint override applies to S3, SQS and CloudWatch only, and to KMS on an [`aws_kms`](/connections/types/kms/#aws-kms) connection. An assumed role always calls the AWS STS endpoint.
 - **Populate first.** `Client` expects a hydrated connection. Call `Populate`, which resolves the key, secret and token references.
 - **Record keys always win.** When a record is named, its access key, secret key and TLS setting replace the caller's. Region, endpoint, role and session token are replaced only when the caller left them empty.

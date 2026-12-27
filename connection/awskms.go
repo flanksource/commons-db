@@ -28,8 +28,13 @@ func (t *AWSKMS) FromModel(conn models.Connection) {
 	t.KeyID = conn.Properties["keyID"]
 }
 
+// Client is that of the AWS connection, with its endpoint for KMS too.
+func (t *AWSKMS) Client(ctx commonsContext.Context) (*cloudaws.Session, error) {
+	return t.session(ctx, map[string]string{cloudaws.ServiceKMS: t.Endpoint})
+}
+
 func (t *AWSKMS) SecretKeeper(ctx commonsContext.Context) (keeper.Keeper, error) {
-	session, err := t.AWSConnection.Client(ctx)
+	session, err := t.Client(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create AWS client: %w", err)
 	}
