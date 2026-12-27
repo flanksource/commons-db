@@ -68,7 +68,7 @@ func (w *workspace) stage(ctx context.Context, files map[string][]byte) error {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	var index strings.Builder
+	var paths strings.Builder
 	for _, name := range names {
 		if err := validPath(name); err != nil {
 			return err
@@ -83,13 +83,28 @@ func (w *workspace) stage(ctx context.Context, files map[string][]byte) error {
 		if err := os.WriteFile(abs, files[name], 0o600); err != nil {
 			return err
 		}
-		object, err := w.git(ctx, files[name], "hash-object", "-w", "--stdin", "--no-filters")
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(&index, "100644 %s\t%s\x00", strings.TrimSpace(string(object)), name)
+		// A leading quote otherwise triggers Git's C-style path decoding.
+		paths.WriteString("./" + name + "\n")
 	}
-	_, err := w.git(ctx, []byte(index.String()), "update-index", "-z", "--index-info")
+	if len(names) == 0 {
+		return nil
+	}
+	output, err := w.git(ctx, []byte(paths.String()), "hash-object", "-w", "--no-filters", "--stdin-paths")
+	if err != nil {
+		return err
+	}
+	objects := strings.Split(strings.TrimSuffix(string(output), "\n"), "\n")
+	if len(objects) != len(names) {
+		return fmt.Errorf("git hash-object returned %d objects for %d paths", len(objects), len(names))
+	}
+	var index strings.Builder
+	for i, object := range objects {
+		if (len(object) != 40 && len(object) != 64) || strings.Trim(object, "0123456789abcdef") != "" {
+			return fmt.Errorf("git hash-object returned invalid object %q for %q", object, names[i])
+		}
+		fmt.Fprintf(&index, "100644 %s\t%s\x00", object, names[i])
+	}
+	_, err = w.git(ctx, []byte(index.String()), "update-index", "-z", "--index-info")
 	if err != nil {
 		return err
 	}
