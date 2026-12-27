@@ -71,7 +71,7 @@ func (e *CircuitBreakerError) Unwrap() error { return e.Response }
 // was wrong.
 func tooManyRequests(err error) bool {
 	var response *OpenSearchError
-	return errors.As(err, &response) && response.StatusCode == 429
+	return errors.As(err, &response) && response.StatusCode == 429 && !response.outOfContexts()
 }
 
 // RetryTooManyRequests sends a request until it is answered with something

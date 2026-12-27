@@ -30,9 +30,7 @@ func (r Request) validate() error {
 	if r.MinSpans < 0 {
 		return fmt.Errorf("minimum spans must not be negative")
 	}
-	if r.Offset < 0 {
-		return fmt.Errorf("trace offset must not be negative")
-	}
+
 	if len(r.And) > maxExtraFilters {
 		return fmt.Errorf("a search takes at most %d more span filters", maxExtraFilters)
 	}
@@ -44,7 +42,7 @@ func (r Request) validate() error {
 	if r.Format != "" && r.Format != "flat" && r.Format != "jaeger" {
 		return fmt.Errorf("format must be flat or jaeger")
 	}
-	for _, value := range []string{r.From, r.Until} {
+	for _, value := range []string{r.From, r.Until, r.AsOf} {
 		if value != "" {
 			if _, err := time.Parse(time.RFC3339Nano, value); err != nil {
 				return fmt.Errorf("invalid timestamp %q: %w", value, err)
@@ -108,7 +106,7 @@ func Search(spans []Span, r Request) (SearchResult, error) {
 		}
 	}
 	// The spans are already in memory, so the filters check them all.
-	return searchSummaries(summaries, r, func(ids []string) (map[string][]Span, error) { return grouped, nil }, 0)
+	return searchSummaries(summaries, r, func(ids []string) (map[string][]Span, error) { return grouped, nil })
 }
 
 // limit is the page size, 100 when the request names none.

@@ -1,6 +1,7 @@
 package tracequery
 
 import (
+	"net/url"
 	"testing"
 	"time"
 
@@ -70,20 +71,10 @@ var _ = Describe("trace search", func() {
 		Expect(result.Total).To(Equal(2))
 		Expect(result.Traces).To(HaveExactElements(HaveField("TraceID", "trace-b")))
 	})
-	DescribeTable("pages the newest-first traces by offset, keeping the total of every match",
-		func(offset int, want []string) {
-			result, err := Search(spans, Request{Limit: 1, Offset: offset})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Total).To(Equal(2))
-			ids := []string{}
-			for _, trace := range result.Traces {
-				ids = append(ids, trace.TraceID)
-			}
-			Expect(ids).To(Equal(want))
-		},
-		Entry("the second page", 1, []string{"trace-a"}),
-		Entry("past the last page", 2, []string{}),
-	)
+	It("rejects offset pagination in HTTP requests", func() {
+		_, err := ParseRequest(url.Values{"offset": {"1"}})
+		Expect(err).To(HaveOccurred())
+	})
 	It("reports missing parents and refuses cycles or conflicting duplicate span IDs", func() {
 		detail, err := Trace(spans, "trace-a")
 		Expect(err).NotTo(HaveOccurred())
@@ -119,5 +110,5 @@ var _ = Describe("trace search", func() {
 		Entry("status", Request{Statuses: Modes{"maybe": Include}}), Entry("mode", Request{Services: Modes{"checkout": "only"}}),
 		Entry("attribute key", Request{Attributes: Modes{"=500": Include}}), Entry("span count", Request{MinSpans: -1}),
 		Entry("a further filter", Request{And: []SpanFilter{{MinDuration: "x"}}}), Entry("too many filters", Request{And: make([]SpanFilter, 4)}),
-		Entry("offset", Request{Offset: -1}))
+		Entry("negative limit", Request{Limit: -1}))
 })

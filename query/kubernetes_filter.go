@@ -7,6 +7,8 @@ const (
 	kubernetesNamespaceFilterKey = "namespace"
 	kubernetesLabelsFilterKey    = "labels"
 	kubernetesTimeFilterKey      = "time"
+	kubernetesPodFilterKey       = "pod"
+	kubernetesContainerFilterKey = "container"
 
 	// KubernetesDefaultStart is how far back a Kubernetes log profile reads when
 	// nothing bounds it. An unbounded read is every line the container still
@@ -41,7 +43,7 @@ func (p Profile) RuntimeFilterBindings() ([]ColumnFilterBinding, error) {
 	if err != nil {
 		return nil, err
 	}
-	bindings := make([]ColumnFilterBinding, 0, 4)
+	bindings := make([]ColumnFilterBinding, 0, 6)
 	if !p.HasTimeRangeParams() {
 		bindings = append(bindings, ColumnFilterBinding{
 			Key: kubernetesTimeFilterKey, Field: "timestamp", Label: "Time",
@@ -56,16 +58,32 @@ func (p Profile) RuntimeFilterBindings() ([]ColumnFilterBinding, error) {
 			Kind: ColumnFilterKindTerms, Lookup: true, Multi: true,
 		})
 	}
-	return append(bindings, []ColumnFilterBinding{
+	generated := []ColumnFilterBinding{
 		{
 			Key: kubernetesWorkloadFilterKey, Field: kubernetesWorkloadFilterKey,
 			Label: "Workload", Kind: ColumnFilterKindWorkload, Lookup: true,
 		},
 		{
+			Key: kubernetesPodFilterKey, Field: kubernetesPodFilterKey,
+			Label: "Pod", Kind: ColumnFilterKindTerms, Lookup: true, Multi: true,
+		},
+		{
+			Key: kubernetesContainerFilterKey, Field: kubernetesContainerFilterKey,
+			Label: "Container", Kind: ColumnFilterKindTerms, Lookup: true, Multi: true,
+		},
+		{
 			Key: kubernetesLabelsFilterKey, Field: kubernetesLabelsFilterKey,
 			Label: "Labels", Kind: ColumnFilterKindLabels, Lookup: true, Multi: true,
 		},
-	}...), nil
+	}
+	for _, binding := range generated {
+		// A profile that declares the parameter already has the control.
+		if binding.Kind == ColumnFilterKindTerms && p.declaresParam(binding.Key) {
+			continue
+		}
+		bindings = append(bindings, binding)
+	}
+	return bindings, nil
 }
 
 func (p Profile) declaresParam(name string) bool {

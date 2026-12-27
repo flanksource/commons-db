@@ -2,10 +2,12 @@ package k8s_test
 
 import (
 	gocontext "context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,6 +167,48 @@ var _ = Describe("Kubernetes log tails", func() {
 
 	// The collected read is the same walk with a different consumer, so it must
 	// still ask for the whole body at once and still end on its own.
+	Describe("a container that cannot be read", func() {
+		starting := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "billing-2"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}}}
+		waiting := `container "app" in pod "billing-2" is waiting to start: PodInitializing`
+		var client kubernetes.Interface
+		BeforeEach(func() {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "/billing-2/") {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Reason: metav1.StatusReasonBadRequest, Message: waiting, Code: 400})
+					return
+				}
+				_, _ = fmt.Fprintln(w, "2026-04-19T11:23:40.207Z ready")
+			}))
+			DeferCleanup(server.Close)
+			var err error
+			client, err = kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+			Expect(err).ToNot(HaveOccurred())
+		})
+
+		It("is named beside the lines of the others", func() {
+			results, unread, err := k8s.Fetch(dbcontext.New(), client, []corev1.Pod{starting, tailed}, k8s.Request{})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(results).To(HaveLen(1))
+			Expect(results[0].Logs[0].Message).To(Equal("ready"))
+			Expect(unread).To(HaveLen(1))
+			Expect(unread[0].String()).To(Equal("prod/billing-2/app: " + waiting))
+		})
+
+		It("is not asked for when its status says it never ran", func() {
+			known := *starting.DeepCopy()
+			known.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}}}
+			_, _, err := k8s.Fetch(dbcontext.New(), nil, []corev1.Pod{known}, k8s.Request{})
+			Expect(err).To(MatchError(`container "app" in pod "billing-2" is waiting to start: PodInitializing`))
+		})
+
+		It("is the error when there is no other", func() {
+			_, _, err := k8s.Fetch(dbcontext.New(), client, []corev1.Pod{starting}, k8s.Request{})
+			Expect(err).To(MatchError(waiting))
+		})
+	})
+
 	It("leaves a collected read unfollowed", func() {
 		stub := newTailingKubelet(
 			"2026-04-19T11:23:40.207Z settlement gateway rejected batch 88213",
@@ -172,7 +216,7 @@ var _ = Describe("Kubernetes log tails", func() {
 		)
 		DeferCleanup(stub.server.Close)
 
-		results, err := k8s.Fetch(dbcontext.New(), stub.client(), []corev1.Pod{tailed}, k8s.Request{})
+		results, _, err := k8s.Fetch(dbcontext.New(), stub.client(), []corev1.Pod{tailed}, k8s.Request{})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(results).To(HaveLen(1))
 		Expect(results[0].Logs).To(HaveLen(2))
@@ -203,6 +247,21 @@ var _ = Describe("Kubernetes log reads", func() {
 		pod("staging", "billing-1", "billing"),
 	}
 
+	DescribeTable("Targets names the containers it reads",
+		func(request k8s.Request, expected ...string) {
+			sidecar := pod("prod", "api-1", "api")
+			sidecar.Spec.Containers = []corev1.Container{{Name: "api"}, {Name: "proxy"}}
+			names := []string{}
+			for _, target := range k8s.Targets([]corev1.Pod{pods[0], sidecar}, request) {
+				names = append(names, target.Pod.Name+"/"+target.Container)
+			}
+			Expect(names).To(Equal(expected))
+		},
+		Entry("a sole container goes unnamed, several are each read", k8s.Request{}, "billing-1/", "api-1/api", "api-1/proxy"),
+		Entry("a pick narrows them", k8s.Request{OnlyContainers: types.MatchExpressions{"!proxy"}}, "billing-1/app", "api-1/api"),
+		Entry("a pick stays inside the author's choice", k8s.Request{Containers: types.MatchExpressions{"api"}, OnlyContainers: types.MatchExpressions{"proxy", "api"}}, "api-1/api"),
+	)
+
 	DescribeTable("SelectPods narrows already-resolved pods",
 		func(selectors types.ResourceSelectors, expected []string) {
 			names := make([]string, 0, len(pods))
@@ -231,7 +290,7 @@ var _ = Describe("Kubernetes log reads", func() {
 	DescribeTable("a bound nothing can resolve fails the read",
 		func(request k8s.Request, message string) {
 			client := fake.NewSimpleClientset()
-			_, err := k8s.Fetch(dbcontext.New(), client, pods[:1], request)
+			_, _, err := k8s.Fetch(dbcontext.New(), client, pods[:1], request)
 			Expect(err).To(MatchError(ContainSubstring(message)))
 		},
 		Entry("an unparseable start", k8s.Request{
@@ -249,7 +308,7 @@ var _ = Describe("Kubernetes log reads", func() {
 	DescribeTable("a resolved instant is a bound the read accepts",
 		func(bound string) {
 			client := fake.NewSimpleClientset()
-			_, err := k8s.Fetch(dbcontext.New(), client, pods[:1], k8s.Request{
+			_, _, err := k8s.Fetch(dbcontext.New(), client, pods[:1], k8s.Request{
 				LogsRequestBase: logs.LogsRequestBase{Start: bound, End: bound},
 			})
 			Expect(err).ToNot(HaveOccurred())

@@ -351,20 +351,29 @@ type SpanLayoutRequest struct {
 	Refresh bool
 }
 
+// SpanIndex is an index of spans and how they are laid out in it.
+type SpanIndex struct {
+	Layout layout.Definition
+	// Name is the index or pattern searched.
+	Name string
+	// Address is the cluster's, without credentials.
+	Address string
+}
+
 // ResolveSpanLayout discovers the span layout of a connection's index: its
 // mapped fields, with the connection's span_layout applied as overrides. The
 // mapping is read through the OpenSearch inspection memo, so it is cached per
 // connection and index, bounded and refreshed by that memo's policy.
-func ResolveSpanLayout(ctx context.Context, request SpanLayoutRequest) (layout.Definition, error) {
+func ResolveSpanLayout(ctx context.Context, request SpanLayoutRequest) (SpanIndex, error) {
 	runtime, err := openTelemetrySearchClient(ctx, query.ProviderRequest{
 		Connection: request.Connection, Options: request.Options, Spans: request.Spans,
 		// Only a canonical search resolves the layout as the client opens.
 		Search: &esdsl.Search{}, Inspection: query.InspectionOptions{Refresh: request.Refresh},
 	})
 	if err != nil {
-		return layout.Definition{}, err
+		return SpanIndex{}, err
 	}
-	return *runtime.options.Layout, nil
+	return SpanIndex{Layout: *runtime.options.Layout, Name: runtime.options.Index, Address: runtime.searcher.Address()}, nil
 }
 
 // SpanLayoutSource is an index whose span layout is read through a searcher

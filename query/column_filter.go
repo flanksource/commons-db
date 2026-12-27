@@ -3,6 +3,7 @@ package query
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -423,5 +424,19 @@ func (p Profile) ColumnFilterKeys() (map[string]string, error) {
 	for _, binding := range bindings {
 		keys[binding.Column] = binding.Key
 	}
+	generated, err := p.RuntimeFilterBindings()
+	if err != nil {
+		return nil, err
+	}
+	// A generated control for the values of a column is that column's filter.
+	for _, binding := range generated {
+		if _, taken := keys[binding.Key]; !taken && binding.Kind == ColumnFilterKindTerms && p.hasColumn(binding.Key) {
+			keys[binding.Key] = binding.Key
+		}
+	}
 	return keys, nil
+}
+
+func (p Profile) hasColumn(name string) bool {
+	return slices.ContainsFunc(p.Columns, func(column ColumnDef) bool { return column.Name == name })
 }

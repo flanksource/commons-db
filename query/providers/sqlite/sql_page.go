@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/flanksource/commons-db/connection/sqlobserve"
@@ -25,6 +26,9 @@ type SQLPageRequest struct {
 	// session it records; zero when the caller does not count pages.
 	PageNumber  int
 	Diagnostics *query.ProviderDiagnostics
+	// Each is handed the rows as they are read, with the columns they have, in
+	// place of the result keeping them. Returning false ends the page.
+	Each func(columns []string, row query.Row) bool
 }
 
 type SQLPageResult struct {
@@ -32,6 +36,8 @@ type SQLPageResult struct {
 	ColumnTypes []*sql.ColumnType
 	Total       *query.Total
 	HasMore     bool
+	// Read counts the rows, those handed to Each included.
+	Read int
 }
 
 func ReadSQLPage(ctx context.Context, client *sql.DB, driver string, request SQLPageRequest) (result SQLPageResult, err error) {
@@ -71,7 +77,7 @@ func ReadSQLPage(ctx context.Context, client *sql.DB, driver string, request SQL
 	requestDetails := trace.requestDetails()
 	request.Diagnostics.RecordRequest(statement, args, requestDetails)
 
-	defer func() { publishSQLStatement(run, len(result.Rows), err) }()
+	defer func() { publishSQLStatement(run, result.Read, err) }()
 	defer func() { err = withSQLFailure(err, request, run, requestDetails) }()
 
 	// The statement is the dialect generator's output for a tree: the operator's
@@ -161,7 +167,7 @@ func (t sqlPageTrace) recordResponse(result SQLPageResult, err error) {
 	if len(result.Rows) > 0 && diagnostics.WantsPreview() {
 		diagnostics.RecordPreview("application/json", query.MarshalDiagnosticPreview(result.Rows))
 	}
-	diagnostics.RecordResponse(t.started, len(result.Rows), details)
+	diagnostics.RecordResponse(t.started, result.Read, details)
 }
 
 // withSQLFailure attaches the statement that ran to a failure. A failure is the
@@ -191,12 +197,21 @@ func scanSQLPage(rows *sql.Rows, request SQLPageRequest) (result SQLPageResult, 
 	if err != nil {
 		return SQLPageResult{}, fmt.Errorf("failed to describe sql rows: %w", err)
 	}
+	// The window count travels as a column of its own; no row handed on has it.
+	result.ColumnTypes = slices.DeleteFunc(result.ColumnTypes, func(column *sql.ColumnType) bool {
+		return column.Name() == sqlTotalColumn
+	})
 	scanner, err := db.NewRowScanner(rows)
 	if err != nil {
 		return SQLPageResult{}, fmt.Errorf("failed to prepare sql rows: %w", err)
 	}
-	result.Rows = make([]query.Row, 0, request.Page.Limit+1)
-	for len(result.Rows) <= request.Page.Limit && scanner.Next() {
+	columns := resultColumnNames(result.ColumnTypes)
+	result.Rows = make([]query.Row, 0, min(request.Page.Limit, query.DefaultMaxPageSize))
+	for scanner.Next() {
+		if result.Read == request.Page.Limit {
+			result.HasMore = true
+			break
+		}
 		row := query.Row(scanner.Row())
 		counted, found, err := takeRowTotal(row)
 		if err != nil {
@@ -205,14 +220,15 @@ func scanSQLPage(rows *sql.Rows, request SQLPageRequest) (result SQLPageResult, 
 		if found {
 			result.Total = &query.Total{Value: counted, Exact: true}
 		}
-		result.Rows = append(result.Rows, row)
+		result.Read++
+		if request.Each == nil {
+			result.Rows = append(result.Rows, row)
+		} else if !request.Each(columns, row) {
+			return result, nil
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return SQLPageResult{}, fmt.Errorf("failed to read sql rows: %w", err)
-	}
-	result.HasMore = len(result.Rows) > request.Page.Limit
-	if result.HasMore {
-		result.Rows = result.Rows[:request.Page.Limit]
 	}
 	if !request.Page.SkipTotal && result.Total == nil && request.Page.Offset == 0 && request.Position.IsZero() {
 		result.Total = &query.Total{Exact: true}

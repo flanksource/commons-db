@@ -72,7 +72,7 @@ var connectionTypeIcons = map[string]string{
 	models.ConnectionTypeFolder:         "folder",
 	models.ConnectionTypeGCP:            "google-cloud",
 	models.ConnectionTypeGCPKMS:         "gcp-kms",
-	models.ConnectionTypeGCS:            "gcs",
+	models.ConnectionTypeGCS:            "gcp-cloud-storage",
 	models.ConnectionTypeGemini:         "gemini",
 	models.ConnectionTypeGenericWebhook: "webhook",
 	models.ConnectionTypeGit:            "git",
@@ -84,7 +84,7 @@ var connectionTypeIcons = map[string]string{
 	models.ConnectionTypeJaeger:         "jaeger",
 	models.ConnectionTypeJira:           "jira",
 	models.ConnectionTypeJMeter:         "jmeter",
-	models.ConnectionTypeKubernetes:     "kubernetes",
+	models.ConnectionTypeKubernetes:     "k8s",
 	models.ConnectionTypeLDAP:           "ldap",
 	models.ConnectionTypeLoki:           "grafana",
 	models.ConnectionTypeMatrix:         "matrix",
@@ -116,6 +116,12 @@ var connectionTypeIcons = map[string]string{
 	models.ConnectionTypeWebhook:        "webhook",
 	models.ConnectionTypeWindows:        "windows",
 	models.ConnectionTypeZulipChat:      "zulip",
+}
+
+// ConnectionTypeIcon returns the runtime icon name for a connection type, or ""
+// for an unknown one, so a listing wears the mark the type picker offers.
+func ConnectionTypeIcon(connectionType string) string {
+	return connectionTypeIcons[connectionType]
 }
 
 // ConnectionSource returns the externally referenced connection schema graph.

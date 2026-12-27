@@ -29,6 +29,7 @@ type profileSource struct {
 	ctx        dbcontext.Context
 	profile    query.Profile
 	definition layout.Definition
+	index      providers.SpanIndex
 	// read are the document-field options the spans of a trace are read with.
 	read                      providers.OpenTelemetryRead
 	traceIDField, spanIDField string
@@ -94,15 +95,15 @@ func newProfileSource(ctx dbcontext.Context, p query.Profile) (profileSource, er
 			options[name] = value
 		}
 	}
-	definition, err := providers.ResolveSpanLayout(ctx, providers.SpanLayoutRequest{Connection: p.Provider.Connection, Options: options, Spans: p.Spans})
+	index, err := providers.ResolveSpanLayout(ctx, providers.SpanLayoutRequest{Connection: p.Provider.Connection, Options: options, Spans: p.Spans})
 	if err != nil {
 		return fail(err)
 	}
-	source := profileSource{ctx: ctx, definition: definition}
-	if source.traceIDField, err = definition.SourceField(traceColumn); err != nil {
+	source := profileSource{ctx: ctx, definition: index.Layout, index: index}
+	if source.traceIDField, err = index.Layout.SourceField(traceColumn); err != nil {
 		return fail(err)
 	}
-	if source.spanIDField, err = definition.SourceField("span_id"); err != nil {
+	if source.spanIDField, err = index.Layout.SourceField("span_id"); err != nil {
 		return fail(err)
 	}
 	filterParams := slices.DeleteFunc(slices.Clone(p.Params), func(param query.ParamDef) bool {
@@ -148,7 +149,7 @@ type spanLookup struct {
 	wholeTraces bool
 }
 
-func (s profileSource) values(lookup spanLookup) ([]query.FilterOption, int, error) {
+func (s profileSource) boundedProfile(lookup spanLookup) (query.Profile, map[string]any) {
 	profile, input := s.profile, map[string]any{}
 	if lookup.wholeTraces {
 		profile.Params, profile.Search = nil, &esdsl.Search{}
@@ -166,6 +167,10 @@ func (s profileSource) values(lookup spanLookup) ([]query.FilterOption, int, err
 			input[bound.name] = bound.value
 		}
 	}
+	return profile, input
+}
+func (s profileSource) values(lookup spanLookup) ([]query.FilterOption, int, error) {
+	profile, input := s.boundedProfile(lookup)
 	found, total, err := query.LookupFilterValues(s.ctx, query.FilterValueLookupRequest{
 		Profile: profile, Input: input, Key: query.ColumnFilterPrefix + lookup.column,
 		Search: lookup.search, Limit: lookup.limit, FilterValueScope: lookup.FilterValueScope,

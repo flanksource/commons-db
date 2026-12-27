@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,13 +28,17 @@ const handlerTimeout = 30 * time.Second
 
 // Handler serves service's traces of source relative to where it is mounted
 // (behind http.StripPrefix): GET / searches with the query parameters
-// ParseRequest reads, and GET /{traceId} opens one trace, as a file with
-// ?__export=json|markdown|html|pdf, a PDF only once the program has called Use
-// from clicky's formatters/pdf. An Accept of
+// ParseRequest reads, and GET /{traceId} opens one trace; ?__export=<format>
+// downloads either as a file, a PDF only once the program has called Use from
+// clicky's formatters/pdf. An Accept of
 // application/schema+json returns the Request schema instead, and clicky's
 // ?__lookup=filters&__lookup_filter=<name> the values that filter offers.
 func Handler(service Service, source string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.Trim(r.URL.Path, "/") == "" && r.URL.Query().Get("scope") == "loaded" {
+			writeLoaded(w, r)
+			return
+		}
 		if r.Method != http.MethodGet {
 			http.Error(w, "traces are read with GET", http.StatusMethodNotAllowed)
 			return
@@ -53,8 +59,20 @@ func Handler(service Service, source string) http.Handler {
 		}
 		id, export := strings.Trim(r.URL.Path, "/"), values.Get(exportParam)
 		values.Del(exportParam)
-		if _, known := exportFormats[export]; export != "" && (!known || id == "") {
-			http.Error(w, fmt.Sprintf("an opened trace is exported as json, markdown, html or pdf, not %q", export), http.StatusBadRequest)
+		scope := values.Get("scope")
+		if scope != "" {
+			if scope != "all" || export == "" || id != "" || isLookup || len(values["scope"]) != 1 {
+				http.Error(w, "invalid trace export scope", 400)
+				return
+			}
+			values.Del("scope")
+		}
+		what, formats := "a search", searchExportFormats
+		if id != "" {
+			what, formats = "an opened trace", exportFormats
+		}
+		if _, known := formats[export]; export != "" && !known {
+			http.Error(w, fmt.Sprintf("%s is exported as %s, not %q", what, strings.Join(slices.Sorted(maps.Keys(formats)), ", "), export), http.StatusBadRequest)
 			return
 		}
 		request, err := ParseRequest(values)
@@ -63,15 +81,36 @@ func Handler(service Service, source string) http.Handler {
 			return
 		}
 		request.Source = source
-		ctx, cancel := context.WithTimeout(r.Context(), handlerTimeout)
-		defer cancel()
+		if request.ContinuationToken != "" && (export != "" || id != "" || isLookup) {
+			http.Error(w, "continuationToken is only for search", 400)
+			return
+		}
+		if scope == "all" {
+			if err := service.exportAll(r.Context(), w, request, export); err != nil {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			}
+			return
+		}
+		ctx := r.Context()
+		if id != "" || isLookup {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, handlerTimeout)
+			defer cancel()
+		}
 		var result any
+		var detail Detail
+		var found SearchResult
 		if id == "" && isLookup {
 			result, err = service.Lookup(ctx, request, lookup)
 		} else if id == "" {
-			result, err = service.Search(ctx, request)
+			found, err = service.Search(ctx, request)
+			result = found
 		} else {
-			result, err = service.Trace(ctx, request, id)
+			detail, err = service.Trace(ctx, request, id)
+			if err == nil && export == "ai" {
+				detail.origin, err = service.origin(ctx, request)
+			}
+			result = detail
 		}
 		var missing opensearchinspect.NoIndexError
 		if errors.As(err, &missing) {
@@ -80,20 +119,27 @@ func Handler(service Service, source string) http.Handler {
 			entity.WriteError(w, failure)
 			return
 		}
-		if errors.Is(err, context.DeadlineExceeded) {
+		if (id != "" || isLookup) && errors.Is(err, context.DeadlineExceeded) {
 			http.Error(w, fmt.Sprintf("the trace read took longer than %s; narrow the time window or add a filter", handlerTimeout), http.StatusGatewayTimeout)
 			return
 		}
 		if err != nil {
 			status := http.StatusBadRequest
+			if errors.Is(err, errExpired) {
+				status = http.StatusGone
+			}
 			if errors.Is(err, ErrTraceNotFound) {
 				status = http.StatusNotFound
 			}
 			http.Error(w, err.Error(), status)
 			return
 		}
+		if export != "" && id == "" && !isLookup {
+			writeSearchExport(w, found, export)
+			return
+		}
 		if export != "" {
-			writeExport(w, result.(Detail), export)
+			writeExport(w, detail, export)
 			return
 		}
 		writeJSON(w, result)

@@ -84,13 +84,14 @@ type ShardsInfo struct {
 }
 
 type SearchHit struct {
-	Index  string         `json:"_index"`
-	Type   string         `json:"_type"`
-	ID     string         `json:"_id"`
-	Score  float64        `json:"_score"`
-	Sort   []any          `json:"sort"`
-	Source map[string]any `json:"_source"`
-	Fields map[string]any `json:"fields,omitempty"`
+	MatchedQueries []string       `json:"matched_queries,omitempty"`
+	Index          string         `json:"_index"`
+	Type           string         `json:"_type"`
+	ID             string         `json:"_id"`
+	Score          float64        `json:"_score"`
+	Sort           []any          `json:"sort"`
+	Source         map[string]any `json:"_source"`
+	Fields         map[string]any `json:"fields,omitempty"`
 }
 
 type Result struct {

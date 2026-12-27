@@ -17,7 +17,7 @@ func QueryParameters(lookup bool, fixed ...string) []rpc.OpenAPIParameter {
 	properties := rpc.SchemaForStruct(Request{}).Properties
 	for _, name := range slices.Sorted(maps.Keys(properties)) {
 		schema := properties[name]
-		if slices.Contains(fixed, name) {
+		if slices.Contains(fixed, name) || (!lookup && name == "continuationToken") {
 			continue
 		}
 		switch schema.Type {
@@ -32,6 +32,7 @@ func QueryParameters(lookup bool, fixed ...string) []rpc.OpenAPIParameter {
 		return parameters
 	}
 	for _, parameter := range []struct{ name, kind, description string }{
+		{"scope", "string", "all exports every matching trace independently of the interactive cursor"},
 		{"__lookup", "string", "filters: answer with the values __lookup_filter offers instead of searching"},
 		{"__lookup_filter", "string", "services, operations, attributes or attribute:<key>"},
 		{"__lookup_q", "string", "Keep the values containing this"},
@@ -39,7 +40,20 @@ func QueryParameters(lookup bool, fixed ...string) []rpc.OpenAPIParameter {
 	} {
 		parameters = append(parameters, rpc.OpenAPIParameter{Name: parameter.name, In: "query", Schema: &rpc.OpenAPISchema{Type: parameter.kind, Description: parameter.description}})
 	}
-	return parameters
+	return append(parameters, exportParameter("Download the traces found as a file in this format instead", searchExportFormats))
+}
+
+func LoadedExportOperation(tag string, params ...rpc.OpenAPIParameter) rpc.OpenAPIOperation {
+	format := exportParameter("Download format", searchExportFormats)
+	format.Required = true
+	scope := rpc.OpenAPIParameter{Name: "scope", In: "query", Required: true, Schema: &rpc.OpenAPISchema{Type: "string", Enum: []any{"loaded"}}}
+	rows := &rpc.OpenAPISchema{Type: "array", Items: rpc.SchemaForStruct(Summary{})}
+	return rpc.OpenAPIOperation{
+		Tags: []string{tag}, Summary: "Export loaded trace summaries in display order",
+		Parameters:  append(params, scope, format),
+		RequestBody: &rpc.OpenAPIRequestBody{Required: true, Content: map[string]rpc.OpenAPIMediaType{"application/json": {Schema: rows}}},
+		Responses:   map[string]rpc.OpenAPIResponse{"200": {Description: "Trace download"}, "400": {Description: "Invalid summaries or format"}},
+	}
 }
 
 // DetailResponse documents an opened trace: its Detail, or the file

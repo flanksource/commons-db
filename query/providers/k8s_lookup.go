@@ -2,15 +2,18 @@ package providers
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/flanksource/commons-db/connection"
 	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/kubernetes/workload"
+	"github.com/flanksource/commons-db/logs/k8s"
 	"github.com/flanksource/commons-db/query"
 )
 
@@ -57,28 +60,39 @@ func (k8sLogsProvider) LookupFilterValues(
 		}
 		return options, total, nil
 	}
-	// The same cap an execution reads under. Offering a workload the query would
-	// refuse to read is a choice that answers with nothing.
+	if binding.Kind == query.ColumnFilterKindWorkload {
+		options, err := kubernetesWorkloadOptions(ctx, client, selector, search)
+		if err != nil {
+			return nil, nil, err
+		}
+		total := &query.Total{Value: int64(len(options)), Exact: true}
+		if limit > 0 && len(options) > limit {
+			options = options[:limit]
+		}
+		return options, total, nil
+	}
+	// The same cap an execution reads under, so what is offered is what it reads.
 	max, err := connection.KubernetesMaxResources(ctx, req.Connection)
 	if err != nil {
 		return nil, nil, err
 	}
-	selected, err := workload.List(ctx, client, workload.ListOptions{Selector: selector, Limit: max})
+	names := binding.Field == "pod" || binding.Field == "container"
+	list := workload.ListOptions{Selector: selector, Limit: max}
+	var selected workload.ListResult
+	if names {
+		selected, err = kubernetesReadResources(ctx, client, list, req.Filters)
+	} else {
+		selected, err = workload.List(ctx, client, list)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
-	resources := selected.Resources
-	// A workload pick is how one pod of a Deployment is read, so the pods the
-	// scope resolves to are options in their own right — otherwise a profile
-	// naming one workload offers only the workload it already names.
-	if binding.Kind == query.ColumnFilterKindWorkload {
-		children, err := kubernetesChildPods(ctx, client, resources)
-		if err != nil {
-			return nil, nil, err
-		}
-		resources = append(resources, children...)
+	var counts map[string]int64
+	if names {
+		counts, err = kubernetesNameCounts(ctx, client, selected.Resources, kubernetesNameLookup{field: binding.Field, filters: req.Filters})
+	} else {
+		counts, err = kubernetesFilterOptionCounts(binding, selected.Resources)
 	}
-	counts, err := kubernetesFilterOptionCounts(binding, resources)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -94,6 +108,41 @@ func (k8sLogsProvider) LookupFilterValues(
 		options = options[:limit]
 	}
 	return options, total, nil
+}
+
+type kubernetesNameLookup struct {
+	// field is pod or container.
+	field   string
+	filters []query.ColumnFilterValue
+}
+
+// kubernetesNameCounts counts the pods a pod or container name stands for,
+// among those the request's other filters leave.
+func kubernetesNameCounts(ctx context.Context, client kubernetes.Interface, resources []workload.Resource, lookup kubernetesNameLookup) (map[string]int64, error) {
+	pods, err := workload.ResolvePods(ctx, client, resources)
+	if err != nil {
+		return nil, err
+	}
+	picked, err := kubernetesPodSelectors(lookup.filters)
+	if err != nil {
+		return nil, err
+	}
+	containers := nameFilter(lookup.filters, "container")
+	counts := map[string]int64{}
+	for _, pod := range podsNamed(k8s.SelectPods(pods, picked), nameFilter(lookup.filters, "pod")) {
+		read := slices.DeleteFunc(slices.Clone(pod.Spec.Containers), func(container corev1.Container) bool {
+			return len(containers) > 0 && !containers.Match(container.Name)
+		})
+		if lookup.field == "pod" && len(read) > 0 {
+			counts[pod.Name]++
+		}
+		if lookup.field == "container" {
+			for _, container := range read {
+				counts[container.Name]++
+			}
+		}
+	}
+	return counts, nil
 }
 
 // kubernetesNamespaceOptions lists the cluster's namespaces containing search,
@@ -114,41 +163,46 @@ func kubernetesNamespaceOptions(ctx context.Context, client kubernetes.Interface
 	return options, nil
 }
 
-// kubernetesChildPods lists the pods the selected controllers resolve to, minus
-// the pods already selected in their own right — a scope matching both a
-// Deployment and one of its pods must not offer that pod twice.
-func kubernetesChildPods(
-	ctx context.Context,
-	client kubernetes.Interface,
-	resources []workload.Resource,
-) ([]workload.Resource, error) {
-	controllers := make([]workload.Resource, 0, len(resources))
-	selected := make(map[string]bool, len(resources))
-	for _, resource := range resources {
-		if resource.Kind == "Pod" {
-			selected[resource.Namespace+"/"+resource.Name] = true
-			continue
-		}
-		controllers = append(controllers, resource)
+// kubernetesReadResources lists the resources a read covers, at most max of
+// them. A picked pod is found among every pod in scope, since a pick does not
+// narrow the selector the cap applies to.
+func kubernetesReadResources(ctx context.Context, client kubernetes.Interface, options workload.ListOptions, filters []query.ColumnFilterValue) (workload.ListResult, error) {
+	picksPod := slices.ContainsFunc(filters, func(filter query.ColumnFilterValue) bool {
+		return filter.Kind == query.ColumnFilterKindWorkload && selectsPod(filter)
+	})
+	if !picksPod {
+		return workload.List(ctx, client, options)
 	}
-	if len(controllers) == 0 {
-		return nil, nil
+	selected, err := workload.List(ctx, client, workload.ListOptions{Selector: options.Selector, Pods: true})
+	if err != nil {
+		return workload.ListResult{}, err
 	}
-	pods, err := workload.ResolvePods(ctx, client, controllers)
+	selected.Resources = slices.DeleteFunc(selected.Resources, func(resource workload.Resource) bool { return resource.Kind != "Pod" })
+	return selected, nil
+}
+
+// kubernetesWorkloadOptions lists the workloads in scope containing search and
+// the pods they run, uncapped: a pick narrows the read to itself, so any of
+// them can be read. Controllers come first, because pods outnumber them and
+// would fill a short list.
+func kubernetesWorkloadOptions(ctx context.Context, client kubernetes.Interface, selector workload.Selector, search string) ([]query.FilterOption, error) {
+	selected, err := workload.List(ctx, client, workload.ListOptions{Selector: selector, Pods: true})
 	if err != nil {
 		return nil, err
 	}
-	children := make([]workload.Resource, 0, len(pods))
-	for _, pod := range pods {
-		if selected[pod.Namespace+"/"+pod.Name] {
+	controllers, pods := []query.FilterOption{}, []query.FilterOption{}
+	for _, resource := range selected.Resources {
+		option := query.FilterOption{Value: resource.Namespace + "/" + resource.Kind + "/" + resource.Name, Count: 1}
+		if !strings.Contains(strings.ToLower(option.Value), strings.ToLower(search)) {
 			continue
 		}
-		children = append(children, workload.Resource{
-			Kind: "Pod", Namespace: pod.Namespace, Name: pod.Name,
-			UID: string(pod.UID), Labels: pod.Labels,
-		})
+		if resource.Kind == "Pod" {
+			pods = append(pods, option)
+		} else {
+			controllers = append(controllers, option)
+		}
 	}
-	return children, nil
+	return append(controllers, pods...), nil
 }
 
 func kubernetesFilterOptionCounts(
@@ -157,10 +211,6 @@ func kubernetesFilterOptionCounts(
 ) (map[string]int64, error) {
 	counts := make(map[string]int64)
 	switch {
-	case binding.Kind == query.ColumnFilterKindWorkload:
-		for _, resource := range resources {
-			counts[resource.Namespace+"/"+resource.Kind+"/"+resource.Name]++
-		}
 	case binding.Kind == query.ColumnFilterKindLabels && binding.Field == "labels":
 		for _, resource := range resources {
 			for key, value := range resource.Labels {

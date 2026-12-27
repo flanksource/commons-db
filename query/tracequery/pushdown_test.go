@@ -100,6 +100,8 @@ func (x *jaegerIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	Expect(r.URL.Path).NotTo(Or(HaveSuffix("/scroll"), HaveSuffix("/point_in_time")), "a trace search holds nothing in the cluster")
+	Expect(r.URL.Query()).NotTo(HaveKey("scroll"))
 	if serveMapping(w, r, x.mapping) {
 		return
 	}
@@ -135,6 +137,10 @@ func (x *jaegerIndex) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if size, _ := body["size"].(float64); refused(int(size)) {
+		return
+	}
+	if body["_source"] == false || len(checksOf(body)) > 0 {
+		x.respondScan(w, body, shards)
 		return
 	}
 	after, _ := body["search_after"].([]any)
@@ -446,6 +452,17 @@ var _ = Describe("OpenSearch trace pushdown", func() {
 	unless := func(own, resource string) string {
 		return `{"bool":{"filter":[{"bool":{"minimum_should_match":1,"should":[` + resource + `]}}],"must_not":[` + own + `]}}`
 	}
+
+	It("tells an AI chat how to query the trace itself, without the connection's credentials", func() {
+		index := &jaegerIndex{mapping: mappingOf(nestedTags), docs: []map[string]any{jaegerSpan("trace-a", "a-root", "", "oipa", at, plan, "X")}}
+		response := httptest.NewRecorder()
+		Handler(jaegerService(index, types.JSONStringMap{"index": "traces-*", "format": "jaeger"}), "search").ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/trace-a?__export=ai", nil))
+		Expect(response.Code).To(Equal(http.StatusOK), response.Body.String())
+		Expect(response.Body.String()).To(And(
+			MatchRegexp(`Backend.*OpenSearch at http://127\.0\.0\.1:\d+`), MatchRegexp(`Index.*traces-\\?\*`), MatchRegexp(`Trace ID field.*traceID`),
+			MatchRegexp(`POST http://127\.0\.0\.1:\d+/traces-\*/_search`), ContainSubstring(`"traceID": "trace-a"`), ContainSubstring("a-root"),
+		))
+	})
 
 	DescribeTable("finds the traces with an included attribute through the index's tag shape", func(expr string, mapping map[string]string, expected string) {
 		index := &jaegerIndex{mapping: mapping, docs: []map[string]any{jaegerSpan("trace-a", "a-root", "", "oipa", at, plan, "X")}}

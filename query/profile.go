@@ -150,6 +150,10 @@ type Profile struct {
 // never reach for a default constant themselves.
 func (p Profile) RowLimits() RowLimits { return p.Limits.Resolve() }
 
+// SetsExportRows reports whether this Profile sets its own export ceiling,
+// rather than leaving it to what the export has room for.
+func (p Profile) SetsExportRows() bool { return p.Limits != nil && p.Limits.MaxExportRows != 0 }
+
 // EffectiveOrder is the order this Profile's rows are actually returned in: the
 // one it declares, or the one its provider supplies when it declares none.
 //

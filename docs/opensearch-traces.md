@@ -60,6 +60,10 @@ query: '{"query":{"match_all":{}}}'
 
 Omitted profile settings inherit from the connection; OpenTelemetry inherits from its nested OpenSearch connection. An offset continuation stays stateless, and a scroll/PIT continuation retains its context. Normal paging cannot pass the 10,000-row result window: start a complete read to use scroll/PIT at greater depths. Existing cursors must be restarted after upgrading to this cursor format.
 
+A scroll or point-in-time holds one search context for every shard of the index, whether or not it can match, and a node allows only so many (by default 500 for scrolls and 300 for points in time). When the cluster cannot open one on every shard, the partial one is released and the read continues by its sort keys, which holds nothing in the cluster. Such a read never repeats a row, but it reads the live index: rows indexed behind the position already reached are missed. It fails if any shard does not answer. A profile without an order has no keys to continue by, so it reports the refusal instead.
+
+Trace searches and trace exports always read by sort keys. The end of the time range is fixed when the search starts, and each next page leaves out the traces already listed.
+
 ## Profile render mode
 
 Choose **Traces** in a profile's Render mode selector, or set `render: traces` in YAML:

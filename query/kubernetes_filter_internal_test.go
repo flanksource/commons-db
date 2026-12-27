@@ -25,6 +25,12 @@ var _ = Describe("Kubernetes runtime filters", func() {
 		Key: "workload", Field: "workload", Label: "Workload",
 		Kind: ColumnFilterKindWorkload, Lookup: true,
 	}
+	podBinding := ColumnFilterBinding{
+		Key: "pod", Field: "pod", Label: "Pod", Kind: ColumnFilterKindTerms, Lookup: true, Multi: true,
+	}
+	containerBinding := ColumnFilterBinding{
+		Key: "container", Field: "container", Label: "Container", Kind: ColumnFilterKindTerms, Lookup: true, Multi: true,
+	}
 	labelsBinding := ColumnFilterBinding{
 		Key: "labels", Field: "labels", Label: "Labels",
 		Kind: ColumnFilterKindLabels, Lookup: true, Multi: true,
@@ -33,7 +39,7 @@ var _ = Describe("Kubernetes runtime filters", func() {
 	It("offers time, workload and grouped-label controls inside a broad profile scope", func() {
 		bindings, err := profile("kind=Deployment namespace=payments").RuntimeFilterBindings()
 		Expect(err).ToNot(HaveOccurred())
-		Expect(bindings).To(Equal([]ColumnFilterBinding{timeBinding, workloadBinding, labelsBinding}))
+		Expect(bindings).To(Equal([]ColumnFilterBinding{timeBinding, workloadBinding, podBinding, containerBinding, labelsBinding}))
 	})
 
 	// The picker still has something to offer here: its lookup lists the pods
@@ -42,7 +48,7 @@ var _ = Describe("Kubernetes runtime filters", func() {
 	It("offers the same controls when the profile already names one exact target", func() {
 		bindings, err := profile("kind=Deployment namespace=payments name=api").RuntimeFilterBindings()
 		Expect(err).ToNot(HaveOccurred())
-		Expect(bindings).To(Equal([]ColumnFilterBinding{timeBinding, workloadBinding, labelsBinding}))
+		Expect(bindings).To(Equal([]ColumnFilterBinding{timeBinding, workloadBinding, podBinding, containerBinding, labelsBinding}))
 	})
 
 	namespaceBinding := ColumnFilterBinding{
@@ -55,7 +61,7 @@ var _ = Describe("Kubernetes runtime filters", func() {
 	It("offers a namespace control only when the profile scope leaves the namespace open", func() {
 		open, err := profile("").RuntimeFilterBindings()
 		Expect(err).ToNot(HaveOccurred())
-		Expect(open).To(Equal([]ColumnFilterBinding{timeBinding, namespaceBinding, workloadBinding, labelsBinding}))
+		Expect(open).To(Equal([]ColumnFilterBinding{timeBinding, namespaceBinding, workloadBinding, podBinding, containerBinding, labelsBinding}))
 
 		alternatives, err := profile("namespace=payments | namespace=billing").RuntimeFilterBindings()
 		Expect(err).ToNot(HaveOccurred())
@@ -70,6 +76,12 @@ var _ = Describe("Kubernetes runtime filters", func() {
 		owned, err := parameterised.RuntimeFilterBindings()
 		Expect(err).ToNot(HaveOccurred())
 		Expect(owned).ToNot(ContainElement(namespaceBinding))
+	})
+
+	It("lets a rendered column filter through the control generated for it", func() {
+		candidate := profile("")
+		candidate.Columns = []ColumnDef{{Name: "namespace"}, {Name: "pod"}, {Name: "container"}, {Name: "message"}}
+		Expect(candidate.ColumnFilterKeys()).To(Equal(map[string]string{"namespace": "namespace", "pod": "pod", "container": "container"}))
 	})
 
 	It("resolves runtime values without adding them to profile template params", func() {
@@ -117,7 +129,7 @@ var _ = Describe("Kubernetes runtime filters", func() {
 		}
 		bindings, err := candidate.RuntimeFilterBindings()
 		Expect(err).ToNot(HaveOccurred())
-		Expect(bindings).To(Equal([]ColumnFilterBinding{workloadBinding, labelsBinding}))
+		Expect(bindings).To(Equal([]ColumnFilterBinding{workloadBinding, podBinding, containerBinding, labelsBinding}))
 	})
 
 	It("generates no time control for a profile that declares only a lower bound", func() {
@@ -125,7 +137,7 @@ var _ = Describe("Kubernetes runtime filters", func() {
 		candidate.Params = []ParamDef{{Name: "Start", Type: ParamTypeDate, Role: ParamRoleTimeFrom}}
 		bindings, err := candidate.RuntimeFilterBindings()
 		Expect(err).ToNot(HaveOccurred())
-		Expect(bindings).To(Equal([]ColumnFilterBinding{workloadBinding, labelsBinding}))
+		Expect(bindings).To(Equal([]ColumnFilterBinding{workloadBinding, podBinding, containerBinding, labelsBinding}))
 	})
 
 	// The name is only reserved while the control that owns it is generated, and

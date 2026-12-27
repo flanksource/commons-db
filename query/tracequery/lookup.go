@@ -271,7 +271,7 @@ func (s profileSource) attributeKeys(r Request, scope query.FilterValueScope, se
 // newest traces that pass the rest of the search.
 func (s Service) hostOptions(ctx stdcontext.Context, r Request, siblings SpanFilter, lookup Lookup) ([]option, error) {
 	scope := r
-	scope.Offset, scope.Limit, scope.MinSpans, scope.And = 0, scopeTraces, 0, nil
+	scope.Limit, scope.MinSpans, scope.And = scopeTraces, 0, nil
 	if lookup.Group == 0 {
 		scope = scope.with(siblings)
 	} else {

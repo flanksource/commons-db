@@ -44,10 +44,10 @@ var _ = Describe("OpenSearch search by groups of span filters", func() {
 	})
 
 	DescribeTable("finds a match behind more newer traces than a page or a batch", func(filter func(*Request)) {
-		index := noise(nextBatch+firstBatch+1, checkout()...)
+		index := noise(6*firstBatch+1, checkout()...)
 		result := search(index, filter)
 		Expect(listedIDs(result.Traces)).To(Equal([]string{"wanted"}))
-		Expect([]any{result.Total, result.TotalIsMinimum, result.Truncated}).To(Equal([]any{1, false, (*Truncation)(nil)}))
+		Expect([]any{result.Total, result.TotalIsMinimum}).To(Equal([]any{1, false}))
 		Expect(readTraces(index)).To(HaveExactElements("wanted"))
 	},
 		Entry("a minimum span count", func(r *Request) { r.MinSpans = 2 }),
@@ -71,9 +71,14 @@ var _ = Describe("OpenSearch search by groups of span filters", func() {
 			index.docs = append(index.docs, jaegerSpan(id, id, "", "web", at.Add(-time.Duration(i*i)*15*time.Second)))
 		}
 		got := []string{}
+		service := jaegerService(index, nil)
+		request := window
+		request.Limit = 10
 		for offset := 0; offset < 30; offset += 10 {
 			index.reads = nil
-			result := search(index, func(r *Request) { r.Offset, r.Limit = offset, 10 })
+			result, err := service.Search(context.Background(), request)
+			Expect(err).NotTo(HaveOccurred())
+			request = Request{Source: window.Source, ContinuationToken: result.NextToken}
 			Expect(result.Total).To(Equal(25))
 			if len(result.Traces) > 0 {
 				Expect(readTraces(index)).To(ConsistOf(listedIDs(result.Traces)))
@@ -83,14 +88,60 @@ var _ = Describe("OpenSearch search by groups of span filters", func() {
 		Expect(got).To(Equal(want))
 	})
 
+	DescribeTable("continues a search while spans arrive, listing no trace twice", func(change func(*Request)) {
+		index := &jaegerIndex{mapping: mappingOf(nestedTags)}
+		add := func(id string, started time.Time) {
+			index.docs = append(index.docs, jaegerSpan(id, id+"-root", "", "web", started), jaegerSpan(id, id+"-child", id+"-root", "db", started))
+		}
+		for i := range 30 {
+			add(fmt.Sprintf("trace-%02d", i), at.Add(-time.Duration(i)*time.Second))
+		}
+		service := jaegerService(index, nil)
+		page := func(token string) SearchResult {
+			request := Request{Source: "search", Index: "traces-*", Format: "jaeger", Lookback: "1h", Limit: 10}
+			change(&request)
+			if token != "" {
+				request = Request{Source: "search", ContinuationToken: token}
+			}
+			result, err := service.Search(context.Background(), request)
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+			return result
+		}
+		first := page("")
+		// New traces, late ones inside the window, and late spans of listed and unlisted ones.
+		for i := range 6 {
+			add(fmt.Sprintf("late-%02d", i), at.Add(time.Duration(i)*time.Second))
+			add(fmt.Sprintf("new-%02d", i), time.Now().Add(time.Second))
+		}
+		index.docs = append(index.docs, jaegerSpan("trace-05", "again", "trace-05-root", "web", at.Add(10*time.Second)))
+		second := page(first.NextToken)
+		third := page(second.NextToken)
+		pages := slices.Concat(listedIDs(first.Traces), listedIDs(second.Traces), listedIDs(third.Traces))
+		Expect(pages).To(HaveLen(30))
+		Expect(slices.Compact(slices.Sorted(slices.Values(pages)))).To(HaveLen(30), "a trace is on two pages")
+		Expect(listedIDs(page(first.NextToken).Traces)).To(Equal(listedIDs(second.Traces)), "a retried continuation")
+		Expect([]string{first.AsOf, second.AsOf}).To(HaveEach(first.AsOf))
+		fresh := page("")
+		Expect(fresh.AsOf).NotTo(Equal(first.AsOf))
+		Expect(listedIDs(fresh.Traces)).To(ContainElement("late-05"), "a new search finds what arrived")
+	},
+		Entry("by one filter", func(*Request) {}),
+		Entry("checked in batches", func(r *Request) { r.MinSpans = 2 }),
+	)
+
 	It("does not wait for a count that takes much longer than the page", func() {
 		index := noise(20)
-		index.countTakes = 2 * countPatience
+		index.countTakes = 4 * time.Second
+		service := jaegerService(index, nil)
 		started := time.Now()
-		result := search(index, func(r *Request) { r.Limit = 10 })
-		Expect([]any{len(result.Traces), result.Total, result.TotalIsMinimum}).To(Equal([]any{10, 10, true}))
-		Expect(time.Since(started)).To(BeNumerically("<", 2*countPatience))
-		last := search(index, func(r *Request) { r.Limit, r.Offset = 15, 10 })
+		req := window
+		req.Limit = 10
+		result, err := service.Search(context.Background(), req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect([]any{len(result.Traces), result.Total, result.TotalIsMinimum}).To(Equal([]any{10, 20, false}))
+		Expect(time.Since(started)).To(BeNumerically("<", 4*time.Second))
+		last, err := service.Search(context.Background(), Request{Source: "search", ContinuationToken: result.NextToken})
+		Expect(err).NotTo(HaveOccurred())
 		Expect([]any{len(last.Traces), last.Total, last.TotalIsMinimum}).To(Equal([]any{10, 20, false}), "the last page says how many there are")
 	})
 
@@ -101,17 +152,17 @@ var _ = Describe("OpenSearch search by groups of span filters", func() {
 			index.docs = append(index.docs, jaegerSpan(id, id+"-root", "", "web", at), jaegerSpan(id, id+"-child", id+"-root", "db", at))
 		}
 		result := search(index, func(r *Request) { r.MinSpans, r.Limit = 2, 5 })
-		Expect([]any{len(result.Traces), result.Total, result.TotalIsMinimum, result.Truncated}).To(Equal([]any{5, firstBatch, true, (*Truncation)(nil)}))
+		Expect([]any{len(result.Traces), result.Total, result.TotalIsMinimum}).To(Equal([]any{5, 5, true}))
 	})
 
-	It("lists the traces of a page that fit, and says how many it left out", func() {
+	It("returns whole traces beyond the old span budget", func() {
 		index := &jaegerIndex{mapping: mappingOf(nestedTags), docs: []map[string]any{jaegerSpan("small", "small", "", "web", at.Add(time.Second))}}
-		for i := range maxPageSpans {
+		for i := range 20001 {
 			index.docs = append(index.docs, jaegerSpan("big", fmt.Sprintf("big-%d", i), "", "web", at))
 		}
 		result := search(index, func(*Request) {})
-		Expect(listedIDs(result.Traces)).To(Equal([]string{"small"}))
-		Expect(result.Truncated).To(Equal(&Truncation{SpanLimit: maxPageSpans, CheckedTraces: 1, CandidateTraces: 2}))
+		Expect(listedIDs(result.Traces)).To(Equal([]string{"small", "big"}))
+		Expect(result.Traces[1].SpanCount).To(Equal(20001))
 	})
 
 	It("agrees with a search of the same spans in memory", func() {
@@ -220,11 +271,10 @@ var _ = Describe("OpenSearch search by groups of span filters", func() {
 		}
 	})
 
-	It("does not count the traces an offset skipped past the end as matches", func() {
-		result := search(noise(3), func(r *Request) { r.Offset = 100 })
-		Expect([]any{len(result.Traces), result.Total, result.TotalIsMinimum}).To(Equal([]any{0, 3, false}))
+	It("rejects a stale continuation", func() {
+		_, err := jaegerService(noise(3), nil).Search(context.Background(), Request{Source: "search", ContinuationToken: "gone"})
+		Expect(err).To(MatchError(errExpired))
 	})
-
 	It("reads an index that allows fewer hits than the default", func() {
 		index := noise(3)
 		index.resultWindow = 1000
@@ -240,30 +290,29 @@ var _ = Describe("OpenSearch search by groups of span filters", func() {
 		index.resultWindow = 800
 		result := search(index, func(r *Request) { r.MinSpans = 2 })
 		Expect(listedIDs(result.Traces)).To(Equal([]string{"wanted"}))
-		Expect([]any{result.Total, result.TotalIsMinimum, result.Truncated}).To(Equal([]any{1, false, (*Truncation)(nil)}))
+		Expect([]any{result.Total, result.TotalIsMinimum}).To(Equal([]any{1, false}))
 	})
 
-	It("says a page is past what the index lets a search reach", func() {
-		index := noise(20)
+	DescribeTable("continues through restricted result windows", func(n int) {
+		index := noise(n)
 		index.resultWindow = 15
-		cut := search(index, func(r *Request) { r.Offset, r.Limit = 10, 10 })
-		Expect([]any{len(cut.Traces), cut.Total, cut.TotalIsMinimum, cut.Truncated}).To(Equal([]any{5, 20, false, &Truncation{CheckedTraces: 15, CandidateTraces: 20}}))
-		past := search(index, func(r *Request) { r.Offset, r.Limit = 15, 10 })
-		Expect([]any{len(past.Traces), past.Total, past.TotalIsMinimum, past.Truncated}).To(Equal([]any{0, 20, false, &Truncation{CheckedTraces: 15, CandidateTraces: 20}}))
-	})
-
-	DescribeTable("counts what a page past the end skipped, when the count takes too long", func(traces, offset, total int, atLeast bool, truncated *Truncation) {
-		index := noise(traces)
-		index.countTakes, index.resultWindow = 2*countPatience, 15
-		result := search(index, func(r *Request) { r.Offset, r.Limit = offset, 5 })
-		Expect([]any{len(result.Traces), result.Total, result.TotalIsMinimum, result.Truncated}).To(Equal([]any{0, total, atLeast, truncated}))
-	},
-		Entry("none at all", 0, 0, 0, false, nil),
-		Entry("fewer than the offset", 3, 10, 3, false, nil),
-		Entry("fewer than a search may reach", 3, 100, 3, false, nil),
-		Entry("more than a search may reach", 20, 100, 15, true, &Truncation{CheckedTraces: 15, CandidateTraces: 15}),
-	)
-
+		service := jaegerService(index, nil)
+		req := window
+		req.Limit = 10
+		var ids []string
+		for {
+			result, err := service.Search(context.Background(), req)
+			Expect(err).NotTo(HaveOccurred())
+			ids = append(ids, listedIDs(result.Traces)...)
+			if result.NextToken == "" {
+				Expect(result.Total).To(Equal(n))
+				break
+			}
+			req = Request{Source: window.Source, ContinuationToken: result.NextToken}
+		}
+		Expect(ids).To(HaveLen(n))
+		Expect(slices.Compact(ids)).To(HaveLen(n))
+	}, Entry("empty", 0), Entry("short", 3), Entry("exact", 15), Entry("beyond window", 20))
 	Describe("what a filter offers", func() {
 		offer := func(index *jaegerIndex, request Request, lookup Lookup) map[string]int {
 			result, err := jaegerService(index, nil).Lookup(context.Background(), request, lookup)

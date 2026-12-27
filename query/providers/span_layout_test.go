@@ -56,11 +56,12 @@ var _ = Describe("ResolveSpanLayout", func() {
 			return nil, nil
 		})
 
-		definition, err := providers.ResolveSpanLayout(ctx, providers.SpanLayoutRequest{Connection: "connection://traces"})
+		index, err := providers.ResolveSpanLayout(ctx, providers.SpanLayoutRequest{Connection: "connection://traces"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(inspected).To(Equal([]string{"/jaeger-span-" + opensearchtest.NewestIndexSuffix}))
-		Expect(definition.Fields["timestamp"]).To(Equal(layout.Field{Source: "startTimeMillis", Type: "long", Unit: "ms"}))
-		Expect(definition.Flattened).To(ConsistOf(
+		Expect([]string{index.Name, index.Address}).To(Equal([]string{"jaeger-span-*", server.URL}))
+		Expect(index.Layout.Fields["timestamp"]).To(Equal(layout.Field{Source: "startTimeMillis", Type: "long", Unit: "ms"}))
+		Expect(index.Layout.Flattened).To(ConsistOf(
 			layout.FlattenedAttributes{Prefix: "attributes.", FieldPrefix: "tag.", Separator: "@"},
 			layout.FlattenedAttributes{Prefix: "resource.", FieldPrefix: "process.tag.", Separator: "_"},
 		))
