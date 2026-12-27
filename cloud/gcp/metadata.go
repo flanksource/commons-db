@@ -45,7 +45,7 @@ func NewMetadata(address string) (*Metadata, error) {
 		return nil, err
 	}
 	// Without a proxy, which would answer for its own machine.
-	transport := &http.Transport{DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext}
+	transport := &http.Transport{DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext, IdleConnTimeout: 90 * time.Second}
 	return &Metadata{client: &http.Client{Timeout: 10 * time.Second, Transport: transport, CheckRedirect: endpoint.NoRedirect}, base: root + metadataPath}, nil
 }
 
