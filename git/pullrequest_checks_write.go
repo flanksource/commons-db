@@ -26,7 +26,26 @@ const (
 	PullRequestCheckExternalStatus PullRequestCheckKind = "external-status-check"
 )
 
+type CheckAnnotation struct {
+	Path      string `json:"path"`
+	StartLine int    `json:"start_line"`
+	EndLine   int    `json:"end_line"`
+	Level     string `json:"annotation_level"`
+	Message   string `json:"message"`
+	Title     string `json:"title,omitempty"`
+}
+
+// CheckRunOptions targets a GitHub commit directly when Number is zero.
+type CheckRunOptions struct {
+	ExternalID  string
+	InProgress  bool
+	Cancelled   bool
+	Title       string
+	Annotations []CheckAnnotation
+}
+
 type PullRequestCheckOptions struct {
+	Run    *CheckRunOptions
 	Number int
 	Kind   PullRequestCheckKind
 	// HeadSHA is the full SHA that was evaluated. Azure accepts an empty SHA for PR-wide checks.
@@ -52,7 +71,11 @@ type PullRequestCheckResult struct {
 
 func (o PullRequestCheckOptions) validate(provider string, kinds ...PullRequestCheckKind) error {
 	switch {
-	case o.Number <= 0:
+	case o.Run != nil && (provider != models.ConnectionTypeGithub || o.Kind != PullRequestCheckRun || strings.TrimSpace(o.Run.ExternalID) == ""):
+		return fmt.Errorf("structured output requires a GitHub check run with an external ID")
+	case o.Run != nil && (len(o.Run.Annotations) > 50 || (o.Run.InProgress && (o.Run.Cancelled || o.Status.State != CommitStatePending))):
+		return fmt.Errorf("invalid check run state or more than 50 annotations")
+	case o.Number < 0 || (o.Number == 0 && o.Run == nil):
 		return fmt.Errorf("pull request check needs a positive pull request number")
 	case !slices.Contains(kinds, o.Kind):
 		return fmt.Errorf("%s: unsupported pull request check kind %q", provider, o.Kind)
@@ -110,6 +133,9 @@ func (p *githubProvider) SetPullRequestCheck(ctx context.Context, repo RepoURL, 
 	if err := options.validate(p.Type(), PullRequestCheckCommitStatus, PullRequestCheckRun); err != nil {
 		return PullRequestCheckResult{}, err
 	}
+	if options.Number == 0 {
+		return p.writeCheckRun(ctx, repo, options)
+	}
 	pr, err := p.GetPullRequest(ctx, repo, options.Number)
 	if err != nil {
 		return PullRequestCheckResult{}, err
@@ -139,6 +165,20 @@ func (p *githubProvider) writeCheckRun(ctx context.Context, repo RepoURL, option
 	if status.Description != "" {
 		body["output"] = map[string]string{"title": status.Context, "summary": status.Description}
 	}
+	if run := options.Run; run != nil {
+		body["external_id"] = run.ExternalID
+		if run.InProgress {
+			body["status"] = "in_progress"
+		}
+		if run.Cancelled {
+			body["status"], body["conclusion"] = "completed", "cancelled"
+		}
+		output := map[string]any{"title": cmp.Or(run.Title, status.Context), "summary": cmp.Or(status.Description, status.Context)}
+		if len(run.Annotations) > 0 {
+			output["annotations"] = run.Annotations
+		}
+		body["output"] = output
+	}
 	if status.TargetURL != "" {
 		body["details_url"] = status.TargetURL
 	}
@@ -149,12 +189,17 @@ func (p *githubProvider) writeCheckRun(ctx context.Context, repo RepoURL, option
 	}
 	endpoint = p.repoEndpoint(repo, fmt.Sprintf("/check-runs/%d", options.CheckRunID))
 	var run struct {
-		ID      int64  `json:"id"`
-		Name    string `json:"name"`
-		HeadSHA string `json:"head_sha"`
+		ID         int64  `json:"id"`
+		Name       string `json:"name"`
+		HeadSHA    string `json:"head_sha"`
+		ExternalID string `json:"external_id"`
+		Status     string `json:"status"`
 	}
 	if _, err := p.api.do(ctx, restRequest{Method: http.MethodGet, Endpoint: endpoint, Out: &run}); err != nil {
 		return PullRequestCheckResult{}, err
+	}
+	if options.Run != nil && (options.Run.ExternalID != run.ExternalID || run.Status == "completed") {
+		return PullRequestCheckResult{}, fmt.Errorf("GitHub check run %d belongs to another execution or is complete", run.ID)
 	}
 	if run.ID != options.CheckRunID || run.Name != status.Context || run.HeadSHA != options.HeadSHA {
 		return PullRequestCheckResult{}, fmt.Errorf("GitHub check run %d does not match %q on %s", options.CheckRunID, status.Context, options.HeadSHA)
