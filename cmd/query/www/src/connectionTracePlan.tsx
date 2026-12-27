@@ -1,11 +1,11 @@
 import { Modal, SqlQueryPlan } from "@flanksource/clicky-ui";
 import { useQuery } from "@tanstack/react-query";
-import { estimatePlan, type TraceRow } from "./connectionTraceApi";
+import { estimatePlan, statementOf, type TraceRow } from "./connectionTraceApi";
 
 /** The plan SQL Server estimates for a traced statement, which it does not run. */
 export function TracePlan({ id, row, onClose }: { id: string; row: TraceRow; onClose: () => void }) {
   const plan = useQuery({
-    queryKey: ["trace-plan", id, row.database_name, row.statement],
+    queryKey: ["trace-plan", id, row.database, statementOf(row)],
     queryFn: () => estimatePlan(id, row),
     staleTime: Infinity,
     retry: false,

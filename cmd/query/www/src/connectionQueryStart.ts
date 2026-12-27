@@ -11,3 +11,14 @@ export function queryStart({ target }: BrowserDescriptor, within: string | undef
   if (target?.kind === "kubernetes-workload") return { query: withKubernetesWorkloadTarget(`${within}/`) };
   return { database: within };
 }
+
+const offered = new Map<string, QueryStart>();
+
+/** Leaves a query for the connection's editor, which is about to be opened on a page of its own. */
+export const offerQuery = (connectionId: string, start: QueryStart) => void offered.set(connectionId, start);
+
+/** The query left for the connection's editor. */
+export const offeredQuery = (connectionId: string) => offered.get(connectionId);
+
+/** Forgets it, once the editor holds it. */
+export const takeQuery = (connectionId: string) => void offered.delete(connectionId);

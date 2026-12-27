@@ -1,5 +1,6 @@
 import type { QueryPlan } from "@flanksource/clicky-ui";
 import { mountPath } from "./mount";
+import { readRecording, type RecordedRows } from "./recordings";
 
 export type TraceState =
   | "idle"
@@ -12,25 +13,38 @@ export type TraceState =
 export type SessionInfo = {
   id: string;
   state: string;
+  profile?: string;
+  startedAt?: string;
+  stopAt?: string;
   error?: string;
+  warnings?: string[];
+  /** Set once the trace has stored anything. */
+  events?: { stream: string };
+  eventsAvailable?: boolean;
 };
 
-export type TraceRow = {
-  timestamp?: string;
-  statement?: string;
-  name?: string;
-  duration?: number;
-  cpu_time?: number;
-  logical_reads?: number;
-  writes?: number;
-  row_count?: number;
-  database_name?: string;
-  username?: string;
-  client_app_name?: string;
-  error_message?: string;
+/** One captured event, as the server stores it. */
+export type TraceEvent = {
+  timestamp: string;
+  name: string;
+  sql: string;
+  rawStatement: string;
+  durationMs: number;
+  cpuMs: number;
+  logicalReads: number;
+  writes: number;
+  rowCount: number;
+  database: string;
+  username: string;
+  clientApp: string;
+  errorMessage: string;
 };
 
-export type TraceSnapshot = { session: SessionInfo; rows: TraceRow[] };
+export type TraceRow = TraceEvent & { key: string };
+
+export const statementOf = (row: TraceEvent) => row.sql || row.rawStatement;
+
+export type TraceSnapshot = { session: SessionInfo; recorded: RecordedRows<TraceEvent> };
 
 /** What a trace is started with, by property of its schema; an unset one is left out. */
 export type TraceFilters = Record<string, string | string[]>;
@@ -100,16 +114,20 @@ export function createTraceSession(
   });
 }
 
-/** Reads a trace session's state together with the events captured so far. */
+/** The virtual profile a connection's traces are recorded under. */
+export const traceProfile = (connectionID: string) => `connection-${connectionID}-sql-xevent`;
+
+/** Reads a connection's trace, and the events stored since `held` was read. */
 export async function fetchTraceSnapshot(
+  connectionID: string,
   sessionID: string,
+  held: RecordedRows<TraceEvent> | undefined,
+  signal: AbortSignal,
 ): Promise<TraceSnapshot> {
-  const base = `${mountPath}/api/v1/sessions/${encodeURIComponent(sessionID)}`;
-  const [session, rows] = await Promise.all([
-    requestJSON<SessionInfo>(base),
-    requestJSON<TraceRow[]>(`${base}/result`),
-  ]);
-  return { session, rows };
+  // The session first: once it says it has ended, every event is stored.
+  const session = await requestJSON<SessionInfo>(`${mountPath}/api/v1/sessions/${encodeURIComponent(sessionID)}`, { signal });
+  if (session.profile !== traceProfile(connectionID)) throw new Error("This trace is of another connection.");
+  return { session, recorded: await readRecording<TraceEvent>(sessionID, held, signal, ({ sequence }) => String(sequence)) };
 }
 
 /** Estimates the plan of a traced statement, in the database it ran in. */
@@ -117,7 +135,7 @@ export function estimatePlan(connectionID: string, row: TraceRow): Promise<{ pla
   return requestJSON(`${mountPath}/api/v1/connection/${encodeURIComponent(connectionID)}/browser/explain`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sql: row.statement, database: row.database_name }),
+    body: JSON.stringify({ sql: statementOf(row), database: row.database }),
   });
 }
 
@@ -127,35 +145,4 @@ export function isTerminalSession(session: SessionInfo): boolean {
 
 export function errorMessage(reason: unknown, fallback: string): string {
   return reason instanceof Error ? reason.message : fallback;
-}
-
-export function formatDuration(value?: number): string {
-  if (value == null) return "—";
-  if (value < 1_000_000) return `${(value / 1_000).toFixed(1)} µs`;
-  if (value < 1_000_000_000) return `${(value / 1_000_000).toFixed(1)} ms`;
-  return `${(value / 1_000_000_000).toFixed(2)} s`;
-}
-
-/**
- * Keys rows by their content plus the occurrence number of identical rows,
- * so a re-polled result keeps each row's identity without relying on position.
- */
-export function keyTraceRows(
-  rows: TraceRow[],
-): { key: string; row: TraceRow }[] {
-  const seen = new Map<string, number>();
-  return rows.map((row) => {
-    const signature = [
-      row.timestamp,
-      row.name,
-      row.statement,
-      row.error_message,
-      row.duration,
-      row.database_name,
-      row.username,
-    ].join("|");
-    const occurrence = seen.get(signature) ?? 0;
-    seen.set(signature, occurrence + 1);
-    return { key: `${signature}#${occurrence}`, row };
-  });
 }

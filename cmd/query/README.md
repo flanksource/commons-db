@@ -132,9 +132,11 @@ five minutes, bounded by the server's session limits.
 
 Start a connection capture with `POST /api/v1/connection/{id}/trace/sessions`
 and a JSON body such as `{"duration":"5m","minDuration":"100ms"}`. It uses the existing
-`/api/v1/sessions/{id}` status/stop, `/events` streaming, and `/result` endpoints.
-The app uses an ephemeral profile internally to reuse session limits and result
-retention. Saved trace-profile authoring and OIPA profile migration are separate
+`/api/v1/sessions/{id}` status/stop and `/events` endpoints.
+
+A capture is recorded in the server's trace store, so it stays readable after it ends and after a restart, until the store's retention removes it. The Live activity page lists a connection's earlier traces and names the open one in its address (`?traceSession=<id>`), so the link can be shared. Opening it needs neither the SQL Server nor its credentials. "Open in editor" puts a captured statement in the query editor without running it. A server without a trace store answers 503.
+
+Saved trace-profile authoring and OIPA profile migration are separate
 features, not part of this connection playground.
 
 `POST /api/v1/connection/{id}/browser/explain` estimates a statement's execution plan without running it. The body is `{"sql":"SELECT 1","database":"warehouse"}`, where the database is optional. `sql` must be one query or `INSERT`, `UPDATE`, `DELETE` or `MERGE` statement; scripts, procedure calls and session commands are refused. The response has the ShowPlan XML in `plan` and the operator tree in `parsed`. The login needs the SHOWPLAN permission.
@@ -144,7 +146,7 @@ It captures statement, RPC, batch-completion, and error events by default;
 `sp_statement_completed` is opt-in via `events`. Database/user/application/host
 patterns support `*` and `!` exclusions; with no database the capture scopes to
 the connection's own, and `*` captures the whole instance.
-Duration and CPU values in result rows are nanoseconds. Permission failures
+Duration and CPU values in recorded events are milliseconds (`durationMs`, `cpuMs`). Permission failures
 report the required grants without applying them. Stop drains pending events
 and drops the server session before the query session becomes terminal; cleanup
 errors remain visible. This is server-scoped XEvents, not Azure SQL Database's

@@ -1,11 +1,8 @@
 import { Button } from "@flanksource/clicky-ui";
 import { useState } from "react";
 import { TracePlan } from "./connectionTracePlan";
-import {
-  formatDuration,
-  keyTraceRows,
-  type TraceRow,
-} from "./connectionTraceApi";
+import { formatDuration } from "@flanksource/clicky-ui/utils";
+import { statementOf, type TraceRow } from "./connectionTraceApi";
 
 const HEADINGS = [
   "Time",
@@ -19,45 +16,65 @@ const HEADINGS = [
   "Database",
   "User",
   "Application",
-  "Plan",
+  "Actions",
 ];
 
-function TraceRowCells({ row, onPlan }: { row: TraceRow; onPlan: () => void }) {
+const milliseconds = (value: number) => formatDuration(value, { from: "ms" });
+
+function TraceRowCells({ row, onPlan, onEditor }: { row: TraceRow; onPlan: () => void; onEditor: () => void }) {
+  const statement = statementOf(row);
   return (
     <>
       <td className="whitespace-nowrap px-3 py-2">{row.timestamp ?? "—"}</td>
       <td className="px-3 py-2">
-        {row.name ?? (row.error_message ? "Warning" : "—")}
+        {row.name || "—"}
       </td>
       <td className="max-w-xl whitespace-pre-wrap px-3 py-2 font-mono">
-        {row.error_message || row.statement || "—"}
+        {row.errorMessage || statement || "—"}
       </td>
       <td className="whitespace-nowrap px-3 py-2">
-        {formatDuration(row.duration)}
+        {milliseconds(row.durationMs)}
       </td>
       <td className="whitespace-nowrap px-3 py-2">
-        {formatDuration(row.cpu_time)}
+        {milliseconds(row.cpuMs)}
       </td>
-      <td className="px-3 py-2">{row.logical_reads ?? "—"}</td>
-      <td className="px-3 py-2">{row.writes ?? "—"}</td>
-      <td className="px-3 py-2">{row.row_count ?? "—"}</td>
-      <td className="px-3 py-2">{row.database_name ?? "—"}</td>
-      <td className="px-3 py-2">{row.username ?? "—"}</td>
-      <td className="px-3 py-2">{row.client_app_name ?? "—"}</td>
+      <td className="px-3 py-2">{row.logicalReads}</td>
+      <td className="px-3 py-2">{row.writes}</td>
+      <td className="px-3 py-2">{row.rowCount}</td>
+      <td className="px-3 py-2">{row.database || "—"}</td>
+      <td className="px-3 py-2">{row.username || "—"}</td>
+      <td className="px-3 py-2">{row.clientApp || "—"}</td>
       <td className="px-3 py-2">
-        {row.statement && !row.error_message ? (
-          <Button size="sm" variant="ghost" onClick={onPlan}>
-            Show plan
-          </Button>
+        {statement ? (
+          <div className="flex gap-1">
+            <Button size="sm" variant="ghost" onClick={onEditor}>
+              Open in editor
+            </Button>
+            {row.errorMessage ? null : (
+              <Button size="sm" variant="ghost" onClick={onPlan}>
+                Show plan
+              </Button>
+            )}
+          </div>
         ) : null}
       </td>
     </>
   );
 }
 
-export function TraceTable({ id, rows, idle }: { id: string; rows: TraceRow[]; idle: boolean }) {
+export function TraceTable({
+  id,
+  rows,
+  empty,
+  onEditor,
+}: {
+  id: string;
+  rows: TraceRow[];
+  /** What the table says without rows. */
+  empty: string;
+  onEditor: (query: string, database: string) => void;
+}) {
   const [planned, setPlanned] = useState<TraceRow>();
-  const keyed = keyTraceRows(rows);
   return (
     <div className="min-h-0 flex-1 overflow-auto rounded-md border">
       <table className="w-full min-w-[1100px] text-left text-xs">
@@ -72,12 +89,12 @@ export function TraceTable({ id, rows, idle }: { id: string; rows: TraceRow[]; i
         </thead>
         <tbody>
           {rows.length ? (
-            keyed.map(({ key, row }) => (
+            rows.map((row) => (
               <tr
-                key={key}
-                className={`border-t align-top ${row.error_message ? "bg-amber-500/10" : ""}`}
+                key={row.key}
+                className={`border-t align-top ${row.errorMessage ? "bg-amber-500/10" : ""}`}
               >
-                <TraceRowCells row={row} onPlan={() => setPlanned(row)} />
+                <TraceRowCells row={row} onPlan={() => setPlanned(row)} onEditor={() => onEditor(statementOf(row), row.database)} />
               </tr>
             ))
           ) : (
@@ -86,9 +103,7 @@ export function TraceTable({ id, rows, idle }: { id: string; rows: TraceRow[]; i
                 colSpan={HEADINGS.length}
                 className="px-3 py-12 text-center text-muted-foreground"
               >
-                {idle
-                  ? "Configure filters and start a trace."
-                  : "No trace events yet."}
+                {empty}
               </td>
             </tr>
           )}

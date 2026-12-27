@@ -13,6 +13,7 @@ import { UiDatabase } from "@flanksource/clicky-ui/icons";
 import { useMemo } from "react";
 import { ConnectionBrowser } from "./connectionBrowser";
 import { useConnectionRows } from "./connectionRowsQuery";
+import { offerQuery } from "./connectionQueryStart";
 import type { BrowserTab } from "./connectionTools";
 import { DetectedFormats } from "./detectedFormats";
 import { useProfiles } from "./profilesQuery";
@@ -337,6 +338,10 @@ function ToolView({
       tool={TOOL_TAB[tool]}
       {...(within ? { within } : {})}
       onDatabaseChange={(database) => navigate(sourceHref({ connectionId: scope.connectionId, tool, within: database }))}
+      onOpenQuery={(query, database) => {
+        offerQuery(scope.connectionId, { query, ...(database ? { database } : {}) });
+        navigate(sourceHref({ connectionId: scope.connectionId, tool: "query", ...(database ? { within: database } : {}) }));
+      }}
     />
   );
 }

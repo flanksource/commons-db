@@ -1,19 +1,22 @@
 import {
   CacheBrowser,
   EntitySurface,
+  SessionsCatalog,
+  useRouter,
   type OperationsApiClient,
   type ResultRenderer,
 } from "@flanksource/clicky-ui";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   browserBaseUrl,
   type BrowserDescriptor,
   type ConnectionProfileActionRenderer,
 } from "@flanksource/clicky-ui/profiles";
 import { ConnectionQueryBrowser } from "./connectionQueryBrowser";
-import { queryStart } from "./connectionQueryStart";
+import { offeredQuery, queryStart, takeQuery } from "./connectionQueryStart";
 import { ConnectionTrace } from "./connectionTrace";
+import { traceProfile } from "./connectionTraceApi";
 import { ConnectionOtel } from "./connectionOtel";
 import { useConnectionTools, type BrowserTab } from "./connectionTools";
 import { connectionProfileTargetOptions } from "./connectionProfileTarget";
@@ -31,6 +34,8 @@ type BrowserPlace = {
   /** The database, index or namespace every tool starts at. */
   within?: string;
   onDatabaseChange?: (database: string) => void;
+  /** Opens a query in the editor, for a host that shows it on a page of its own. */
+  onOpenQuery?: (query: string, database: string) => void;
 };
 
 export function ConnectionBrowser({
@@ -43,6 +48,7 @@ export function ConnectionBrowser({
   tool,
   within,
   onDatabaseChange,
+  onOpenQuery,
 }: {
   id: string;
   connectionName: string;
@@ -107,6 +113,7 @@ export function ConnectionBrowser({
       {...(tool ? { tool } : {})}
       {...(within ? { within } : {})}
       {...(onDatabaseChange ? { onDatabaseChange } : {})}
+      {...(onOpenQuery ? { onOpenQuery } : {})}
     />
   );
 }
@@ -122,6 +129,7 @@ function ConnectionBrowserBody({
   tool,
   within,
   onDatabaseChange,
+  onOpenQuery,
 }: {
   id: string;
   baseUrl: string;
@@ -135,13 +143,21 @@ function ConnectionBrowserBody({
   // The target the browser is pointed at, so "Build profile" starts where the
   // author left off. It is reported by the browser rather than picked here —
   // the picker lives in the browser's navigator.
-  const [start] = useState(() => queryStart(descriptor, within));
+  const [start, setStart] = useState(() => ({ ...queryStart(descriptor, within), ...offeredQuery(id) }));
+  useEffect(() => takeQuery(id), [id]);
   const [selectedOptions, setSelectedOptions] = useState<
     Record<string, unknown>
   >(start.options ?? {});
   const [selectedQuery, setSelectedQuery] = useState<string | undefined>(start.query);
   const all = useConnectionTools(descriptor.provider);
   const { activeTab, tabs, selectTab } = tool ? { activeTab: tool, tabs: [tool], selectTab: all.selectTab } : all;
+  const openQuery =
+    onOpenQuery ??
+    ((query: string, database: string) => {
+      setStart({ query, ...(database ? { database } : {}) });
+      setSelectedQuery(query);
+      selectTab("browser");
+    });
   return (
     <div className="flex h-full min-w-0 flex-col gap-3">
       <ConnectionToolTabs activeTab={activeTab} tabs={tabs} onSelect={selectTab} />
@@ -154,6 +170,8 @@ function ConnectionBrowserBody({
       {tabs.includes("browser") ? (
         <div hidden={activeTab !== "browser"} className={tool ? "min-h-0 flex-1" : undefined}>
           <ConnectionQueryBrowser
+            // It reads its start once, so a query opened from a trace is a new editor.
+            key={`${start.database ?? ""}/${start.query ?? ""}`}
             // A host showing one tool gives it the whole pane.
             className={tool ? "h-full" : undefined}
             id={id}
@@ -178,10 +196,70 @@ function ConnectionBrowserBody({
       {activeTab === "traces" && <ConnectionOtel id={id} name={connectionName} embedded={!!tool} {...(within ? { index: within } : {})} />}
       {tabs.includes("trace") ? (
         <div hidden={activeTab !== "trace"} className="min-h-0 flex-1">
-          <ConnectionTrace id={id} defaultDatabase={within ?? initialDatabase(descriptor)} />
+          <SqlServerTrace
+            id={id}
+            defaultDatabase={within ?? initialDatabase(descriptor)}
+            onEditor={openQuery}
+            client={logs.client}
+            visible={activeTab === "trace"}
+          />
         </div>
       ) : null}
     </div>
+  );
+}
+
+const TRACE_PARAM = "traceSession";
+
+/** The same for every trace of one connection. */
+const HIDDEN_TRACE_COLUMNS = ["profile", "target", "origin", "lineage", "labels", "owner"];
+
+/** The connection's traces, with the one shown named in the address. */
+function SqlServerTrace({
+  id,
+  defaultDatabase,
+  onEditor,
+  client,
+  visible,
+}: {
+  id: string;
+  defaultDatabase: string | undefined;
+  onEditor: (query: string, database: string) => void;
+  client: OperationsApiClient;
+  visible: boolean;
+}) {
+  const { navigate, pathname, renderLink } = useRouter();
+  const lockedValues = useMemo(() => ({ profile: traceProfile(id) }), [id]);
+  const hrefOf = (session: string | undefined) => {
+    const params = new URLSearchParams(window.location.search);
+    if (session) params.set(TRACE_PARAM, session);
+    else params.delete(TRACE_PARAM);
+    return `${pathname}?${params}`;
+  };
+  return (
+    <ConnectionTrace
+      id={id}
+      {...(defaultDatabase ? { defaultDatabase } : {})}
+      selected={new URLSearchParams(window.location.search).get(TRACE_PARAM) ?? undefined}
+      onSelect={(session) => navigate(hrefOf(session), { replace: true })}
+      onEditor={onEditor}
+      earlier={
+        visible ? (
+          <section className="flex min-h-0 flex-1 flex-col gap-2">
+            <h3 className="text-sm font-medium">Earlier traces</h3>
+            <SessionsCatalog
+              client={client}
+              renderLink={renderLink}
+              lockedValues={lockedValues}
+              getRowDetailHref={hrefOf}
+              title="Earlier traces"
+              hiddenColumns={HIDDEN_TRACE_COLUMNS}
+              urlState={{ prefix: "traces" }}
+            />
+          </section>
+        ) : null
+      }
+    />
   );
 }
 

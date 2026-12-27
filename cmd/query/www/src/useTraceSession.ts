@@ -1,5 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createTraceSession,
   errorMessage,
@@ -7,13 +7,11 @@ import {
   isTerminalSession,
   stopSession,
   type TraceFilters,
-  type TraceRow,
   type TraceSnapshot,
   type TraceState,
 } from "./connectionTraceApi";
 
 const POLL_INTERVAL_MS = 1_000;
-const NO_ROWS: TraceRow[] = [];
 
 type View = { state: TraceState; error: string };
 
@@ -37,25 +35,34 @@ function traceView(
       error: errorMessage(poll.error, "Failed to read trace session"),
     };
   }
-  return { state: phase, error: actionError };
+  // A trace opened by its link runs without this page having started it.
+  return { state: session && phase === "idle" ? "running" : phase, error: actionError };
 }
 
-/** Owns one SQL Server trace session and tears it down with its connection view. */
-export function useTraceSession(connectionID: string) {
+/**
+ * One SQL Server trace of a connection: the one `selected` names, or the one it
+ * starts and then selects. It stops the ones it started when the page goes.
+ */
+export function useTraceSession(
+  connectionID: string,
+  { selected, onSelect }: { selected: string | undefined; onSelect: (id: string | undefined) => void },
+) {
+  const client = useQueryClient();
   const [phase, setPhase] = useState<TraceState>("idle");
-  const [sessionID, setSessionID] = useState<string>();
   const [actionError, setActionError] = useState("");
   const sessionRef = useRef<string>();
   const startPending = useRef(false);
   const stopRequested = useRef(false);
   const mounted = useRef(true);
 
+  const queryKey = useMemo(() => ["trace-session", connectionID, selected] as const, [connectionID, selected]);
   const poll = useQuery({
-    queryKey: ["trace-session", sessionID],
-    enabled: Boolean(sessionID) && (phase === "running" || phase === "stopping"),
-    queryFn: async () => {
-      const snapshot = await fetchTraceSnapshot(sessionID!);
-      if (isTerminalSession(snapshot.session)) sessionRef.current = undefined;
+    queryKey,
+    enabled: Boolean(selected),
+    queryFn: async ({ signal }) => {
+      const held = client.getQueryData<TraceSnapshot>(queryKey)?.recorded;
+      const snapshot = await fetchTraceSnapshot(connectionID, selected!, held, signal);
+      if (isTerminalSession(snapshot.session) && sessionRef.current === selected) sessionRef.current = undefined;
       return snapshot;
     },
     refetchInterval: (query) =>
@@ -72,7 +79,7 @@ export function useTraceSession(connectionID: string) {
 
   const stop = useCallback(async () => {
     stopRequested.current = true;
-    const active = sessionRef.current;
+    const active = sessionRef.current ?? selected;
     if (!active) {
       if (startPending.current) setPhase("stopping");
       return;
@@ -87,7 +94,7 @@ export function useTraceSession(connectionID: string) {
         setPhase("error");
       }
     }
-  }, []);
+  }, [selected]);
 
   useEffect(() => {
     mounted.current = true;
@@ -107,7 +114,7 @@ export function useTraceSession(connectionID: string) {
     stopRequested.current = false;
     setPhase("starting");
     setActionError("");
-    setSessionID(undefined);
+    onSelect(undefined);
     try {
       const created = await createTraceSession(connectionID, filters);
       sessionRef.current = created.id;
@@ -115,7 +122,7 @@ export function useTraceSession(connectionID: string) {
         await stopSession(created.id).catch(() => undefined);
         return;
       }
-      setSessionID(created.id);
+      onSelect(created.id);
       if (stopRequested.current) {
         setPhase("stopping");
         await stopSession(created.id);
@@ -139,14 +146,22 @@ export function useTraceSession(connectionID: string) {
   };
 
   const view = traceView(phase, actionError, poll);
+  const recorded = poll.data?.recorded;
+  const rows = useMemo(() => [...(recorded?.rows ?? [])].map(([key, row]) => ({ ...row, key })), [recorded]);
   return {
     state: view.state,
     error: view.error,
-    sessionID,
-    rows: poll.data?.rows ?? NO_ROWS,
+    session: poll.data?.session,
+    rows,
     hasActiveSession: Boolean(sessionRef.current),
     start,
     stop,
     retryPolling,
+    /** Closes the trace shown, leaving it running if it is. */
+    close: () => {
+      setPhase("idle");
+      setActionError("");
+      onSelect(undefined);
+    },
   };
 }

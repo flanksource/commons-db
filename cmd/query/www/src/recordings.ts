@@ -16,6 +16,8 @@ export type Recording = {
 /** What a capture is started with: the connection, and the one namespace read. */
 export type RecordingTarget = { kind: RecordingKind; connectionId: string; namespace?: string | undefined };
 
+export type RecordedEvent<Row> = { sequence: number; row: Row };
+
 /** Rows read so far, by key, and where the next read goes on from. */
 export type RecordedRows<Row> = { after: number; rows: ReadonlyMap<string, Row> };
 
@@ -64,7 +66,12 @@ export async function stopRecording(id: string): Promise<void> {
 }
 
 /** Adds what a capture stored since `held` was read. A row stored again replaces its earlier copy. */
-export async function readRecording<Row extends { key: string }>(id: string, held: RecordedRows<Row> | undefined, signal: AbortSignal): Promise<RecordedRows<Row>> {
+export async function readRecording<Row>(
+  id: string,
+  held: RecordedRows<Row> | undefined,
+  signal: AbortSignal,
+  keyOf: (event: RecordedEvent<Row>) => string,
+): Promise<RecordedRows<Row>> {
   const before = held ?? { after: 0, rows: new Map<string, Row>() };
   const response = await fetch(`${sessions}/${encodeURIComponent(id)}/events?format=ndjson`, {
     signal, headers: { "Last-Event-ID": String(before.after) },
@@ -76,8 +83,8 @@ export async function readRecording<Row extends { key: string }>(id: string, hel
   const rows = new Map(before.rows);
   let after = before.after;
   for (const line of lines) {
-    const event = JSON.parse(line) as { sequence: number; row: Row };
-    rows.set(event.row.key, event.row);
+    const event = JSON.parse(line) as RecordedEvent<Row>;
+    rows.set(keyOf(event), event.row);
     after = Math.max(after, event.sequence);
   }
   return { after, rows };

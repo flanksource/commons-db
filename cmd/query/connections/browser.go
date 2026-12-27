@@ -240,12 +240,12 @@ func (h *connectionBrowserHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	tail := strings.TrimPrefix(resource, "browser")
-	conn, failure := h.hydratedConnection(id)
+	tail = strings.TrimSuffix(tail, "/")
+	conn, failure := h.browserConnection(id, tail == "" && r.Method == http.MethodGet)
 	if failure != nil {
 		http.Error(w, failure.Message, failure.StatusCode())
 		return
 	}
-	tail = strings.TrimSuffix(tail, "/")
 
 	switch {
 	case (tail == "/traces" || strings.HasPrefix(tail, "/traces/")) && (r.Method == http.MethodGet || r.Method == http.MethodPost):
@@ -290,7 +290,7 @@ func (h *connectionBrowserHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	}
 }
 
-// hydratedConnection resolves a virtual connection from the host's provider
+// browserConnection resolves a virtual connection from the host's provider
 // before the context's own resolution, so a host whose catalog is virtual needs
 // no context-level connection resolver to browse it.
 //
@@ -298,7 +298,7 @@ func (h *connectionBrowserHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 // unknown id is a 404, while a saved connection whose secrets cannot be read
 // (a missing Secret, an unreachable cluster) is a 422 naming what failed, so a
 // caller never reports a connection it just listed as missing.
-func (h *connectionBrowserHandler) hydratedConnection(id string) (*models.Connection, *entity.StatusError) {
+func (h *connectionBrowserHandler) browserConnection(id string, descriptorOnly bool) (*models.Connection, *entity.StatusError) {
 	stored, err := resolveVirtualConnection(h.ctx, h.virtual, id)
 	if stored == nil && err == nil {
 		reference := id
@@ -314,6 +314,11 @@ func (h *connectionBrowserHandler) hydratedConnection(id string) (*models.Connec
 		return nil, entity.NewStatusErrorf(http.StatusNotFound, "not_found", "connection %q not found: %s", id, err)
 	case stored == nil:
 		return nil, entity.NewStatusErrorf(http.StatusNotFound, "not_found", "connection %q not found", id)
+	}
+	// A SQL Server's recorded traces are read without it, so its page opens
+	// whether or not its credentials can be.
+	if descriptorOnly && stored.Type == models.ConnectionTypeSQLServer {
+		return cloneConnection(stored), nil
 	}
 	resolved, err := dbcontext.HydrateConnection(h.ctx, cloneConnection(stored))
 	if err != nil {

@@ -31,7 +31,7 @@ func (s *Service) serveIndexLookup(w http.ResponseWriter, r *http.Request) {
 		entity.WriteError(w, entity.NewStatusErrorf(http.StatusUnprocessableEntity, "unsaved_connection", "save the connection, or choose the connection its indexes live in, to look up its indexes; any index or wildcard pattern can still be typed"))
 		return
 	}
-	conn, failure := s.browser.hydratedConnection(id)
+	conn, failure := s.browser.browserConnection(id, false)
 	if failure != nil {
 		failure.Write(w)
 		return
