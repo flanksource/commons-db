@@ -87,7 +87,9 @@ type KeyImport struct {
 }
 
 // ImportCryptoKeyVersion makes a key the next version of a CryptoKey. The version
-// can be used once GetCryptoKeyVersion has it as VersionEnabled.
+// can be used once GetCryptoKeyVersion has it as VersionEnabled. After an error, it
+// may be there all the same: ListCryptoKeyVersions has it then, and GetPublicKey
+// tells whose key it is.
 func (k *KMSClient) ImportCryptoKeyVersion(ctx context.Context, in KeyImport) (*CryptoKeyVersion, error) {
 	if !keyName.MatchString(in.Key) || in.Algorithm == "" || len(in.PKCS8) == 0 {
 		return nil, fmt.Errorf("gcp: an import needs a key, an algorithm and a valid key name, got %q", in.Key)
@@ -116,6 +118,30 @@ func (k *KMSClient) GetCryptoKeyVersion(ctx context.Context, name string) (*Cryp
 	return &out, nil
 }
 
+// ListCryptoKeyVersions reads every version of a key, also those that failed or were
+// destroyed.
+func (k *KMSClient) ListCryptoKeyVersions(ctx context.Context, key string) ([]CryptoKeyVersion, error) {
+	if !keyName.MatchString(key) {
+		return nil, fmt.Errorf("gcp: invalid key name %q", key)
+	}
+	var versions []CryptoKeyVersion
+	query := url.Values{}
+	for {
+		var page struct {
+			Versions []CryptoKeyVersion `json:"cryptoKeyVersions"`
+			Next     string             `json:"nextPageToken"`
+		}
+		if err := k.do(ctx, call{Method: http.MethodGet, URL: withQuery(k.base+"/"+key+"/cryptoKeyVersions", query), Out: &page}); err != nil {
+			return nil, err
+		}
+		versions = append(versions, page.Versions...)
+		if page.Next == "" {
+			return versions, nil
+		}
+		query.Set("pageToken", page.Next)
+	}
+}
+
 // wrap encrypts a key with a new AES key, and that with the job's public key.
 func (j *ImportJob) wrap(key []byte) ([]byte, error) {
 	if j == nil || j.State != ImportJobActive || j.PublicKey == nil {
@@ -124,6 +150,9 @@ func (j *ImportJob) wrap(key []byte) ([]byte, error) {
 			state = j.State
 		}
 		return nil, fmt.Errorf("gcp: want an active import job, got one that is %s", state)
+	}
+	if j.ImportMethod != importMethod {
+		return nil, fmt.Errorf("gcp: import job %s wraps with %s, not with %s", j.Name, j.ImportMethod, importMethod)
 	}
 	block, _ := pem.Decode([]byte(j.PublicKey.PEM))
 	if block == nil {
