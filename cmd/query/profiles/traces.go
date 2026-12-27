@@ -70,24 +70,25 @@ func addProfileTraces(spec *rpc.OpenAPISpec, profile query.Profile, path string)
 		return
 	}
 	fixed := []string{"source", "run", "index", "format"}
-	responses := func(result any) map[string]rpc.OpenAPIResponse {
+	responses := func(result rpc.OpenAPIResponse) map[string]rpc.OpenAPIResponse {
 		return map[string]rpc.OpenAPIResponse{
-			"200": {Description: "Trace result", Content: map[string]rpc.OpenAPIMediaType{"application/json": {Schema: rpc.SchemaForStruct(result)}}},
+			"200": result,
 			"400": {Description: "Invalid trace query or unavailable source"},
 			"404": {Description: "Profile or trace not found"},
 			"504": {Description: "The search took too long"},
 		}
 	}
+	found := rpc.OpenAPIResponse{Description: "Trace result", Content: map[string]rpc.OpenAPIMediaType{"application/json": {Schema: rpc.SchemaForStruct(tracequery.SearchResult{})}}}
 	key := SurfaceKey(profile.Name)
 	spec.Paths[path+"/traces"] = rpc.OpenAPIPath{"get": {
 		Tags: []string{"Profiles"}, OperationID: key + "-traces", Summary: fmt.Sprintf("Search the traces of %s", profile.Name),
-		Parameters: tracequery.QueryParameters(true, fixed...), Responses: responses(tracequery.SearchResult{}),
+		Parameters: tracequery.QueryParameters(true, fixed...), Responses: responses(found),
 		Clicky: &rpc.ClickyOperationMeta{Surface: key, Verb: "traces"},
 	}}
 	traceID := rpc.OpenAPIParameter{Name: "traceId", In: "path", Required: true, Schema: &rpc.OpenAPISchema{Type: "string"}}
 	spec.Paths[path+"/traces/{traceId}"] = rpc.OpenAPIPath{"get": {
 		Tags: []string{"Profiles"}, OperationID: key + "-trace", Summary: fmt.Sprintf("Open one trace of %s", profile.Name),
-		Parameters: append(tracequery.QueryParameters(false, fixed...), traceID), Responses: responses(tracequery.Detail{}),
+		Parameters: append(tracequery.QueryParameters(false, fixed...), tracequery.ExportParameter(), traceID), Responses: responses(tracequery.DetailResponse("Trace result")),
 		Clicky: &rpc.ClickyOperationMeta{Surface: key, Verb: "trace"},
 	}}
 }

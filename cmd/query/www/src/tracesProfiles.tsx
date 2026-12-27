@@ -24,6 +24,7 @@ import { useProfiles } from "./profilesQuery";
 import { useOpenTrace } from "./profileOpenTrace";
 import { useOpenTraceExport } from "./openTraceExport";
 import { traceViewHref } from "./profileTraceLink";
+import { useHostedTraceTitle } from "./sourceBreadcrumb";
 
 export function useTraceSurfaces() {
   const { data } = useProfiles();
@@ -77,6 +78,7 @@ function ProfileTraces({
   hostMenuActions: DataTableMenuAction[];
 }) {
   const { navigate, pathname } = useRouter();
+  const hostedTitle = useHostedTraceTitle();
   const params = new URLSearchParams(window.location.search);
   const openTrace = useOpenTrace(
     context.response,
@@ -135,12 +137,10 @@ function ProfileTraces({
       spans={result.spans!}
       serverTiming={parseServerTiming(context.response?.responseHeaders?.["server-timing"])}
       traceHref={href}
-      renderTraceTitle={(title) => (
-        <ExplorerNavPortal parentHref={href()}>
-          {title}
-          {traceExport.button}
-        </ExplorerNavPortal>
-      )}
+      renderTraceTitle={(title) => {
+        const crumb = <>{title}{traceExport.button}</>;
+        return hostedTitle ? hostedTitle(crumb) : <ExplorerNavPortal parentHref={href()}>{crumb}</ExplorerNavPortal>;
+      }}
       onSelectTrace={(trace) => navigate(href(trace))}
       onSelectSpan={(span) =>
         navigate(href(params.get("trace") ?? undefined, span), {

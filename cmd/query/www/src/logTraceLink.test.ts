@@ -31,15 +31,21 @@ describe("the trace a log line opens", () => {
   it("uses window parameters a profile imports", () => {
     const base = profile("Base", "table", "a/one", [{ name: "since", role: "time-from" }, { name: "until", role: "time-to" }]);
     const importing = { ...profile("Importing", "traces", "a/one", [{ name: "until", role: "time-to", type: "date" }]), imports: ["Base"] };
-    expect(logTraceRoute(importing, "abc", "2026-12-22T18:26:27.689Z", [base, importing])).toBe(
+    expect(logTraceRoute(importing, "abc", "2026-12-22T18:26:27.689Z", { profiles: [base, importing] })).toBe(
       "/profile-importing?since=2026-12-22T17%3A26%3A27.689Z&until=2026-12-23T19%3A26%3A27.689Z&trace=abc",
     );
   });
 
   it("covers the time around the line under the profile's own parameter names", () => {
-    expect(logTraceRoute(same, "abc", "2026-12-22T18:26:27.689Z", [same])).toBe(
+    expect(logTraceRoute(same, "abc", "2026-12-22T18:26:27.689Z", { profiles: [same] })).toBe(
       "/profile-service-traces?since=2026-12-22T17%3A26%3A27.689Z&until=2026-12-22T19%3A26%3A27.689Z&trace=abc",
     );
-    expect(logTraceRoute(same, "abc", "", [same])).toBe("/profile-service-traces?trace=abc");
+    expect(logTraceRoute(same, "abc", "", { profiles: [same] })).toBe("/profile-service-traces?trace=abc");
+  });
+
+  it("stays on the connection the page names, whichever one the profile remembers", () => {
+    expect(logTraceRoute(same, "abc", "", { profiles: [same], connection: "connection://a/two" })).toBe(
+      "/profile-service-traces?__connection=connection%3A%2F%2Fa%2Ftwo&trace=abc",
+    );
   });
 });

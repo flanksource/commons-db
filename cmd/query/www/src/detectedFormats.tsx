@@ -16,7 +16,16 @@ import { connectionReference } from "./profileConnectionFilter";
  * The connection page's list of the log and trace formats the cluster holds. It
  * only offers: nothing is switched or saved until the reader asks.
  */
-export function DetectedFormats({ id, client }: { id: string; client: OperationsApiClient }) {
+export function DetectedFormats({
+  id,
+  client,
+  tracesPath,
+}: {
+  id: string;
+  client: OperationsApiClient;
+  /** Where a host that routes each tool shows traces; without it they are a tab of this page. */
+  tracesPath?: string;
+}) {
   const { navigate, pathname } = useRouter();
   const formats = useDetectedFormats(id);
   const connection = useFormatsConnection(id);
@@ -27,7 +36,7 @@ export function DetectedFormats({ id, client }: { id: string; client: Operations
     for (const key of ["trace", "span", "offset"]) params.delete(key);
     params.set("tab", "traces");
     for (const [key, value] of Object.entries(format.properties ?? {})) params.set(key, value);
-    navigate(`${pathname}?${params}`);
+    navigate(`${tracesPath ?? pathname}?${params}`);
   };
   const createProfile = (format: DetectedFormat) => {
     if (!format.profile || !connection.data) return null;

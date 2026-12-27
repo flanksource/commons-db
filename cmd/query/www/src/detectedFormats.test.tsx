@@ -26,6 +26,7 @@ const client = {
 
 let root: Root;
 let container: HTMLDivElement;
+let queryClient: QueryClient;
 afterEach(async () => {
   await act(async () => root?.unmount());
   container?.remove();
@@ -36,8 +37,12 @@ afterEach(async () => {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
-async function render(formats: () => Promise<Response> | Response, connection: Record<string, unknown> = {}) {
-  window.history.replaceState(null, "", "/connection/search?tab=browser");
+async function render(
+  formats: () => Promise<Response> | Response,
+  connection: Record<string, unknown> = {},
+  { address = "/connection/search?tab=browser", tracesPath }: { address?: string; tracesPath?: string } = {},
+) {
+  window.history.replaceState(null, "", address);
   const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
     url.endsWith("/browser/formats")
       ? formats()
@@ -48,10 +53,11 @@ async function render(formats: () => Promise<Response> | Response, connection: R
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
+  queryClient = new QueryClient();
   await act(async () => {
     root.render(
-      <QueryClientProvider client={new QueryClient()}>
-        <DetectedFormats id="search" client={client} />
+      <QueryClientProvider client={queryClient}>
+        <DetectedFormats id="search" client={client} {...(tracesPath ? { tracesPath } : {})} />
       </QueryClientProvider>,
     );
   });
@@ -87,6 +93,23 @@ describe("DetectedFormats on the connection page", () => {
     await act(async () => button("Use now")!.click());
     const address = new URLSearchParams(window.location.search);
     expect([address.get("tab"), address.get("index"), address.get("format")]).toEqual(["traces", "jaeger-span-*", "jaeger"]);
+  });
+
+  it("opens the host's own traces route on Use now", async () => {
+    await render(() => json({ formats: [jaeger] }), {}, { address: "/sources/search/logs", tracesPath: "/sources/search/traces" });
+    await vi.waitFor(() => expect(button("Use now")).toBeDefined());
+    await act(async () => button("Use now")!.click());
+    const { pathname, search } = window.location;
+    const address = new URLSearchParams(search);
+    expect([pathname, address.get("index"), address.get("format")]).toEqual(["/sources/search/traces", "jaeger-span-*", "jaeger"]);
+  });
+
+  it("has the data sources read again once a format is saved", async () => {
+    await render(() => json({ formats: [jaeger] }));
+    queryClient.setQueryData(["connection-workspaces"], []);
+    await vi.waitFor(() => expect(button("Save to connection")).toBeDefined());
+    await act(async () => button("Save to connection")!.click());
+    await vi.waitFor(() => expect(queryClient.getQueryState(["connection-workspaces"])?.isInvalidated).toBe(true));
   });
 
   it("marks the family the connection already uses and does not offer to save it again", async () => {

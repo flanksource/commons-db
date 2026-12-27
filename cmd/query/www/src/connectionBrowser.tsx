@@ -1,8 +1,6 @@
 import {
   CacheBrowser,
   EntitySurface,
-  type EntityDetailBodyRenderContext,
-  type EntityDetailHeaderRenderContext,
   type OperationsApiClient,
   type ResultRenderer,
 } from "@flanksource/clicky-ui";
@@ -13,7 +11,6 @@ import {
   type BrowserDescriptor,
   type ConnectionProfileActionRenderer,
 } from "@flanksource/clicky-ui/profiles";
-import { ConnectionInfoHeader } from "./connectionInfoHeader";
 import { ConnectionQueryBrowser } from "./connectionQueryBrowser";
 import { ConnectionTrace } from "./connectionTrace";
 import { ConnectionOtel } from "./connectionOtel";
@@ -29,34 +26,14 @@ export type ConnectionLogsView = {
   resultRenderer: ResultRenderer;
 };
 
-export function connectionDetailBodyRenderer(
-  context: EntityDetailBodyRenderContext,
-  options: { renderProfileAction?: ConnectionProfileActionRenderer; logs: ConnectionLogsView },
-): ReactNode {
-  if (context.surfaceKey !== "connection") return context.defaultView;
-  const connectionName =
-    typeof context.entity?.name === "string" ? context.entity.name : context.id;
-  const namespace = typeof context.entity?.namespace === "string" ? context.entity.namespace : undefined;
-  return (
-    <ConnectionBrowser
-      key={context.id}
-      id={context.id}
-      connectionName={connectionName}
-      namespace={namespace}
-      fallback={context.defaultView}
-      renderProfileAction={options.renderProfileAction}
-      logs={options.logs}
-    />
-  );
-}
-
-function ConnectionBrowser({
+export function ConnectionBrowser({
   id,
   connectionName,
   namespace,
   fallback,
   renderProfileAction,
   logs,
+  tool,
 }: {
   id: string;
   connectionName: string;
@@ -64,6 +41,8 @@ function ConnectionBrowser({
   fallback: ReactNode;
   renderProfileAction: ConnectionProfileActionRenderer | undefined;
   logs: ConnectionLogsView;
+  /** Shows this tool alone, for a host with its own way to pick one. */
+  tool?: BrowserTab;
 }) {
   const baseUrl = browserBaseUrl(id);
   const descriptor = useQuery({
@@ -116,6 +95,7 @@ function ConnectionBrowser({
       descriptor={descriptor.data}
       renderProfileAction={renderProfileAction}
       logs={logs}
+      {...(tool ? { tool } : {})}
     />
   );
 }
@@ -128,6 +108,7 @@ function ConnectionBrowserBody({
   descriptor,
   renderProfileAction,
   logs,
+  tool,
 }: {
   id: string;
   baseUrl: string;
@@ -136,6 +117,7 @@ function ConnectionBrowserBody({
   descriptor: BrowserDescriptor;
   renderProfileAction: ConnectionProfileActionRenderer | undefined;
   logs: ConnectionLogsView;
+  tool?: BrowserTab;
 }) {
   // The target the browser is pointed at, so "Build profile" starts where the
   // author left off. It is reported by the browser rather than picked here —
@@ -144,33 +126,38 @@ function ConnectionBrowserBody({
     Record<string, unknown>
   >({});
   const [selectedQuery, setSelectedQuery] = useState<string>();
-  const { activeTab, tabs, selectTab } = useConnectionTools(descriptor.provider);
+  const all = useConnectionTools(descriptor.provider);
+  const { activeTab, tabs, selectTab } = tool ? { activeTab: tool, tabs: [tool], selectTab: all.selectTab } : all;
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <ConnectionProfileAction
-        connectionName={connectionName}
-        descriptor={descriptor}
-        selectedOptions={selectedOptions}
-        query={selectedQuery ?? descriptor.defaultQuery}
-        render={renderProfileAction}
-      />
+      {tabs.includes("browser") ? (
+        <ConnectionProfileAction
+          connectionName={connectionName}
+          descriptor={descriptor}
+          selectedOptions={selectedOptions}
+          query={selectedQuery ?? descriptor.defaultQuery}
+          render={renderProfileAction}
+        />
+      ) : null}
       <ConnectionToolTabs activeTab={activeTab} tabs={tabs} onSelect={selectTab} />
       {activeTab === "logs" ? (
         <ConnectionLogs connection={{ name: connectionName, namespace }} {...logs} />
       ) : null}
-      {activeTab === "browser" && descriptor.provider === "opensearch" ? (
+      {activeTab === "browser" && !tool && descriptor.provider === "opensearch" ? (
         <DetectedFormats id={id} client={logs.client} />
       ) : null}
-      <div hidden={activeTab !== "browser"}>
-        <ConnectionQueryBrowser
-          id={id}
-          baseUrl={baseUrl}
-          descriptor={descriptor}
-          onOptionsChange={setSelectedOptions}
-          onQueryChange={setSelectedQuery}
-        />
-      </div>
-      {activeTab === "traces" && <ConnectionOtel id={id} name={connectionName} />}
+      {tabs.includes("browser") ? (
+        <div hidden={activeTab !== "browser"}>
+          <ConnectionQueryBrowser
+            id={id}
+            baseUrl={baseUrl}
+            descriptor={descriptor}
+            onOptionsChange={setSelectedOptions}
+            onQueryChange={setSelectedQuery}
+          />
+        </div>
+      ) : null}
+      {activeTab === "traces" && <ConnectionOtel id={id} name={connectionName} embedded={!!tool} />}
       {tabs.includes("trace") ? (
         <div hidden={activeTab !== "trace"}>
           <ConnectionTrace id={id} defaultDatabase={initialDatabase(descriptor)} />
@@ -264,17 +251,4 @@ function ConnectionLogs({
     );
   }
   return <EntitySurface client={client} surfaceKey={surfaceKey} resultRenderer={resultRenderer} />;
-}
-
-export function connectionDetailHeaderRenderer(
-  context: EntityDetailHeaderRenderContext,
-): ReactNode {
-  if (context.surfaceKey !== "connection") return context.defaultHeader;
-  return (
-    <ConnectionInfoHeader
-      id={context.id}
-      icon={context.icon}
-      fallbackName={context.title}
-    />
-  );
 }
