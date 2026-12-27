@@ -1,3 +1,6 @@
+import { Button } from "@flanksource/clicky-ui";
+import { useState } from "react";
+import { TracePlan } from "./connectionTracePlan";
 import {
   formatDuration,
   keyTraceRows,
@@ -16,9 +19,10 @@ const HEADINGS = [
   "Database",
   "User",
   "Application",
+  "Plan",
 ];
 
-function TraceRowCells({ row }: { row: TraceRow }) {
+function TraceRowCells({ row, onPlan }: { row: TraceRow; onPlan: () => void }) {
   return (
     <>
       <td className="whitespace-nowrap px-3 py-2">{row.timestamp ?? "—"}</td>
@@ -40,11 +44,19 @@ function TraceRowCells({ row }: { row: TraceRow }) {
       <td className="px-3 py-2">{row.database_name ?? "—"}</td>
       <td className="px-3 py-2">{row.username ?? "—"}</td>
       <td className="px-3 py-2">{row.client_app_name ?? "—"}</td>
+      <td className="px-3 py-2">
+        {row.statement && !row.error_message ? (
+          <Button size="sm" variant="ghost" onClick={onPlan}>
+            Show plan
+          </Button>
+        ) : null}
+      </td>
     </>
   );
 }
 
-export function TraceTable({ rows, idle }: { rows: TraceRow[]; idle: boolean }) {
+export function TraceTable({ id, rows, idle }: { id: string; rows: TraceRow[]; idle: boolean }) {
+  const [planned, setPlanned] = useState<TraceRow>();
   const keyed = keyTraceRows(rows);
   return (
     <div className="min-h-0 flex-1 overflow-auto rounded-md border">
@@ -65,7 +77,7 @@ export function TraceTable({ rows, idle }: { rows: TraceRow[]; idle: boolean }) 
                 key={key}
                 className={`border-t align-top ${row.error_message ? "bg-amber-500/10" : ""}`}
               >
-                <TraceRowCells row={row} />
+                <TraceRowCells row={row} onPlan={() => setPlanned(row)} />
               </tr>
             ))
           ) : (
@@ -82,6 +94,7 @@ export function TraceTable({ rows, idle }: { rows: TraceRow[]; idle: boolean }) 
           )}
         </tbody>
       </table>
+      {planned ? <TracePlan id={id} row={planned} onClose={() => setPlanned(undefined)} /> : null}
     </div>
   );
 }

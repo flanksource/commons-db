@@ -95,7 +95,7 @@ export function ConnectionTrace({
           {error}
         </div>
       ) : null}
-      <TraceTable rows={trace.rows} idle={state === "idle"} />
+      <TraceTable id={id} rows={trace.rows} idle={state === "idle"} />
     </div>
   );
 }
