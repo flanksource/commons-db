@@ -9,6 +9,9 @@ test("only matching directories select optional jobs and tags", () => {
     [["lease/redis/redis.go"], [], true],
     [["recordstore/duckdb/parquet/test.go"], ["recordstore/duckdb"], false],
     [["recordstore/parquet/go.mod"], ["recordstore/parquet"], false],
+    [["curl/client.go"], ["curl", "cmd/fcurl"], false],
+    [["cmd/fcurl/main.go"], ["curl", "cmd/fcurl"], false],
+    [["cmd/fcurl/www/assets/dist/index.html"], [], false],
     [["recordstore/duckdb/go.sum", "recordstore/parquet/a.go", "lease/redis/internal/a.go"],
       ["recordstore/parquet", "recordstore/duckdb"], true],
   ]) {
@@ -17,7 +20,7 @@ test("only matching directories select optional jobs and tags", () => {
     assert.equal(result.modules, [core, ...formats].join(" "));
     assert.equal(result.valkey, valkey);
     assert.equal(result.testIgnore.includes("./lease/redis"), !valkey);
-    for (const dir of ["recordstore/parquet", "recordstore/duckdb"]) {
+    for (const dir of ["recordstore/parquet", "recordstore/duckdb", "curl", "cmd/fcurl"]) {
       assert.ok(result.testSparse.includes("!/" + dir + "/"));
       assert.equal(result.lintIgnore.includes(dir), !formats.includes(dir));
     }
