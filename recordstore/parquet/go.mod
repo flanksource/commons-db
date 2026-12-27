@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/apache/arrow-go/v18 v18.5.2
-	github.com/flanksource/commons-db v0.1.156
+	github.com/flanksource/commons-db v0.1.158
 	github.com/flanksource/commons-db/recordstore v0.1.155
 	github.com/onsi/ginkgo/v2 v2.33.1
 	github.com/onsi/gomega v1.44.0
@@ -73,7 +73,7 @@ require (
 	github.com/extism/go-sdk v1.7.1 // indirect
 	github.com/fergusstrange/embedded-postgres v1.34.0 // indirect
 	github.com/flanksource/clicky v1.21.139 // indirect
-	github.com/flanksource/commons v1.67.2 // indirect
+	github.com/flanksource/commons v1.67.3 // indirect
 	github.com/flanksource/gomplate/v4 v4.0.15 // indirect
 	github.com/flanksource/is-healthy v1.0.93 // indirect
 	github.com/flanksource/sqlglot-go v1.7.15 // indirect

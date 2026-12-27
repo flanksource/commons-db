@@ -22,8 +22,6 @@ import (
 
 var nextClientID atomic.Uint64
 
-const maxResponseBytes = 8 << 20
-
 // Client reads and creates Kubernetes resources over HTTP.
 type Client struct {
 	id     uint64
@@ -108,12 +106,9 @@ func (c *Client) do(ctx context.Context, op operation, body, out any, segments [
 		return err
 	}
 	defer response.Body.Close() //nolint:errcheck
-	content, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
+	content, err := io.ReadAll(response.Body)
 	if err != nil {
 		return fmt.Errorf("%s %s: read response: %w", op.method, request.URL.Path, err)
-	}
-	if len(content) > maxResponseBytes {
-		return fmt.Errorf("%s %s: response exceeds %d bytes", op.method, request.URL.Path, maxResponseBytes)
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return responseError(request, response, content)

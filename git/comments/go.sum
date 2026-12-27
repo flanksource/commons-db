@@ -178,8 +178,8 @@ github.com/flanksource/clicky v1.21.139 h1:pNlHqcLMJ8gaBngKehuT8KpLY10Dphk4GihGV
 github.com/flanksource/clicky v1.21.139/go.mod h1:nYP4eBXEr0a3RGQzqLC8QZJHx3bU98Kk72qHjbFPquA=
 github.com/flanksource/clicky/cache/swr v1.21.114 h1:G/5TtJzfVldKM6KJMozLBPj9Fw0ey3xp2HPdxRjlwgU=
 github.com/flanksource/clicky/cache/swr v1.21.114/go.mod h1:jVpxBHi9tvEaR85LBrvZCS2yj94Pw9Ny662QTYmJFrk=
-github.com/flanksource/commons v1.67.2 h1:W9YtOVm+aB0c2O9Dm+MyEj6ay6TaMCZd8TWxlluAdco=
-github.com/flanksource/commons v1.67.2/go.mod h1:4VgDi5b1qw6nTvpF9OQciwudvEpnQCa7HzHt6yasGgs=
+github.com/flanksource/commons v1.67.3 h1:i7Fkjcm1gs153VuwisPKdzdWq6Jza+aWDzyUaNZPXxE=
+github.com/flanksource/commons v1.67.3/go.mod h1:4VgDi5b1qw6nTvpF9OQciwudvEpnQCa7HzHt6yasGgs=
 github.com/flanksource/deps v1.0.53 h1:M7VMCb3V3Hnrzsdb+Y1XQSmxapov6e7iAS1EHwo94/4=
 github.com/flanksource/deps v1.0.53/go.mod h1:l3DqkfS6B7Eum/XJbv4lj5zufOJRwgpkEkmnuMEvRSI=
 github.com/flanksource/deps/start v1.0.53 h1:Z+bKyjAzJXoJEI2pVVFIOGblb2c0HbOVoHJ9aXBY/ic=

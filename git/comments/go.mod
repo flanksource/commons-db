@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/flanksource/clicky v1.21.139
 	github.com/flanksource/clicky/cache/swr v1.21.114
-	github.com/flanksource/commons-db v0.1.156
+	github.com/flanksource/commons-db v0.1.158
 	github.com/maypok86/otter/v2 v2.4.0
 	github.com/onsi/ginkgo/v2 v2.34.0
 	github.com/onsi/gomega v1.44.0
@@ -52,7 +52,7 @@ require (
 	github.com/emicklei/go-restful/v3 v3.13.0 // indirect
 	github.com/emirpasic/gods v1.18.1 // indirect
 	github.com/extism/go-sdk v1.7.1 // indirect
-	github.com/flanksource/commons v1.67.2 // indirect
+	github.com/flanksource/commons v1.67.3 // indirect
 	github.com/flanksource/gomplate/v4 v4.0.15 // indirect
 	github.com/flanksource/is-healthy v1.0.93 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.1 // indirect
