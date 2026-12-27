@@ -5,9 +5,4 @@ allowBuilds:
   esbuild: true
 
 minimumReleaseAgeExclude:
-  - '@flanksource/facet@0.1.74 || 0.1.87'
-  - '@flanksource/facet-runtime-darwin-arm64@0.1.87'
-  - '@flanksource/facet-runtime-linux-arm64-glibc@0.1.87'
-  - '@flanksource/facet-runtime-linux-arm64-musl@0.1.87'
-  - '@flanksource/facet-runtime-linux-x64-glibc@0.1.87'
-  - '@flanksource/facet-runtime-linux-x64-musl@0.1.87'
+  - '@flanksource/*'

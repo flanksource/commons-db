@@ -3,22 +3,22 @@ title: Consuming commons-db
 description: Add commons-db's modules to another Go application, carry the sqlite replace, and develop against a local checkout.
 ---
 
-commons-db ships as **four Go modules** from one repository: the root module for connections and the profile engine, the `recordstore` module for record streams and the result types served over them, the `tracing` module for trace plugins and SQL Server capture, and the `cmd/query` module for the profile HTTP service and the `query` CLI.
+commons-db ships as several Go modules from one repository. Most applications use these four: the root module for connections and the profile engine, the `recordstore` module for record streams and the result types served over them, the `tracing` module for trace plugins and SQL Server capture, and the `cmd/query` module for the profile HTTP service and the `query` CLI.
 
 | Module | Tag format | Brings |
 | --- | --- | --- |
-| `github.com/flanksource/commons-db` | `v0.1.45` | `sqlite`, `db/sqlitetable`, `query` (the profile engine), `query/profilestore`, `query/sqltext` (SQL statement classification), `otel` (OpenTelemetry tracing for gorm), connections, migrations |
-| `github.com/flanksource/commons-db/recordstore` | `recordstore/v0.1.45` | `recordstore` and its backends, probes, `recordresults` |
-| `github.com/flanksource/commons-db/tracing` | `tracing/v0.1.45` | `tracing` ([trace plugins](../../tracing/plugins/) run as managed sessions), `tracingtest`, the kinds `http`, `sqlstatements`, `opensearch` and `jfr` (with its decoder, `jfr/decode`), and SQL Server capture under `sqlserver/`: `xetrace`, `deadlocks`, `xesession`, `xeprovider` and the `xevent` kind |
-| `github.com/flanksource/commons-db/cmd/query` | `cmd/query/v0.1.45` | `profiles` (the profile HTTP service), `sessions` (trace/top sessions), the `query` CLI and its UI |
+| `github.com/flanksource/commons-db` | `v0.1.163` | `sqlite`, `db/sqlitetable`, `query` (the profile engine), `query/profilestore`, `query/sqltext` (SQL statement classification), `otel` (OpenTelemetry tracing for gorm), connections, migrations |
+| `github.com/flanksource/commons-db/recordstore` | `recordstore/v0.1.163` | `recordstore` and its backends, probes, `recordresults` |
+| `github.com/flanksource/commons-db/tracing` | `tracing/v0.1.163` | `tracing` ([trace plugins](/query/trace-plugins/) run as managed sessions), `tracingtest`, the kinds `http`, `sqlstatements`, `opensearch` and `jfr` (with its decoder, `jfr/decode`), and SQL Server capture under `sqlserver/`: `xetrace`, `deadlocks`, `xesession`, `xeprovider` and the `xevent` kind |
+| `github.com/flanksource/commons-db/cmd/query` | `cmd/query/v0.1.163` | `profiles` (the profile HTTP service), `sessions` (trace/top sessions), the `query` CLI and its UI |
 
 The modules are released together, so pin every one you use to the **same version**:
 
 ```bash
-go get github.com/flanksource/commons-db@v0.1.45
-go get github.com/flanksource/commons-db/recordstore@v0.1.45
-go get github.com/flanksource/commons-db/tracing@v0.1.45
-go get github.com/flanksource/commons-db/cmd/query@v0.1.45
+go get github.com/flanksource/commons-db@v0.1.163
+go get github.com/flanksource/commons-db/recordstore@v0.1.163
+go get github.com/flanksource/commons-db/tracing@v0.1.163
+go get github.com/flanksource/commons-db/cmd/query@v0.1.163
 ```
 
 A store-only consumer, such as a CLI that writes streams another process serves, needs only the `recordstore` module, which brings the root module with it.
@@ -68,7 +68,7 @@ trace.store.ndjson.maxBytes=256MiB
 trace.store.ndjson.keepStreams=20
 ```
 
-See [Settings and routing](../../recordstore/settings/) for how an unset backend gets resolved.
+See [Settings and routing](/recordstore/settings/) for how an unset backend gets resolved, and [Choosing a backend](/recordstore/backends/) for what each one stores.
 
 ## Developing against a local checkout
 

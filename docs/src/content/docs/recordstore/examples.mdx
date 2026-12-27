@@ -3,9 +3,7 @@ title: Worked examples
 description: Three captures and why each declares its kind the way it does.
 ---
 
-import { SQLXEventsCapture, SQLXEventsComparison } from "../../../diagrams/recordstore/sql-xevents.tsx";
-import { SQLDeadlocksCapture, SQLDeadlocksComparison } from "../../../diagrams/recordstore/sql-deadlocks.tsx";
-import { JVMProbesCapture, JVMProbesComparison } from "../../../diagrams/recordstore/jvm-probes.tsx";
+import Figure from '../../../components/docs/Figure.astro';
 
 These examples come from a CLI that writes three captures through one trace store (`trace.store.*`), routed per environment. `Settings.Resolve` gives an environment whose cache has a valkey L2 the kv backend, and one without it `records.sqlite`. Each capture's kind is declared to match how its source behaves:
 
@@ -22,58 +20,62 @@ To pick a declaration, ask two questions about the source:
 
 ## SQL Server extended events
 
-### Capture → recordstore
-
-<div class="facet-diagram not-content" role="img" aria-label="sql_xevent span: extended events polled from a ring buffer or event file, appended to an unkeyed stream per trace span in records.sqlite or kv">
-  <SQLXEventsCapture client:load />
-</div>
+<Figure
+  name="recordstore-xevents"
+  width={1200}
+  caption="A sql_xevent span polls extended events from a ring buffer or event file and appends them to an unkeyed stream, stored in records.sqlite or kv depending on the environment."
+/>
 
 `Settings.Resolve` runs per environment. With `trace.store.backend` unset, it takes kv when the environment cache has a valkey L2 (`serve`, or a CLI run with `redis.url`), and `records.sqlite` otherwise.
 
-### sqlite vs valkey
-
-<div class="facet-diagram not-content" role="img" aria-label="sql_xevent in each backend: sqlite compared with valkey">
-  <SQLXEventsComparison client:load />
-</div>
-
 The stream is unkeyed because nothing reaches it twice: `xetrace.Drain` dedupes every poll on `Event.Key`, which is the session's `event_sequence`, before the writer appends it. A ring-buffer re-read, or an event-file read that overlaps the previous one, is dropped there, and every appended row is a new event.
+
+| | `records.sqlite` | valkey, kv |
+| --- | --- | --- |
+| Chosen when | the environment cache has no valkey L2: a CLI run with no `redis.url` | the environment cache has a valkey L2: `serve`, or a CLI run with `redis.url` |
+| One sample append | one write transaction on the single writer connection: rows, `record_appends` and `record_streams` commit together | `SET chunk/<first>` (split at the chunk cap), `ZADD` `index` and `appended`, then `SET meta` as the commit point |
+| Repeated events | stored again: the kind is unkeyed | stored again: the kind is unkeyed |
+| Largest row | no cap: a row with many children is one wide record | the chunk cap: a larger row refuses the whole append and marks the stream capped |
+| Expiry | the whole stream at `expires_at`, the TTL after its first append; the sweeper deletes it within its interval | the whole stream: `meta`, `index`, `appended` and every chunk carry its expiry, so it leaves valkey in one piece |
+| Profile read | reads `records.sqlite`, which is its own index | `Indexer.Ensure` copies the new seqs into `index.sqlite`, then the profile reads that |
 
 ## SQL Server deadlocks
 
-### Capture → recordstore
-
 A sync scans the newest stored rows for the latest timestamp, loads deadlock reports from a little before it, and appends them with `AppendTyped`. The overlap is harmless because `id` is the key. In `records.sqlite`, a re-read report is skipped inside the append transaction. In kv, one read of the batch's `row/<id>` keys happens before anything is written.
 
-<div class="facet-diagram not-content" role="img" aria-label="deadlocks.Sync: keyed, row-retained sql_deadlock stream per environment in records.sqlite or kv">
-  <SQLDeadlocksCapture client:load />
-</div>
+<Figure
+  name="recordstore-deadlocks"
+  width={1200}
+  caption="deadlocks.Sync appends to a keyed, row-retained sql_deadlock stream per environment. The key makes the deliberate overlap between syncs idempotent."
+/>
 
-One stream per environment accumulates for as long as anything syncs it, so the kind is keyed (the overlap is harmless) and ages out row by row.
+One stream per environment accumulates for as long as anything syncs it, so the kind is keyed (the overlap is harmless) and ages out row by row. Retention is declared per kind, so a trace span's uuid stream of `sql_deadlock` rows also ages out row by row rather than expiring whole.
 
-### sqlite vs valkey
-
-<div class="facet-diagram not-content" role="img" aria-label="sql_deadlock in each backend: sqlite compared with valkey">
-  <SQLDeadlocksComparison client:load />
-</div>
-
-Retention is declared per kind, so a trace span's uuid stream of `sql_deadlock` rows also ages out row by row rather than expiring whole.
+| | `records.sqlite` | valkey, kv |
+| --- | --- | --- |
+| Overlapping re-read | `EXISTS (stream_id, id)` per graph inside the append transaction, backed by the unique index | one `MGET` of `row/<id>` for the batch before anything is written; a row counts only under `meta.generation` within `lowSeq … highSeq` |
+| Concurrent syncs | within one process the stream lock and single writer serialise them, and the second skips what the first stored; across processes each append is one SQLite transaction | serialised within one process by `StreamLocks`; two processes appending one stream are outside the recordstore contract |
+| Retention | `RetainRows`: each append deletes rows appended over the TTL ago and slides `expires_at`; an idle stream is swept | `RetainRows`: trim moves `lowSeq` and drops set members; `meta` and the sets slide to now + TTL; row keys age out on their own TTL |
+| Profile read | reads `records.sqlite` directly; `from` and `to` over `timestamp` | `Indexer.Ensure` copies new seqs and mirrors trim and expiry into `index.sqlite` first |
 
 ## JVM probe watches and traces
 
-### Capture → recordstore
+The follower is a [probe](/recordstore/probes/): one exclusive writer per probe identity, draining the agent's ring by cursor and sealing the stream when stopped.
 
-The follower is a [probe](../probes/): one exclusive writer per probe identity, draining the agent's ring by cursor and sealing the stream when stopped.
-
-<div class="facet-diagram not-content" role="img" aria-label="ProbeFollower: keyed jvm_trace stream per probe generation in records.sqlite or kv">
-  <JVMProbesCapture client:load />
-</div>
+<Figure
+  name="recordstore-jvm-probes"
+  width={1200}
+  caption="A probe follower drains a diagnostics agent's ring into a keyed jvm_trace stream, one stream per probe generation."
+/>
 
 A call's id is unique only within one opening of a probe, so every stream holds one generation: a span mints a uuid stream, and serve's follower names it by the generation.
 
-### sqlite vs valkey
-
-<div class="facet-diagram not-content" role="img" aria-label="jvm_trace in each backend: sqlite compared with valkey">
-  <JVMProbesComparison client:load />
-</div>
+| | `records.sqlite` | valkey, kv |
+| --- | --- | --- |
+| Follower restart | the deterministic stream id reopens the same stream; `EXISTS (stream_id, id)` skips every replayed call | the same stream id; one `MGET` of the row keys skips every replayed call |
+| Open calls | the first row stored for an id wins, so an open row stored early would hide the real return | the same rule, which is why serve stopping stores no open calls |
+| Row size | args and return graphs are bounded per value, with no row cap | the same payload per `row/<id>` key; a row over the chunk cap refuses the append and caps the stream |
+| Expiry | the whole stream at `expires_at`; swept on the sweep interval | the whole stream: `meta` and the sets carry the expiry, row keys expire with it |
+| Profile read | reads `records.sqlite` directly, rows in seq order | `Indexer.Ensure` copies new seqs into `index.sqlite` before the read |
 
 Arthas watch and trace streams are not shown: they fold into one tracestore record in the cache, not a recordstore stream.

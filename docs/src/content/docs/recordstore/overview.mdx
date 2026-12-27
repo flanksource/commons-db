@@ -1,0 +1,90 @@
+---
+title: Recordstore guide
+description: Append-only record streams in github.com/flanksource/commons-db/recordstore, the backends that keep them, how readers follow them, and how they are served as profiles.
+sidebar:
+  label: Overview
+---
+
+import Figure from '../../../components/docs/Figure.astro';
+
+The `recordstore` packages keep **append-only record streams**: the rows a long capture produces, written as they arrive and read back by position. A report does not carry those rows inline. It points at them by stream and seq window. One `recordstore.Backend` interface runs over a kv store, a SQLite file, plain files, a DuckDB file or a replicated chunk log, and `recordresults` serves any of them as read-only profiles.
+
+| You need | Use | Page |
+| --- | --- | --- |
+| The model: streams, kinds, seqs, generations, keys, retention and sealing | `recordstore.Backend`, `Meta`, `Window` | [Concepts](/recordstore/concepts/) |
+| To declare a kind's columns, key and retention | `Schemas`, `KindSchema`, `KindOptions` | [Kinds and schemas](/recordstore/kinds/) |
+| To pick where streams live | the backend comparison | [Choosing a backend](/recordstore/backends/) |
+| Streams in memory or on a valkey server | `kv.New` | [Memory](/recordstore/backends/memory/), [Valkey and Redis](/recordstore/backends/valkey/) |
+| A durable local store that is its own query index | `sqlite.Open` | [SQLite](/recordstore/backends/sqlite/) |
+| Capped plain files, optionally sealed to compressed or columnar files | `ndjson.New` | [ndjson](/recordstore/backends/ndjson/), [Parquet](/recordstore/backends/parquet/) |
+| Several nodes writing the same streams into object storage | `chunklog.NewWriter` and `NewCompactor` | [Replicated chunk log](/recordstore/backends/chunklog/) |
+| A sqlite store that survives losing its disk | `sqlite.Replica` | [Litestream replication](/recordstore/backends/litestream/) |
+| The backend resolved from properties, or one backend per tenant | `ReadSettings`, `Settings.Resolve`, `Router` | [Settings and routing](/recordstore/settings/) |
+| Readers that wake as appends commit, or a sqlite index over any backend | `Notifier`, `Indexer` | [Following and indexing](/recordstore/following/) |
+| Several processes sharing one store | `owner.Open`, the spool | [Multiple processes](/recordstore/multi-process/) |
+| To drain a cursor-based external source into a stream | `probe.Manager` | [Probes](/recordstore/probes/) |
+| Streams served over HTTP as paged, filterable profiles | `recordresults.Open` | [Opening a result store](/recordresults/open/) |
+
+<Figure
+  name="recordstore-architecture"
+  width={1200}
+  caption="A capture appends through a Notifier to one backend. An Indexer mirrors that backend into a sqlite index, and recordresults serves the index as profiles. Settings and a Router choose the backend per caller."
+/>
+
+## How the pieces fit
+
+- **Backends.** A backend stores rows and the metadata that commits them. The `kv`, `sqlite` and `ndjson` backends are chosen by `Settings.Resolve`. The `duckdb` and `chunklog` backends are constructed by hand. Every backend passes the same [conformance suite](/recordstore/custom-backend/).
+- **Kinds.** A stream holds rows of one kind, declared once in a `Schemas` catalog that every backend resolves through. A kind sets its columns, an optional key that makes re-ingest idempotent, and a retention policy.
+- **Followers.** `recordstore.Notifier` wraps a backend and wakes readers as an append commits. `Wait` and `Tail` resume from a seq, and a generation check reports a recreated stream as `ErrNotFound`.
+- **Indexes.** `recordstore.Indexer` copies what a source gained since the last call into a derived sqlite index, by seq. A sqlite store needs none, because its file is its own index.
+- **Serving.** `recordresults` registers one read-only `sql` profile per result type over the index, addressed by a `stream` parameter, with paging, column filters, search, export, views and live follow.
+- **Writers.** One process writes a store at a time. `recordstore/owner` elects that process and carries other processes' writes to it over a spool, and `probe` admits one writer per cursor-based source.
+
+### Where a stream goes
+
+A capture appends rows to a backend through a `Notifier`. `recordresults.Open` picks the backend from settings, and a `Registry` serves each result type as a profile. When the rows live anywhere other than a local `records.sqlite`, an `Indexer` mirrors the stream into a derived `index.sqlite` before each read.
+
+`Settings.Resolve` uses an explicit `<prefix>.backend` as asked. Otherwise it picks kv wherever the caller has a kv store, and the caller's local fallback (sqlite or ndjson) where it has none.
+
+<Figure
+  name="recordstore-open"
+  width={1200}
+  caption="What recordresults.Open wires. A separate index is always derived, and it is never a file a route could also write, so one route's streams can never be read through another."
+/>
+
+## Guide map
+
+1. [Concepts](/recordstore/concepts/): streams, kinds, seqs and windows, generations, keys, retention, trimming, compaction, sealing, errors and batches.
+2. [Kinds and schemas](/recordstore/kinds/): `KindSchema`, dynamic kinds, indexes, the `Schemas` catalog and deriving columns from a struct.
+3. [Choosing a backend](/recordstore/backends/): what each backend stores, and the capabilities that differ.
+4. Backends: [Memory](/recordstore/backends/memory/), [Valkey and Redis](/recordstore/backends/valkey/), [SQLite](/recordstore/backends/sqlite/), [ndjson](/recordstore/backends/ndjson/), [Parquet](/recordstore/backends/parquet/), [DuckDB](/recordstore/backends/duckdb/), [Replicated chunk log](/recordstore/backends/chunklog/) and [Litestream replication](/recordstore/backends/litestream/).
+5. [Settings and routing](/recordstore/settings/): reading settings from properties, resolving the backend, a `Router` per tenant, and stream locks.
+6. [Following and indexing](/recordstore/following/): the `Notifier`, `Wait`, `Tail` and the `Indexer`.
+7. [Probes](/recordstore/probes/): draining cursor-based sources with one exclusive writer.
+8. [Multiple processes](/recordstore/multi-process/): the elected owner, the spool and the control socket.
+9. [Writing a backend](/recordstore/custom-backend/) and [Worked examples](/recordstore/examples/).
+10. Serving: [Opening a result store](/recordresults/open/), [Result types](/recordresults/result-types/), [Views](/recordresults/views/), [Serving over HTTP](/recordresults/serving/) and [Stream refs](/recordresults/stream-refs/).
+11. The SQLite handle underneath: [sqlite.DB](/sqlite/database/), [sqlitetable](/sqlite/sqlitetable/), [The sqlite record file](/sqlite/record-file/) and [Partitioned SQLite](/sqlite/partitions/).
+
+## Packages
+
+| Import path | Module | Contents |
+| --- | --- | --- |
+| `github.com/flanksource/commons-db/recordstore` | `recordstore` | `Backend`, `Schemas`, `Settings`, `Router`, `Notifier`, `Indexer`, `StreamLocks`, `AppendTyped` |
+| `…/recordstore/kv` | `recordstore` | the kv backend over a clicky `cache.Store` |
+| `…/recordstore/sqlite` | `recordstore` | the sqlite backend and `Replica` |
+| `…/recordstore/ndjson` | `recordstore` | the ndjson backend, `SealedCodec`, `RegisterSealed` |
+| `…/recordstore/chunklog` and its `fsstore`, `pollevents`, `pubsubevents`, `live`, `sqlitetier` and `engine` subpackages | `recordstore` | the replicated chunk log |
+| `…/recordstore/litestreams3` | `recordstore` | the Litestream S3 client built from an S3 connection |
+| `…/recordstore/spool`, `…/recordstore/owner` | `recordstore` | cross-process writes and the elected owner |
+| `…/recordstore/probe` | `recordstore` | cursor sources drained into streams |
+| `…/recordstore/ordered` | `recordstore` | read-only ordered pages over a sqlite or ndjson store |
+| `…/recordstore/compression` | `recordstore` | the gzip, zstd and zip formats sealed files use |
+| `…/recordstore/recordresults` | `recordstore` | result profiles served over streams |
+| `…/recordstore/recordstoretest` | `recordstore` | the backend conformance suite |
+| `…/recordstore/parquet` | `recordstore/parquet` | the parquet sealed and spool format, on arrow-go |
+| `…/recordstore/duckdb` and `…/recordstore/duckdb/parquet` | `recordstore/duckdb` | the DuckDB backend and the DuckDB parquet format, cgo |
+| `github.com/flanksource/commons-db/sqlite` | `commons-db` | the SQLite handle |
+| `github.com/flanksource/commons-db/db/sqlitetable` | `commons-db` | typed SQLite tables |
+
+How the modules are versioned and consumed is covered in [Consuming commons-db](/start/consuming/).

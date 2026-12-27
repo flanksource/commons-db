@@ -1,0 +1,101 @@
+---
+title: AWS
+description: The aws connection type, how its credentials are resolved from static keys, the SDK default chain or the ambient environment, and the optional role it assumes.
+sidebar:
+  label: AWS
+  order: 10
+---
+
+import Figure from '../../../../components/docs/Figure.astro';
+
+An `aws` connection holds the identity and region for AWS API calls. `AWSConnection.Client` returns a `cloudaws.Session`, an SDK-free client factory that signs requests with SigV4. S3, EKS, KMS and CloudWatch clients all come from this session, so [S3](/connections/types/s3/), [KMS](/connections/types/kms/) and the EKS form of [Kubernetes](/connections/types/kubernetes/) embed this struct.
+
+<Figure
+  name="connections-aws-auth"
+  width={1200}
+  caption="Base credentials come from the first source that applies: the connection's static keys, a registered SDK hook, then the built-in chain. An assumed role is layered over whichever base was chosen, and the session needs a region from the connection or the environment."
+/>
+
+## Fields
+
+| Field | YAML key | Meaning | Default |
+| --- | --- | --- | --- |
+| `ConnectionName` | `connection` | A stored record to fill the fields below from | none |
+| `AccessKey` | `accessKey` | The access key id, a literal or a reference | none, so the ambient chain is used |
+| `SecretKey` | `secretKey` | The secret access key | none |
+| `SessionToken` | `sessionToken` | A temporary credential's session token | none |
+| `AssumeRole` | `assumeRole` | The ARN of a role to assume with the base credentials | none |
+| `Region` | `region` | The region for requests and signing | `AWS_REGION`, then `AWS_DEFAULT_REGION`, then the hook's region |
+| `Endpoint` | `endpoint` | A service endpoint override, for example an S3-compatible server | the region's AWS endpoint |
+| `SkipTLSVerify` | `skipTLSVerify` | Skips TLS verification for the connection's HTTP clients | `false` |
+
+A stored record maps onto these fields: `username` is the access key, `password` the secret key, `url` the endpoint and `insecure_tls` the TLS setting. The properties `region`, `assumeRole` and `sessionToken` are read, and `profile` is stored but not read by `AWSConnection`.
+
+## Example
+
+A Connection resource under `spec.aws`:
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: prod-aws
+  namespace: acme
+spec:
+  aws:
+    region: eu-west-2
+    accessKey:
+      valueFrom:
+        secretKeyRef:
+          name: aws-credentials
+          key: access-key-id
+    secretKey:
+      valueFrom:
+        secretKeyRef:
+          name: aws-credentials
+          key: secret-access-key
+    assumeRole: arn:aws:iam::111122223333:role/reader
+```
+
+In Go, populate the connection, then open the session:
+
+```go
+aws := connection.AWSConnection{ConnectionName: "connection://acme/prod-aws"}
+if err := aws.Populate(ctx); err != nil {
+	return err
+}
+session, err := aws.Client(ctx)
+if err != nil {
+	return err
+}
+s3 := session.S3(cloudaws.S3Options{})
+```
+
+## Authentication
+
+1. **Static keys.** With an `accessKey`, the connection signs with `accessKey`, `secretKey` and `sessionToken` as given.
+2. **SDK hook.** With no access key and a hook registered by `awssdk.Install()`, the AWS SDK default chain resolves credentials: shared profiles, SSO and `credential_process`.
+3. **Built-in chain.** Otherwise the environment (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`), web identity (`AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`, as used by IRSA), container credentials (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` and `AWS_CONTAINER_CREDENTIALS_FULL_URI`) and EC2 instance metadata (IMDSv2) are tried.
+4. **Assume role.** With `assumeRole`, an STS `AssumeRole` call is signed with the base credentials. The session name is `commons-db-` plus a timestamp, and the result is cached.
+
+`awssdk` is a separate opt-in package, so binaries that do not need profiles or SSO do not link the AWS SDK:
+
+```go
+import "github.com/flanksource/commons-db/connection/awssdk"
+
+func main() {
+	awssdk.Install()
+}
+```
+
+## Used by
+
+The `cloudwatch` and `cloudwatchmetrics` profile providers run against `aws` connections. [S3](/connections/types/s3/) and [KMS](/connections/types/kms/) embed `AWSConnection`.
+
+## Gotchas
+
+- **No region fails.** `Client` returns `aws connection has no region: set region on the connection or AWS_REGION` when none of the sources names one.
+- **Profiles and SSO need `awssdk.Install()`.** Without it a failed built-in chain lists the sources it tried and says to import `connection/awssdk`.
+- **STS ignores `endpoint`.** The endpoint override applies to S3, SQS and CloudWatch only. An assumed role always calls the AWS STS endpoint.
+- **Populate first.** `Client` expects a hydrated connection. Call `Populate`, which resolves the key, secret and token references.
+- **Record keys always win.** When a record is named, its access key, secret key and TLS setting replace the caller's. Region, endpoint, role and session token are replaced only when the caller left them empty.

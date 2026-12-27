@@ -1,0 +1,51 @@
+---
+title: SQLite
+description: The sqlite connection type, a database file opened with the modernc driver, read through a sqlite:// URL or a file URI.
+sidebar:
+  label: SQLite
+  order: 25
+---
+
+A `sqlite` connection opens a SQLite database file through `SQLConnection` with the pure Go `modernc.org/sqlite` driver, the same engine the rest of commons-db uses. [SQL address building](/connections/types/sql/) covers the fields. SQLite has no host, port or credentials, so the `url` is the only address.
+
+## Fields
+
+The fields are those of [SQL](/connections/types/sql/#fields), with `type: sqlite`. Only `url` is used. SQLite has no typed field in a Connection resource, so declare it with the top-level fields.
+
+| Value | Meaning |
+| --- | --- |
+| `sqlite:///var/lib/acme/orders.db` | A path. The `sqlite://` prefix is removed and `file:` is added |
+| `sqlite://relative/orders.db` | A relative path, with the same rewriting |
+| `file:/var/lib/acme/orders.db?mode=ro` | A SQLite file URI, passed to the driver as given |
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: local-cache
+  namespace: acme
+spec:
+  type: sqlite
+  url:
+    value: file:/var/lib/acme/cache.db?mode=ro
+```
+
+An empty path after `sqlite://` fails with `sqlite connection path is required`.
+
+## Authentication
+
+None. The file's permissions decide who can read it, and the `mode=ro` parameter opens it read-only.
+
+## Reading the target
+
+`Target()` returns an `SQLTarget` whose `Database` is the file path, with any `file:` prefix and query removed.
+
+## Used by
+
+The `sqlite` and `sql` profile providers run against `sqlite` connections. `ProbeModel` pings the file.
+
+## Gotchas
+
+- **No host form.** A record with `host` and `database` properties and no `url` fails address building.
+- **No database switching.** `UseDatabase` fails with `sqlite snapshots do not support database switching`.
+- **Open modes.** The file is created when it does not exist unless the URI says `mode=ro` or `mode=rw`. Use `mode=ro` for a database you only read.
