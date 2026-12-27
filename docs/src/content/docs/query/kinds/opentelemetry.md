@@ -10,7 +10,7 @@ The `opentelemetry` kind reads span documents from an OpenSearch index and norma
 
 ## Connection
 
-An [`opentelemetry`](/connections/types/opentelemetry/) connection that names a nested [`opensearch`](/connections/types/opensearch/) connection holding the spans, or an `opensearch` connection itself. A connection is required, and a missing one fails with `opentelemetry connection is required`.
+An [`opentelemetry`](/connections/types/opentelemetry/) connection that names a nested [`opensearch`](/connections/types/opensearch/) connection holding the spans, or an `opensearch` or `elasticsearch` connection itself. A connection is required, and a missing one fails with `opentelemetry connection is required`.
 
 An option is resolved from the request's `provider.options` first, then from the `opentelemetry` connection's properties, then from the nested OpenSearch connection's. The properties are `index`, `format`, `span_layout`, `paging_mode` and `paging_threshold`, and the paging properties are read from the nested connection. A connection whose `format` is not `flat` or `jaeger` fails with an error that names the connection.
 

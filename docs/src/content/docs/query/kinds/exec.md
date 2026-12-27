@@ -10,7 +10,7 @@ The `exec` kind runs a command and turns its JSON standard output into rows. The
 
 ## Connection
 
-None. The profile names the command in its options. The `query` is not used.
+Optional, and the `query` is not used. The profile names the command in its options. An `aws` connection's credentials are written for the AWS CLI and SDKs. With `options.connectionEnv`, the username and password of any connection are set in the variables it names. Any other connection is refused.
 
 ## Enabling it
 
@@ -28,6 +28,7 @@ A server that accepts inline profiles should enable it only when it trusts every
 | Command | `options.command` | Required. The executable, resolved on `PATH`. Never run through a shell |
 | Args | `options.args` | The arguments, passed as argv |
 | Env | `options.env` | Variables set for the command |
+| Connection env | `options.connectionEnv` | `username` and `password`: the variables the connection's credentials are set in |
 | Passthrough env | `options.passthroughEnv` | Names of host variables handed to the command. The rest of the host environment is withheld |
 | Dir | `options.dir` | The working directory. Empty runs in a fresh temporary directory that is removed afterwards |
 | Format | `options.format` | How stdout is read: `json` (exactly one value), `ndjson` (one object per line) or `auto` (one or more values, the default). Any other value is refused |

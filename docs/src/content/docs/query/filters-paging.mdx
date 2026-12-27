@@ -43,7 +43,7 @@ On a SQL profile a filter applies to the query's result columns, because the eng
 
 | Kind | Control | Value grammar |
 | --- | --- | --- |
-| `terms` (default) | A value picker | Comma-joined values, a leading `!` excludes. Exact and case-sensitive |
+| `terms` (default) | A value picker | Comma-joined values, a leading `!` excludes. Exact and case-sensitive, except that an OpenSearch text field with no keyword subfield is matched as a phrase |
 | `match` | A value picker | The same list, matched case-insensitively, with `*` at an edge for prefix, suffix or substring |
 | `exact` | Typed | Same grammar as `terms`, never offered as a list. Used for identifiers |
 | `text` | Typed | A substring. Never inferred |

@@ -87,7 +87,7 @@ The top-level `search` is for `opensearch` and `opentelemetry` only. It uses can
 | Capability | Support |
 | --- | --- |
 | Column filters | Yes. Compiled into the search body, with nested-field and tag-list support |
-| Filter value lookup | Yes, from an aggregation. A cardinality-based total is an estimate, not exact |
+| Filter value lookup | Yes, from an aggregation. A text field with no keyword subfield offers none. A cardinality-based total is an estimate, not exact |
 | Requested sort | Yes. The order is rendered into the body's own `sort` |
 | Paging | Offset by `from` and `size`, and cursor by `search_after` or a backend cursor |
 | Array filters | Yes, over native multi-valued fields |

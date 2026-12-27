@@ -38,12 +38,11 @@ Use it when a stream has more than one writer, or when rows should outlive the n
 | | `FlushInterval`, `FlushBytes` | how often unshipped rows ship, and the size at which an interim chunk ships early |
 | | `LocalRetention` | trims rows from `Local` once shipped and older than this; zero keeps them |
 | | `Events` | a `Publisher` told when a chunk is added |
-| `CompactorOptions` | `Store`, `Prefix`, `Node` | the shared store and this compactor's identity |
+| `CompactorOptions` | `Store`, `Prefix`, `Node` | the shared store, which must be able to create an object only if it is absent, and this compactor's identity |
 | | `Tiers` | the sequencing tier first, then merge tiers; see [Compacting](#compacting) |
 | | `Expire` | deletes ranges committed longer ago than this, after recording a floor |
 | | `Lease`, `LeaseKey` | the lease only one compactor holds |
-| | `Fencing` | `chunklog.LeaseOnly` trusts the lease alone, for stores that cannot create only-if-absent |
-| | `Interval`, `OrphanAge` | how often a pass runs, and when an uncommitted tier chunk is deleted |
+| | `Interval` | how often a pass runs |
 | | `Hooks`, `Events` | passes run after each stream is compacted, such as `sqlitetier`'s, and the `Publisher` |
 | `ReaderOptions` | `Store`, `Prefix` | the shared store to read |
 | | `Events`, `PollInterval` | a `Subscriber` that wakes tails, and the poll that backs it |

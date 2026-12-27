@@ -45,7 +45,7 @@ api, err := prom.NewClient(ctx)
 
 ## Authentication
 
-`NewClient` passes `HTTPConnection.Transport()` to the Prometheus client, so each request is authenticated and uses the TLS settings exactly as an [HTTP](/connections/types/http/#authentication) connection does: basic, then bearer, then OAuth.
+`NewClient` passes `HTTPConnection.TransportContext(ctx)` to the Prometheus client, so each request is authenticated and uses the TLS settings exactly as an [HTTP](/connections/types/http/#authentication) connection does: basic, then bearer, then OAuth.
 
 ## Used by
 

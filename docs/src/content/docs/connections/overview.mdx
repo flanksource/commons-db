@@ -89,7 +89,7 @@ ClickHouse, SQLite and OpenTelemetry have no typed field. A resource for them us
 
 ## Types without their own page
 
-These connection types are declared in `models/connections.go` and have no connection-package implementation of their own. Where something in the repository does use them, the table names it.
+These connection types are declared in `models/connections.go` and have no connection-package implementation of their own. Where something in the repository does use them, the table names it. An executable named `connection-<type>`, in `CONNECTION_PLUGINS_DIR` or on `$PATH`, adds a type of its own.
 
 | Type | Where it is used |
 | --- | --- |

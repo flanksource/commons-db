@@ -63,10 +63,10 @@ A **query kind** is a provider registered under a name, such as `postgres`, `pro
 | `gcpcloudlogging`, `bigquery` | [`google_cloud`](/connections/types/google-cloud/) | offset over the buffered result | no | no | no |
 | `azureloganalytics` | [`azure`](/connections/types/azure/) | offset over the buffered result | no | no | no |
 | `opensearch` | [`opensearch`](/connections/types/opensearch/) | offset and cursor | yes | yes | yes, by polling |
-| `opentelemetry` | [`opentelemetry`](/connections/types/opentelemetry/) or [`opensearch`](/connections/types/opensearch/) | offset and cursor | yes | yes | no |
+| `opentelemetry` | [`opentelemetry`](/connections/types/opentelemetry/), [`opensearch`](/connections/types/opensearch/) or `elasticsearch` | offset and cursor | yes | yes | no |
 | `jaeger` | `jaeger`, an [`http`](/connections/types/http/) connection to the Jaeger query service | offset over the buffered result | no | no | no |
 | `http` | [`http`](/connections/types/http/) | offset over the buffered result | no | no | no |
-| `exec` | none | offset; the `ndjson` format pages natively | no | no | no |
+| `exec` | optional: [`aws`](/connections/types/aws/), or any type with `connectionEnv` | offset; the `ndjson` format pages natively | no | no | no |
 
 A kind that pages over the buffered result runs its query in full for each page request, which is correct and costs the whole read per page. A provider that does not apply a requested sort cannot offer a sort control, so a profile with one of those kinds shows its rows in the order the source returned them.
 

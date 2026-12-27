@@ -24,6 +24,7 @@ Resolution answers two questions. Which record does a string such as `connection
 | --- | --- |
 | `connection://orders` | The connection named `orders`. Names are unique in the table, so the namespace is not inherited from the caller. |
 | `connection://acme/orders` | The connection `orders` in namespace `acme`. |
+| `connection://<plugin type>/<name>` | A connection from a `connection-<type>` plugin, when the host loads plugins. A stored connection with the same reference is an error. |
 | A UUID | The record with that id. |
 | `connection://postgres/acme/orders` | Deprecated. The first segment is a type. A warning is logged when it matches. |
 | A bare name such as `orders` | The context's resolver gets the first say. When it has no such connection, the string is parsed as a URL. |
@@ -155,7 +156,7 @@ The host service in `cmd/query/connections` lists the storage layer and source p
 
 Paths refer to the server's filesystem. Changing the destination moves the definition, keeps its id, keeps credentials left blank in the edit, and removes the previous entry after the destination is saved. A conflicting destination or a read-only source is rejected. The host advertises its destinations at `GET /api/v1/connections/storage`, which also carries the default layer and the key status. Create and update requests carry `layer: "db"`, `"global"`, `"app"` or `"cwd"`.
 
-The `connections` command in `cmd/query/connections/cli` exposes the same choice as `--layer`, and a host embeds it under its own binary name. It has `add <type>`, `list`, `edit <reference>` and per-reference verbs, and reads the `--source` flag to choose between files and the database.
+The `connections` command in `cmd/query/connections/cli` exposes the same choice as `--layer`, and a host embeds it under its own binary name. It has `add <type>`, `list`, `edit <reference>`, `plugins` and per-reference verbs, and reads the `--source` flag to choose between files and the database.
 
 ```bash
 gavel connections add http --name example --url https://example.com --layer app
