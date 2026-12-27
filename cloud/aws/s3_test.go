@@ -167,10 +167,14 @@ var _ = Describe("S3", func() {
 		}
 		put(nil)
 		put(map[string]string{cloudaws.ServiceS3: "http://s3.example.com"})
+		put(map[string]string{cloudaws.ServiceS3: "https://bucket.vpce-1.s3." + testRegion + ".vpce.amazonaws.com"})
+		put(map[string]string{cloudaws.ServiceS3: "https://s3.notamazonaws.com"})
 		Expect(sent[0].URL.Host).To(Equal("bkt.s3." + testRegion + ".amazonaws.com"))
 		Expect(sent[0].Header).To(HaveKey("X-Amz-Checksum-Sha256"))
 		Expect(sent[1].URL.Host).To(Equal("bkt.s3.example.com"))
 		Expect(sent[1].Header).NotTo(HaveKey("X-Amz-Checksum-Sha256"))
+		Expect(sent[2].Header).To(HaveKey("X-Amz-Checksum-Sha256"))
+		Expect(sent[3].Header).NotTo(HaveKey("X-Amz-Checksum-Sha256"))
 	})
 
 	It("lists buckets and heads a bucket", func(ctx SpecContext) {

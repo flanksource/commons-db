@@ -150,6 +150,23 @@ var _ = Describe("Workload identity", func() {
 		Expect(own.CheckRedirect).To(BeNil())
 	})
 
+	It("limits the time of any client of the caller", func(ctx SpecContext) {
+		var deadline bool
+		own := &http.Client{Timeout: -1, Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+			_, deadline = r.Context().Deadline()
+			return nil, errors.New("stop")
+		})}
+		for _, client := range []*http.Client{own, nil} {
+			source, err := gcp.WorkloadIdentityTokenSource(context.WithValue(ctx, oauth2.HTTPClient, client), setup())
+			Expect(err).NotTo(HaveOccurred())
+			if client != nil {
+				_, err = source.Token()
+				Expect(err).To(HaveOccurred())
+				Expect(deadline).To(BeTrue())
+			}
+		}
+	})
+
 	It("takes the token nowhere else", func(ctx SpecContext) {
 		elsewhere := newFakeAPI(func(w http.ResponseWriter, _ *http.Request, _ []byte) { writeJSON(w, 200, `{}`) })
 		DeferCleanup(elsewhere.Close)

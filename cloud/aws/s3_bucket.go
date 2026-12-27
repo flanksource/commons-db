@@ -20,7 +20,8 @@ type CreateBucketOptions struct {
 	ObjectLock bool
 }
 
-// CreateBucket creates a bucket in the session region.
+// CreateBucket creates a bucket in the session region. In us-east-1, creating one
+// that the account has resets its ACL. An error can mean that it was created.
 func (c *S3) CreateBucket(ctx context.Context, bucket string, options CreateBucketOptions) error {
 	base, path := c.target(bucket, "")
 	op := call{Operation: "CreateBucket", Method: http.MethodPut, BaseURL: base, Path: path, Header: map[string]string{}}
@@ -30,7 +31,7 @@ func (c *S3) CreateBucket(ctx context.Context, bucket string, options CreateBuck
 	if options.ObjectLock {
 		op.Header["x-amz-bucket-object-lock-enabled"] = "true"
 	}
-	return c.svc.do(ctx, op, nil, nil)
+	return c.once.do(ctx, op, nil, nil)
 }
 
 // checksumHeader has the SHA-256 of a body. S3 refuses what can be locked, or
@@ -250,7 +251,8 @@ type publicAccessBlock struct {
 }
 
 // BlockPublicAccess keeps the public out of a bucket, whatever its policy and ACLs
-// say. Another account that the policy names is not the public.
+// say. Another account that the policy names is not the public, but gets nothing
+// while the policy also lets the public in.
 func (c *S3) BlockPublicAccess(ctx context.Context, bucket string) error {
 	return c.putSetting(ctx, "PutPublicAccessBlock", subresource{S3ObjectRef{Bucket: bucket}, "publicAccessBlock"},
 		publicAccessBlock{Namespace: s3Namespace, BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true})

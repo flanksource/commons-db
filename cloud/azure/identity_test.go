@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -44,7 +45,7 @@ var _ = Describe("Metadata", func() {
 			case "/metadata/instance/compute":
 				_, _ = io.WriteString(w, `{"resourceId":"/subscriptions/s/x","vmId":"v","name":"broker","subscriptionId":"s","resourceGroupName":"g","location":"westeurope","zone":"1","customData":"secret"}`)
 			case "/metadata/instance/network":
-				_, _ = io.WriteString(w, `{"interface":[{"ipv4":{"ipAddress":[{"privateIpAddress":"10.0.0.4","publicIpAddress":""}],"subnet":[{"address":"10.0.0.0","prefix":"24"}]},"macAddress":"0011AAFFBB22"}]}`)
+				_, _ = io.WriteString(w, `{"interface":[{"ipv4":{"ipAddress":[{"privateIpAddress":"10.0.0.4","publicIpAddress":""}],"subnet":[{"address":"10.0.0.0","prefix":"24"}]},"ipv6":{"ipAddress":[{"privateIpAddress":"fd00::4"}]},"macAddress":"0011AAFFBB22"}]}`)
 			default:
 				_, _ = io.WriteString(w, `{"encoding":"pkcs7","signature":"MII`+r.URL.Query().Get("nonce")+`"}`)
 			}
@@ -57,7 +58,7 @@ var _ = Describe("Metadata", func() {
 
 	It("says what and where the machine is", func(ctx SpecContext) {
 		Expect(metadata.Instance(ctx)).To(Equal(&azure.Instance{ID: "/subscriptions/s/x", VMID: "v", Name: "broker", SubscriptionID: "s", ResourceGroup: "g", Location: "westeurope", Zone: "1",
-			Interfaces: []azure.NetworkInterface{{MAC: "0011AAFFBB22", PrivateIPs: []string{"10.0.0.4"}, Subnets: []string{"10.0.0.0/24"}}}}))
+			Interfaces: []azure.NetworkInterface{{MAC: "0011AAFFBB22", PrivateIPs: []string{"10.0.0.4", "fd00::4"}, Subnets: []string{"10.0.0.0/24"}}}}))
 		Expect(asked).To(Equal([]string{"/metadata/instance/compute", "/metadata/instance/network"}))
 	})
 
@@ -188,6 +189,12 @@ var _ = Describe("Networks and vaults", func() {
 		answers["GET "+network] = `{"id":"` + network + `","properties":{}}`
 		Expect(client.CreateVirtualNetwork(ctx, main)).To(Equal(network))
 		Expect(bodies).To(Equal([]map[string]any{{"location": "westeurope", "properties": map[string]any{"addressSpace": map[string]any{"addressPrefixes": []any{"10.0.0.0/16"}}}}}))
+	})
+
+	It("returns an ID that a role can be given on, also when Azure leaves it out", func(ctx SpecContext) {
+		id := strings.Replace(network, "/g/", "/équipe/", 1)
+		answers["PUT "+id] = `{"properties":{"provisioningState":"Succeeded"}}`
+		Expect(client.CreateVirtualNetwork(ctx, azure.VirtualNetwork{ResourceRef: azure.ResourceRef{ResourceGroup: "équipe", Name: "main"}, Location: "westeurope", CIDRs: []string{"10.0.0.0/16"}})).To(Equal(id))
 	})
 
 	It("waits until a resource is there, and says when it does not come", func(ctx SpecContext) {

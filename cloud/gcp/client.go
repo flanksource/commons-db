@@ -62,8 +62,8 @@ func newAPI(opts Options, defaultRoot, versionPath string) (*api, error) {
 	return &api{http: client, base: base}, nil
 }
 
-// newInstallAPI is newAPI for what sets a project up, where a token is worth more
-// than an emulator on another machine.
+// newInstallAPI is newAPI for keys and for what sets a project up, where a token is
+// worth more than an emulator on another machine.
 func newInstallAPI(opts Options, defaultRoot, versionPath string) (*api, error) {
 	if opts.TokenSource != nil && opts.Endpoint != "" && !endpoint.Secure(opts.Endpoint) {
 		return nil, fmt.Errorf("gcp: invalid endpoint %q: want an https URL", endpoint.Redact(opts.Endpoint))

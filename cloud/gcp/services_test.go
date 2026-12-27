@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -95,6 +96,19 @@ var _ = Describe("KMS client", func() {
 		Expect(jsonBody(requests[1])["ciphertext"]).To(Equal(base64.StdEncoding.EncodeToString([]byte("sealed"))))
 		Expect(requests[0].Header.Get("Authorization")).To(Equal("Bearer " + testToken))
 		Expect(requests[0].Header.Get("Content-Type")).To(Equal("application/json"))
+	})
+
+	It("sends a secret nowhere else", func(ctx SpecContext) {
+		api = newFakeAPI(func(w http.ResponseWriter, _ *http.Request, _ []byte) { writeJSON(w, 200, `{}`) })
+		redirecting := httptest.NewServer(http.RedirectHandler(api.URL, http.StatusTemporaryRedirect))
+		DeferCleanup(redirecting.Close)
+		client, err := gcp.NewKMSClient(gcp.Options{Endpoint: redirecting.URL, TokenSource: staticToken(testToken)})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = client.Encrypt(ctx, key, []byte("secret"))
+		Expect(err).To(HaveOccurred())
+		Expect(api.Requests()).To(BeEmpty())
+		_, err = gcp.NewKMSClient(gcp.Options{Endpoint: "http://kms.example.com", TokenSource: staticToken(testToken)})
+		Expect(err).To(MatchError(ContainSubstring("want an https URL")))
 	})
 
 	It("rejects an empty key name before calling the API", func() {

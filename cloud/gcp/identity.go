@@ -84,9 +84,9 @@ func WorkloadIdentityTokenSource(ctx context.Context, options WorkloadIdentityOp
 		config.ServiceAccountImpersonationLifetimeSeconds = int(options.Lifetime.Seconds())
 	}
 	client := http.Client{Timeout: exchangeTimeout}
-	if own, ok := ctx.Value(oauth2.HTTPClient).(*http.Client); ok {
+	if own, ok := ctx.Value(oauth2.HTTPClient).(*http.Client); ok && own != nil {
 		client = *own
-		if client.Timeout == 0 || client.Timeout > exchangeTimeout {
+		if client.Timeout <= 0 || client.Timeout > exchangeTimeout {
 			client.Timeout = exchangeTimeout
 		}
 	}

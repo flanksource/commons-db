@@ -19,7 +19,8 @@ const ec2APIVersion = "2016-11-15"
 // instances reach their metadata.
 type EC2 struct {
 	svc *service
-	// creating is for what would be there twice if it were repeated.
+	// creating is for what would be there twice if it were repeated, or would undo
+	// what somebody did since the first.
 	creating *service
 }
 
@@ -53,23 +54,24 @@ func (c *EC2) RequireIMDSv2(ctx context.Context, instanceID string, hopLimit int
 		return "", err
 	}
 	// The other settings are only sure to be taken along with enabled, which must not
-	// turn on what somebody turned off.
+	// turn on what somebody turned off. EC2 cannot make sure of that by itself: who
+	// turns it off between these two calls has to do it again.
 	var there struct {
 		Endpoints []string `xml:"reservationSet>item>instancesSet>item>metadataOptions>httpEndpoint"`
 	}
 	if err := c.query(ctx, "DescribeInstances", url.Values{"InstanceId.1": {instanceID}}, &there); err != nil {
 		return "", err
 	}
-	if len(there.Endpoints) != 1 {
-		return "", fmt.Errorf("aws ec2: DescribeInstances does not say whether %s has metadata", instanceID)
-	}
-	if there.Endpoints[0] == IMDSDisabled {
+	switch {
+	case slices.Equal(there.Endpoints, []string{IMDSDisabled}):
 		return IMDSDisabled, nil
+	case !slices.Equal(there.Endpoints, []string{"enabled"}):
+		return "", fmt.Errorf("aws ec2: DescribeInstances does not say whether %s has metadata, but %q", instanceID, there.Endpoints)
 	}
 	var out struct {
 		State string `xml:"instanceMetadataOptions>state"`
 	}
-	err := c.query(ctx, "ModifyInstanceMetadataOptions", url.Values{"InstanceId": {instanceID}, "HttpEndpoint": {"enabled"},
+	err := c.create(ctx, "ModifyInstanceMetadataOptions", url.Values{"InstanceId": {instanceID}, "HttpEndpoint": {"enabled"},
 		"HttpTokens": {"required"}, "HttpPutResponseHopLimit": {fmt.Sprint(hopLimit)}}, &out)
 	if err == nil && out.State != IMDSApplied && out.State != IMDSPending {
 		err = fmt.Errorf("aws ec2: requiring IMDSv2 on %s was accepted, with the unknown state %q", instanceID, out.State)
@@ -332,7 +334,7 @@ func (r Rule) validPorts() error {
 		return fmt.Errorf("aws ec2: a rule needs the name of protocol %s, not its number", r.Protocol)
 	default:
 		// EC2 opens every port of these, whatever the ports say.
-		valid = err == nil && number >= -1 && number <= 255 && r.FromPort == 0 && r.ToPort == 0
+		valid = err == nil && strconv.Itoa(number) == r.Protocol && number >= -1 && number <= 255 && r.FromPort == 0 && r.ToPort == 0
 	}
 	if !valid {
 		return fmt.Errorf("aws ec2: invalid protocol %q with ports %d to %d in a rule", r.Protocol, r.FromPort, r.ToPort)
@@ -344,22 +346,31 @@ func (r Rule) params(groupID string) (url.Values, error) {
 	if r.Protocol == "" || len(r.CIDRs)+len(r.SecurityGroupIDs) == 0 {
 		return nil, fmt.Errorf("aws ec2: a rule needs a protocol and another side, got %+v", r)
 	}
-	params := url.Values{"GroupId": {groupID}, "IpPermissions.1.IpProtocol": {r.Protocol}}
+	params := url.Values{"GroupId": {groupID}}
 	if err := r.validPorts(); err != nil {
 		return nil, err
 	}
-	if r.hasPorts() {
-		params.Set("IpPermissions.1.FromPort", fmt.Sprint(r.FromPort))
-		params.Set("IpPermissions.1.ToPort", fmt.Sprint(r.ToPort))
+	permission := 0
+	next := func() {
+		permission++
+		prefix := fmt.Sprintf("IpPermissions.%d.", permission)
+		params.Set(prefix+"IpProtocol", r.Protocol)
+		if r.hasPorts() {
+			params.Set(prefix+"FromPort", fmt.Sprint(r.FromPort))
+			params.Set(prefix+"ToPort", fmt.Sprint(r.ToPort))
+		}
 	}
 	counts := map[string]int{}
 	add := func(list, field, value string) {
 		counts[list]++
-		prefix := fmt.Sprintf("IpPermissions.1.%s.%d.", list, counts[list])
+		prefix := fmt.Sprintf("IpPermissions.%d.%s.%d.", permission, list, counts[list])
 		params.Set(prefix+field, value)
 		if r.Description != "" {
 			params.Set(prefix+"Description", r.Description)
 		}
+	}
+	if len(r.CIDRs) > 0 {
+		next()
 	}
 	for _, cidr := range r.CIDRs {
 		prefix, err := netip.ParsePrefix(cidr)
@@ -371,6 +382,9 @@ func (r Rule) params(groupID string) (url.Values, error) {
 		default:
 			add("Ipv6Ranges", "CidrIpv6", cidr)
 		}
+	}
+	if len(r.SecurityGroupIDs) > 0 {
+		next()
 	}
 	for _, id := range r.SecurityGroupIDs {
 		add("Groups", "GroupId", id)

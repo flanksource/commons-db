@@ -111,6 +111,11 @@ func (m *Metadata) Instance(ctx context.Context) (*Instance, error) {
 				} `json:"ipAddress"`
 				Subnets []struct{ Address, Prefix string } `json:"subnet"`
 			} `json:"ipv4"`
+			IPv6 struct {
+				Addresses []struct {
+					Private string `json:"privateIpAddress"`
+				} `json:"ipAddress"`
+			} `json:"ipv6"`
 		} `json:"interface"`
 	}
 	if err := m.get(ctx, "/metadata/instance/network", url.Values{}, &network); err != nil {
@@ -123,6 +128,9 @@ func (m *Metadata) Instance(ctx context.Context) (*Instance, error) {
 			if address.Public != "" {
 				made.PublicIPs = append(made.PublicIPs, address.Public)
 			}
+		}
+		for _, address := range found.IPv6.Addresses {
+			made.PrivateIPs = append(made.PrivateIPs, address.Private)
 		}
 		for _, subnet := range found.IPv4.Subnets {
 			made.Subnets = append(made.Subnets, subnet.Address+"/"+subnet.Prefix)

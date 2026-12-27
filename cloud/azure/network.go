@@ -1,7 +1,6 @@
 package azure
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -51,7 +50,10 @@ func (c *ResourceManagerClient) await(ctx context.Context, id, version string, o
 		switch out.Properties.State {
 		// A resource that says nothing was there at once.
 		case "Succeeded", "":
-			return cmp.Or(out.ID, id), nil
+			if out.ID != "" {
+				return out.ID, nil
+			}
+			return url.PathUnescape(id)
 		case "Failed", "Canceled":
 			return "", fmt.Errorf("azure: %s: provisioning ended as %s", id, out.Properties.State)
 		}

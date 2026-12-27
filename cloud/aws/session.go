@@ -139,12 +139,14 @@ func (s *Session) serviceURL(name, host string) string {
 	if s.endpoint != "" && endpointScoped[name] {
 		return s.endpoint
 	}
-	return s.awsURL(host)
+	return fmt.Sprintf("https://%s.%s.%s", host, s.options.Region, s.dnsSuffix())
 }
 
-// awsURL is where AWS itself has a service.
-func (s *Session) awsURL(host string) string {
-	return fmt.Sprintf("https://%s.%s.%s", host, s.options.Region, s.dnsSuffix())
+// isAWS is whether a service is that of AWS itself, also at another of its
+// addresses, such as a VPC endpoint.
+func (s *Session) isAWS(name string) bool {
+	address, err := url.Parse(s.serviceURL(name, name))
+	return err == nil && strings.HasSuffix(address.Hostname(), "."+s.dnsSuffix())
 }
 
 // service is one signed HTTP client plus the identity used in errors.

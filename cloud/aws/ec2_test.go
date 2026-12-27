@@ -67,6 +67,26 @@ var _ = Describe("EC2", func() {
 		Expect(err).To(MatchError(ContainSubstring("unknown state")))
 	})
 
+	It("turns metadata on for no instance", func(ctx SpecContext) {
+		answers["DescribeInstances"] = `<reservationSet><item><instancesSet><item><metadataOptions><httpEndpoint></httpEndpoint></metadataOptions></item></instancesSet></item></reservationSet>`
+		_, err := client.RequireIMDSv2(ctx, "i-1", 1)
+		Expect(err).To(HaveOccurred())
+		Expect(asked).To(HaveLen(1))
+
+		changes := 0
+		session, _ := fakeAWS(func(w http.ResponseWriter, r *http.Request) {
+			if readForm(r).Get("Action") == "DescribeInstances" {
+				_, _ = w.Write([]byte(`<R><reservationSet><item><instancesSet><item><metadataOptions><httpEndpoint>enabled</httpEndpoint></metadataOptions></item></instancesSet></item></reservationSet></R>`))
+				return
+			}
+			changes++
+			w.WriteHeader(http.StatusInternalServerError)
+		})
+		_, err = session.EC2().RequireIMDSv2(ctx, "i-1", 1)
+		Expect(err).To(HaveOccurred())
+		Expect(changes).To(Equal(1), "somebody can have turned it off since the first")
+	})
+
 	It("creates a VPC with a subnet, tagged from the start", func(ctx SpecContext) {
 		tags := cloudaws.Tags{{Key: "Name", Value: "telltale"}}
 		answers["CreateVpc"] = `<vpc><vpcId>vpc-1</vpcId><state>pending</state><cidrBlock>10.0.0.0/16</cidrBlock><tagSet><item><key>Name</key><value>telltale</value></item></tagSet></vpc>`
@@ -120,7 +140,8 @@ var _ = Describe("EC2", func() {
 			{"Action": {"AuthorizeSecurityGroupIngress"}, "Version": version, "GroupId": {"sg-1"}, "IpPermissions.1.IpProtocol": {"tcp"}, "IpPermissions.1.FromPort": {"443"}, "IpPermissions.1.ToPort": {"443"},
 				"IpPermissions.1.IpRanges.1.CidrIp": {"10.0.0.0/16"}, "IpPermissions.1.IpRanges.1.Description": {"HTTPS"},
 				"IpPermissions.1.Ipv6Ranges.1.CidrIpv6": {"fd00::/8"}, "IpPermissions.1.Ipv6Ranges.1.Description": {"HTTPS"},
-				"IpPermissions.1.Groups.1.GroupId": {"sg-2"}, "IpPermissions.1.Groups.1.Description": {"HTTPS"}},
+				"IpPermissions.2.IpProtocol": {"tcp"}, "IpPermissions.2.FromPort": {"443"}, "IpPermissions.2.ToPort": {"443"},
+				"IpPermissions.2.Groups.1.GroupId": {"sg-2"}, "IpPermissions.2.Groups.1.Description": {"HTTPS"}},
 			{"Action": {"RevokeSecurityGroupEgress"}, "Version": version, "GroupId": {"sg-1"}, "IpPermissions.1.IpProtocol": {"-1"}, "IpPermissions.1.IpRanges.1.CidrIp": {"0.0.0.0/0"}},
 		}))
 	})
@@ -136,6 +157,7 @@ var _ = Describe("EC2", func() {
 		Entry("ports the wrong way round", cloudaws.Rule{Protocol: "tcp", FromPort: 443, ToPort: 80, CIDRs: []string{"10.0.0.0/8"}}),
 		Entry("every ICMP type, but one code", cloudaws.Rule{Protocol: "icmp", FromPort: -1, ToPort: 0, CIDRs: []string{"10.0.0.0/8"}}),
 		Entry("the number of a protocol that has ports", cloudaws.Rule{Protocol: "6", CIDRs: []string{"10.0.0.0/8"}}),
+		Entry("the number of one, written otherwise", cloudaws.Rule{Protocol: "06", CIDRs: []string{"10.0.0.0/8"}}),
 		Entry("no protocol at all", cloudaws.Rule{Protocol: "sctp", CIDRs: []string{"10.0.0.0/8"}}),
 		Entry("no CIDR", cloudaws.Rule{Protocol: "tcp", CIDRs: []string{"10.0.0.1"}}),
 	)

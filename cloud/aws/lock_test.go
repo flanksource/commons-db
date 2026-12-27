@@ -66,6 +66,16 @@ var _ = Describe("S3 write once, read many", func() {
 		}))
 	})
 
+	It("does not create a bucket twice, which resets its ACL", func(ctx SpecContext) {
+		tries := 0
+		session, _ := fakeAWS(func(w http.ResponseWriter, _ *http.Request) {
+			tries++
+			w.WriteHeader(http.StatusInternalServerError)
+		})
+		Expect(session.S3(cloudaws.S3Options{PathStyle: true}).CreateBucket(ctx, "audit", cloudaws.CreateBucketOptions{})).NotTo(Succeed())
+		Expect(tries).To(Equal(1))
+	})
+
 	It("does not turn Object Lock on, which cannot be undone", func(ctx SpecContext) {
 		status, answer = http.StatusNotFound, `<Error><Code>ObjectLockConfigurationNotFoundError</Code></Error>`
 		err := client.SetDefaultRetention(ctx, "audit", cloudaws.DefaultRetention{Mode: cloudaws.LockGovernance, Days: 1})

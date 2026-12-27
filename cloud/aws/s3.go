@@ -177,7 +177,7 @@ type PutObjectOptions struct {
 	// bucket must have ObjectLock.
 	Retention *Retention
 	LegalHold bool
-	// Checksum sends one to an endpoint override too, for a bucket with a default
+	// Checksum sends one to a server that is not AWS too, for a bucket with a default
 	// retention. AWS and locked objects always get one, and not every other server
 	// knows it.
 	Checksum bool
@@ -202,7 +202,7 @@ func (c *S3) PutObject(ctx context.Context, ref S3ObjectRef, body io.Reader, opt
 	}
 	// S3 refuses an upload without it when the bucket has a default retention, which
 	// is not known here.
-	if options.Checksum || len(op.Header) > 0 || c.session.serviceURL(ServiceS3, "") == c.session.awsURL("") {
+	if options.Checksum || len(op.Header) > 0 || c.session.isAWS(ServiceS3) {
 		op.Header[checksumHeader], op.Header[checksumAlgorithmHeader] = checksum(data), "SHA256"
 	}
 	if !options.IfAbsent {
