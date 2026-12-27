@@ -46,14 +46,22 @@ var _ = Describe("APIClient", func() {
 		Expect(list.Items[0].Data["release"]).To(Equal([]byte("a")))
 	})
 
-	DescribeTable("bounds response bytes even without Content-Length", func(ctx SpecContext, code int) {
+	DescribeTable("decodes responses larger than 8 MiB without Content-Length", func(ctx SpecContext, code int) {
 		handler = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(code)
 			w.(http.Flusher).Flush()
-			_, _ = io.WriteString(w, strings.Repeat(" ", 8<<20)+"{}")
+			_, _ = io.WriteString(w, strings.Repeat(" ", 8<<20)+`{"kind":"Status","message":"complete","reason":"NotFound","code":404}`)
 		}
-		Expect(client.Get(ctx, &struct{}{}, "api")).To(MatchError(ContainSubstring("response exceeds")))
-	}, Entry("success", http.StatusOK), Entry("error", http.StatusBadGateway))
+		var status metav1.Status
+		err := client.Get(ctx, &status, "api")
+		if code == http.StatusOK {
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Message).To(Equal("complete"))
+		} else {
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "%v", err)
+			Expect(err).To(MatchError(ContainSubstring("complete")))
+		}
+	}, Entry("success", http.StatusOK), Entry("error", http.StatusNotFound))
 
 	It("does not retry generic creates", func(ctx SpecContext) {
 		calls := 0
