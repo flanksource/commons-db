@@ -108,6 +108,49 @@ var _ = Describe("installing on ministack", Label("integration"), Ordered, Conti
 		Expect(cloudaws.IsNotFound(ec2.DeleteVPC(ctx, vpc.ID))).To(BeTrue())
 	})
 
+	It("makes a stack from a template, changes it, and removes it", func(ctx SpecContext) {
+		stacks := session.CloudFormation()
+		template := cloudaws.StackTemplate{Name: name, Capabilities: []string{cloudaws.CapabilityIAM}, Parameters: map[string]string{"Days": "1"}, Tags: tags, Body: `
+Parameters: {Days: {Type: Number}}
+Resources:
+  Key:
+    Type: AWS::KMS::Key
+    Properties: {KeySpec: ECC_NIST_P256, KeyUsage: KEY_AGREEMENT, KeyPolicy: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"}, Action: "kms:*", Resource: "*"}]}}
+Outputs:
+  Key: {Value: !GetAtt Key.Arn}
+  Days: {Value: !Ref Days}
+`}
+		discarded, err := stacks.Plan(ctx, template)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(discarded.New).To(BeTrue())
+		Expect(discarded.Changes).To(HaveExactElements(And(HaveField("Action", "Add"), HaveField("LogicalID", "Key"), HaveField("Type", "AWS::KMS::Key"))))
+		Expect(stacks.Discard(ctx, discarded)).To(Succeed())
+		_, err = stacks.GetStack(ctx, name)
+		Expect(cloudaws.IsNotFound(err)).To(BeTrue(), "%v", err)
+
+		plan, err := stacks.Plan(ctx, template)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func(ctx SpecContext) { Expect(stacks.DeleteStack(ctx, name)).To(Succeed()) }, NodeTimeout(time.Minute))
+		made, err := stacks.Apply(ctx, plan)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(made.Outputs).To(HaveKeyWithValue("Days", "1"))
+		key, err := session.KMS().DescribeKey(ctx, made.Outputs["Key"])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(key.Usage).To(Equal("KEY_AGREEMENT"))
+
+		same, err := stacks.Plan(ctx, template)
+		Expect(err).NotTo(HaveOccurred())
+		Expect([]any{same.ChangeSetID, same.Changes}).To(Equal([]any{"", []cloudaws.StackChange(nil)}))
+
+		broken := template
+		broken.Body = strings.Replace(template.Body, "Outputs:", "  Bad: {Type: \"AWS::KMS::Alias\", Properties: {AliasName: not-an-alias, TargetKeyId: !Ref Key}}\nOutputs:", 1)
+		if plan, err = stacks.Plan(ctx, broken); err == nil {
+			_, err = stacks.Apply(ctx, plan)
+		}
+		Expect(err).To(HaveOccurred())
+		GinkgoWriter.Println(err)
+	}, NodeTimeout(2*time.Minute))
+
 	It("signs with a key that never leaves KMS", func(ctx SpecContext) {
 		kms, alias := session.KMS(), "alias/"+name
 		key, err := kms.CreateKey(ctx, cloudaws.KMSKey{Description: "Broker", Usage: cloudaws.KMSSignVerify, Spec: cloudaws.KMSRSA2048}, cloudaws.CreateKeyOptions{Tags: tags})

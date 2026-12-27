@@ -3,6 +3,7 @@ package aws
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -177,6 +178,37 @@ func (c *IAM) DetachRolePolicy(ctx context.Context, role, policyARN string) erro
 // DeleteRole deletes a role, which must have no policies left.
 func (c *IAM) DeleteRole(ctx context.Context, name string) error {
 	return c.query(ctx, "DeleteRole", url.Values{"RoleName": {name}}, nil)
+}
+
+// OutboundIssuer is the issuer of the tokens that AWS signs for this account's roles
+// (sts:GetWebIdentityToken). It is empty while the account has that turned off.
+func (c *IAM) OutboundIssuer(ctx context.Context) (string, error) {
+	var out struct {
+		Result struct {
+			Issuer  string `xml:"IssuerIdentifier"`
+			Enabled bool   `xml:"JwtVendingEnabled"`
+		} `xml:"GetOutboundWebIdentityFederationInfoResult"`
+	}
+	err := c.query(ctx, "GetOutboundWebIdentityFederationInfo", nil, &out)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Code == "FeatureDisabled" || err == nil && !out.Result.Enabled {
+		return "", nil
+	}
+	return out.Result.Issuer, err
+}
+
+// EnableOutboundIssuer lets every role of the account that has permission get tokens
+// that others can verify, and returns their issuer. It succeeds when that is on.
+func (c *IAM) EnableOutboundIssuer(ctx context.Context) (string, error) {
+	var out struct {
+		Issuer string `xml:"EnableOutboundWebIdentityFederationResult>IssuerIdentifier"`
+	}
+	err := c.query(ctx, "EnableOutboundWebIdentityFederation", nil, &out)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Code == "FeatureEnabled" {
+		return c.OutboundIssuer(ctx)
+	}
+	return out.Issuer, err
 }
 
 func (c *IAM) query(ctx context.Context, operation string, params url.Values, out any) error {
