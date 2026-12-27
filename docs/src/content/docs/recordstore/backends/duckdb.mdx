@@ -1,0 +1,70 @@
+---
+title: DuckDB
+description: recordstore/duckdb keeps every kind in three generic tables of one DuckDB file, as its own module because it links DuckDB through cgo.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import Figure from '../../../../components/docs/Figure.astro';
+
+`recordstore/duckdb` stores record streams in one DuckDB file. It is a separate Go module, `github.com/flanksource/commons-db/recordstore/duckdb`, because it links DuckDB through cgo, so a build that does not import it needs no C toolchain. It passes the conformance suite, replacing kinds included.
+
+Use it when the rows should live in DuckDB, for example to query them with DuckDB SQL. Rows are kept as JSON text, so it does not type columns the way the [sqlite backend](/recordstore/backends/sqlite/) does, and it is not what a `sql` profile reads.
+
+## What it stores and where
+
+<Figure
+  name="recordstore-duckdb-layout"
+  width={1200}
+  caption="Three generic tables hold every kind, so a new kind needs no DDL. Times are nanoseconds since the epoch."
+/>
+
+- **Storage:** `record_streams` holds each stream's `Meta`, `record_rows` holds `(stream_id, seq, row_key, row_json)`, and `record_appends` records append times for `Trim`. Times are nanoseconds since the epoch, because DuckDB timestamps stop at microseconds.
+- **Writes:** one mutex serialises every write, and each runs in one transaction. Reads use the connection pool concurrently. A scan reads 512 rows at a time and releases its cursor before calling back, so a slow consumer never holds a connection that a write waits on.
+- **Expiry:** a background sweeper removes expired streams until `Close`.
+
+## Open one
+
+```go
+import "github.com/flanksource/commons-db/recordstore/duckdb"
+
+backend, err := duckdb.Open(duckdb.Options{
+	Path:          filepath.Join(dir, "records.duckdb"),
+	Schema:        schemas.Kind,
+	TTL:           30 * 24 * time.Hour,
+	SweepInterval: 10 * time.Minute,
+})
+defer backend.Close()
+```
+
+## Options
+
+| Option | Required | Meaning |
+| --- | --- | --- |
+| `Path` | yes | the database file. It must be a file, not memory, so a reopened backend sees every stream written before. |
+| `Schema` | yes | resolves a kind to its key, retention and conflict handling |
+| `TTL` | no | stream lifetime from the first append, or per-row lifetime for `RetainRows`. Zero keeps a stream until something expires it and refuses a `RetainRows` kind. |
+| `SweepInterval` | yes | how often expired streams are removed. Without it they would never leave the file. |
+| `Now` | no | the clock streams are stamped and expired by |
+
+## Capabilities
+
+| | |
+| --- | --- |
+| Keyed kinds | yes |
+| Replacing kinds | yes |
+| `Compact` rules | no: `ErrUnsupported` |
+| TTL | optional; the sweeper removes expired streams |
+| Follow | `Notifier` wakes on appends made through it in this process |
+| Read-only | no |
+| Sealing | yes, and `Reopen` resumes a sealed stream |
+| Queryable directly | with DuckDB SQL over `record_rows.row_json` |
+
+## Limits
+
+<Aside type="caution">
+It implements `recordstore.Backend` and `recordstore.Reopener` only. The optional interfaces the sqlite backend adds, such as `BatchAppender`, `ReadDSN`, read-only mode, the change watch and Litestream replication, are not implemented. So it cannot be a derived index, cannot be opened read-only, and is not wired by `Settings.Resolve`.
+</Aside>
+
+- **Construct it yourself.** `Settings` names only `kv`, `sqlite` and `ndjson`. Pass a duckdb backend to `recordresults.Open` as `OpenOptions.Source` to serve it; it is mirrored into a derived sqlite index like kv.
+- **One process.** The file is a local DuckDB database with a single in-process writer.
+- **cgo.** The module needs a C toolchain, and so does the DuckDB flavour of the [parquet](/recordstore/backends/parquet/) codec.

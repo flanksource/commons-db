@@ -1,0 +1,106 @@
+---
+title: KMS
+description: The aws_kms, gcp_kms, azure_key_vault and local_kms connection types, and the Keeper that encrypts secrets and catalog payloads under them.
+sidebar:
+  label: KMS
+  order: 17
+---
+
+Four connection types name a key that encrypts small payloads, such as secrets and the [encrypted connection catalog](/connections/resolution/#the-encrypted-catalog). `secret.KeeperFromConnection(ctx, reference)` hydrates the named connection and returns a `keeper.Keeper`. The keeper type is chosen from the connection's type, and a connection of any other type fails with `connection type X cannot be used to create a SecretKeeper`.
+
+```go
+type Keeper interface {
+	Encrypt(ctx context.Context, plaintext []byte) ([]byte, error)
+	Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error)
+	Close() error
+}
+```
+
+| Type | Typed connection | Key |
+| --- | --- | --- |
+| `aws_kms` | `connection.AWSKMS` | An alias or an ARN |
+| `gcp_kms` | `connection.GCPKMS` | A Cloud KMS crypto key resource name |
+| `azure_key_vault` | `connection.AzureKeyVault` | A Key Vault key URL |
+| `local_kms` | none | A base64 key held in the connection |
+
+## AWS KMS
+
+`AWSKMS` embeds [`AWSConnection`](/connections/types/aws/), so authentication is the AWS chain, plus `keyID`.
+
+| Field | YAML key | Meaning |
+| --- | --- | --- |
+| `KeyID` | `keyID` | An alias such as `alias/ExampleAlias?region=us-east-1`, or the key ARN |
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: catalog-key
+  namespace: acme
+spec:
+  awskms:
+    keyID: alias/catalog
+    region: eu-west-2
+```
+
+`Encrypt` sends the `keyID` and the plaintext. `Decrypt` sends only the ciphertext, because KMS records which key encrypted it.
+
+## Google Cloud KMS
+
+`GCPKMS` embeds [`GCPConnection`](/connections/types/google-cloud/), so the service account key is the credential, plus `keyID`.
+
+| Field | YAML key | Meaning |
+| --- | --- | --- |
+| `KeyID` | `keyID` | `projects/MYPROJECT/locations/MYLOCATION/keyRings/MYKEYRING/cryptoKeys/MYKEY` |
+
+```yaml
+spec:
+  gcpkms:
+    keyID: projects/acme-prod/locations/europe-west2/keyRings/catalog/cryptoKeys/primary
+    certificate:
+      valueFrom:
+        secretKeyRef:
+          name: gcp-service-account
+          key: key.json
+```
+
+The token source is built for the `cloudkms` scope and fails without credentials.
+
+## Azure Key Vault
+
+`AzureKeyVault` embeds [`AzureConnection`](/connections/types/azure/), so authentication is the service principal or the ambient chain, plus `keyID`.
+
+| Field | YAML key | Meaning |
+| --- | --- | --- |
+| `KeyID` | `keyID` | `https://<vault-name>.vault.azure.net/keys/<key-name>`, optionally followed by `/<version>` |
+
+```yaml
+spec:
+  azureKeyVault:
+    keyID: https://acme-vault.vault.azure.net/keys/catalog
+    tenantID:
+      value: 00000000-0000-0000-0000-000000000000
+    clientID:
+      value: 11111111-1111-1111-1111-111111111111
+    clientSecret:
+      valueFrom:
+        secretKeyRef:
+          name: azure-credentials
+          key: client-secret
+```
+
+Encryption uses `RSA-OAEP-256`. A `keyID` that does not match the vault URL pattern fails with `invalid keyID`.
+
+## Local key
+
+A `local_kms` connection holds a URL-safe base64 key in its `password`. A process that already holds its own key, from an OS keyring or a key file, can skip the connection and pass the inline form `local_kms://<url-safe base64 32-byte key>` as the reference. An empty key is refused, because encrypting under a key nobody can reproduce would lose the data.
+
+## Selecting the key for secrets
+
+`secret.KMSConnection` holds the reference of the connection used to encrypt and decrypt secrets. The keeper built from it is cached for ten minutes, or the `secretkeeper.cache.ttl` property, and `secret.InvalidateKeeper()` drops it so a change takes effect at once.
+
+## Gotchas
+
+- **Records store the key in a property.** A stored `aws_kms`, `gcp_kms` or `azure_key_vault` record keeps `keyID` as `properties.keyID`.
+- **Key rotation.** The encrypted catalog stores the id of the key that sealed each row and refuses to open a row under another. See [Resolution and storage](/connections/resolution/#the-encrypted-catalog).
+- **The Google Cloud keeper ignores `endpoint`.** It builds its client from the token source alone.

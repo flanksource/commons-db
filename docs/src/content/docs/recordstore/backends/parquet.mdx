@@ -1,0 +1,66 @@
+---
+title: Parquet
+description: Keep a sealed ndjson stream, or a spooled batch, as a parquet file, with an arrow-go module or a DuckDB module.
+---
+
+import Figure from '../../../../components/docs/Figure.astro';
+
+Parquet is not a backend of its own. It is a file format for the [ndjson backend](/recordstore/backends/ndjson/#sealed-formats) and for the [spool](/recordstore/multi-process/#the-spool), registered by importing one of two optional modules. A sealed stream is then kept as `<stream>.ndjson.parquet`, a columnar file other tools read directly, and a producer can export a large batch in columnar form.
+
+<Figure
+  name="recordstore-parquet"
+  width={1200}
+  caption="Sealing rewrites a stream's rows as one parquet file. Values that no column type holds exactly are kept as JSON text, and decoded back on read."
+/>
+
+## Choose a module
+
+Importing either module registers the format `parquet` twice: as the spool's format (`spool.Register`) and as an ndjson sealed format (`ndjson.RegisterSealed`). Both use the same file layout, so each reads files the other wrote. **Import one of them, not both**: registering a name or suffix twice panics.
+
+| Module | Import path | Built on | Needs cgo |
+| --- | --- | --- | --- |
+| arrow | `github.com/flanksource/commons-db/recordstore/parquet` | arrow-go | no |
+| DuckDB | `github.com/flanksource/commons-db/recordstore/duckdb/parquet` | DuckDB | yes, as the [DuckDB backend](/recordstore/backends/duckdb/) does |
+
+Both are separate Go modules, so a build that never seals to parquet does not link them.
+
+```go
+import (
+	_ "github.com/flanksource/commons-db/recordstore/parquet"
+	"github.com/flanksource/commons-db/recordstore/ndjson"
+)
+
+backend, err := ndjson.New(ndjson.Options{
+	Dir:         filepath.Join(dir, "ndjson"),
+	Schema:      schemas.Kind,
+	MaxBytes:    256 << 20,
+	KeepStreams: 20,
+	Sealed:      "parquet", // refused by ndjson.New unless a module registered it
+})
+```
+
+Set `<prefix>.ndjson.sealedFormat` to `parquet` to choose it through `Settings`.
+
+## File layout
+
+- **Columns.** Each top-level key becomes a nullable string, boolean, int64 or double column, as its values allow. A sealed file leads with a non-null `seq` column.
+- **JSON text.** A nested value, a column mixing types, an explicit null in a sealed stream, or a number whose text no int64 or double reproduces is kept as JSON text in a string column. The file's `recordstore.json` key-value metadata names those columns, and they are decoded back on read, so every row reads back as written.
+- **Numbers** come back as `json.Number`, as the ndjson codecs return them.
+- **Compression.** Column chunks are zstd-compressed.
+
+## Capabilities
+
+| | |
+| --- | --- |
+| Used by | the ndjson sealed format, and the spool format |
+| Kinds | any kind the ndjson backend holds; keyed yes, replacing and `Compact` no |
+| TTL | the ndjson backend's |
+| Follow | not applicable: a sealed stream is complete |
+| Reopen | writes the file plain again, so appends work as before |
+| Read-only | a sealed file is read from its start, since a columnar file cannot be bisected |
+
+## Limits
+
+- **Sealing holds the stream's rows in memory.** `MaxBytes` bounds them.
+- **Sealed scans read from the start.** A scan or trim of a sealed stream decodes the file from its first row.
+- **One module per binary.** Importing both is a startup panic.

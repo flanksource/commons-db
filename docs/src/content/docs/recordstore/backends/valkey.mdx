@@ -1,0 +1,98 @@
+---
+title: Valkey and Redis
+description: "The kv backend over valkey or redis, its key layout for unkeyed and keyed streams, the append path and its commit point, and what a server shares."
+---
+
+import Figure from '../../../../components/docs/Figure.astro';
+
+`recordstore/kv` over `valkey.NewStore(client)` keeps record streams on a valkey or redis server, so every process that reaches the server sees the same streams, and they survive a process restart. It is the backend to use when a server writes streams that other processes read, usually one per tenant through a [`Router`](/recordstore/settings/#routing-per-tenant).
+
+`valkey.NewStore` is in clicky's `valkey` module, which has its own `go.mod`, so a service that never uses valkey does not import its client. The backend takes any `cache.Store`, and [memory](/recordstore/backends/memory/) is the same backend over `cache.NewMemory()`.
+
+## What it stores and where
+
+A stream is the set of keys under `<prefix>/<stream>/`. Every key carries the stream's expiry, so a stream leaves the server in one piece. The stream's `meta` key holds its `recordstore.Meta` as JSON and is the **commit point**: its low and high seq bound everything a reader or a key lookup believes.
+
+<Figure
+  name="recordstore-kv-layout"
+  width={1200}
+  caption="An unkeyed kind is stored as chunks of one append's rows. A keyed kind is stored one row per key. Both commit through meta."
+/>
+
+| Key | Kind | Holds |
+| --- | --- | --- |
+| `meta` | string | the stream's `Meta` as JSON |
+| `index` | sorted set | unkeyed kinds: chunks scored by first seq, members `<first seq, 19 digits>` |
+| `chunk/<first seq>` | string | unkeyed kinds: one append's rows as a JSON array, split so no chunk exceeds `MaxChunkBytes` |
+| `seqs` | sorted set | keyed kinds: members `<seq>/<key>` scored by seq |
+| `row/<key>` | string | keyed kinds: the row with the generation and seq it was committed under |
+| `appended` | sorted set | scored by append time in microseconds, for `Trim` |
+
+Chunks are never rewritten, so a stream of 10,000 rows costs 10,000 row encodings, not a growing blob. A row larger than `MaxChunkBytes` is refused with `ErrCapacity`. With `CompressChunks`, each chunk is stored zstd-compressed, and a chunk is read by its first bytes, so chunks stored plain before the option was set stay readable.
+
+For a keyed kind, checking whether a key is stored is one read of `row/<key>`, so an append costs its own batch however large the stream is. No append moves a row key's expiry, so trimmed rows age out on their own TTL.
+
+## Append and scan
+
+<Figure
+  name="recordstore-kv-append"
+  width={1200}
+  caption="An append writes its entries first and the meta last. A crash leaves keys past HighSeq that no reader sees, and the next append prunes them."
+/>
+
+Entries are written before the meta that commits them. A scan reads only `LowSeq … HighSeq` of the meta, and a missing seq inside that range is an error rather than a short stream.
+
+## Open one
+
+```go
+import (
+	"github.com/flanksource/clicky/valkey"
+	"github.com/flanksource/commons-db/recordstore"
+	"github.com/flanksource/commons-db/recordstore/kv"
+)
+
+schemas := recordstore.NewSchemas()
+
+backend, err := kv.New(kv.Options{
+	Store:          valkey.NewStore(client),
+	Prefix:         "acme/records",
+	Schema:         schemas.Kind,
+	TTL:            30 * 24 * time.Hour,
+	MaxChunkBytes:  1 << 20,
+	CompressChunks: true,
+})
+```
+
+`client` is the Redis or Valkey client `valkey.NewStore` wraps. The caller owns the store, and the backend never closes it.
+
+## Options
+
+| Option | Required | Meaning |
+| --- | --- | --- |
+| `Store` | yes | the `cache.Store` holding the keys |
+| `Prefix` | yes | namespaces every key. Give each tenant or environment its own prefix. |
+| `Schema` | yes | resolves a kind to its key and retention |
+| `TTL` | yes, > 0 | stream lifetime from the first append, or per-row lifetime for `RetainRows` |
+| `MaxChunkBytes` | yes, > 0 | caps one chunk or keyed row; a larger row is `ErrCapacity` |
+| `CompressChunks` | no | zstd-compress each chunk; the cap still measures the JSON |
+| `Now` | no | the clock for stream metadata |
+
+## Capabilities
+
+| | |
+| --- | --- |
+| Keyed kinds | yes |
+| Replacing kinds | no: `ErrUnsupported`, because kv addresses rows by contiguous seqs |
+| `Compact` rules | no: `ErrUnsupported` |
+| TTL | required; the server's own key expiry removes expired streams |
+| Follow | `Notifier` wakes on appends made through it. Another process's writes are noticed by the recheck, not at once. |
+| Shared across processes | yes, through the server |
+| Read-only | no |
+| Sealing | yes |
+
+## Limits
+
+- **One writer per stream.** The backend serialises appends within a process with `StreamLocks`. Two processes appending to one stream are outside the recordstore contract.
+- **Not queryable directly.** Page, filter and export through a derived `index.sqlite`: `recordresults.Open` mirrors a kv `Source` into one with an `Indexer`.
+- **Rows hold whole.** A row over `MaxChunkBytes` refuses the whole append, and none of its rows are written.
+- **Settings.** `Settings.Resolve` refuses `kv` for a caller with no kv store, because writing somewhere else would lose the one property kv was asked for. See [Settings and routing](/recordstore/settings/).

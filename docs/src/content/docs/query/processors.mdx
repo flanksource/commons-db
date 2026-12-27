@@ -1,0 +1,106 @@
+---
+title: Processors
+description: Post-query processors in query/processor — cel.dedupe, cel.batch, logs.parse, sqlite.merge and sqlite.recon — the named presets, and how they run page by page.
+sidebar:
+  label: Processors
+  order: 4
+---
+
+import Figure from '../../../components/docs/Figure.astro';
+
+A **processor** is a post-query step that transforms the rows a provider returned. It runs on the raw rows, before aliases, ignores, row filters and columns, so a processor sees the provider's own keys. Folding repeated log lines, merging a stack trace back into the line that threw, parsing a structured log body and joining a result against a baseline are all processors. They are never baked into a provider's search, so they page safely and work for every kind.
+
+```yaml
+processors:
+  - use: logs.json
+  - use: java.stacktrace
+    config:
+      max: 200
+```
+
+Each `processors` entry names a registered processor with `type`, or a library entry with `use`. `config` carries the processor's own settings, which it decodes for itself. A `use` entry supplies the type and its whole configuration, and anything under `config` is merged over the preset one key at a time, recursing into nested objects, so overriding `set.message` keeps the preset's other `set` entries. A `use` entry with a `type` that disagrees with the preset's is refused.
+
+## Built-in processors
+
+| Type | What it does | Config keys |
+| --- | --- | --- |
+| `cel.dedupe` | Groups rows by key across the page, wherever they sit, and collapses each group to one row | `partition`, `keep`, `when`, `set`, `emit`, `max` |
+| `cel.batch` | Folds runs of adjacent rows, such as the lines of one stack trace, into one row | `partition`, `column`, `window`, `order`, `boundary`, `continuation`, `max`, `when`, `keep`, `set`, `emit` |
+| `logs.parse` | Parses each row's log body into message, severity, source and host, and promotes the remaining fields as columns | `format`, `column` |
+| `sqlite.merge` | Loads the result into an in-memory SQLite table and replaces it with the rows a SQL query returns | `sql`, `as`, `with` |
+| `sqlite.recon` | Marks each row added, removed, changed or unchanged against a baseline | `key`, `keyCel`, `compare`, `baseline` |
+
+### cel.dedupe and cel.batch
+
+Both collapse a group of rows into one and share the same merge keys. They differ in how a group forms. `cel.dedupe` is a hash group-by on `partition`, so it notices the same error recurring an hour later. `cel.batch` groups runs of adjacent rows, which is what a multi-line merge needs, since a stack frame belongs to the line above it and not to every line that shares its timestamp.
+
+- `partition` lists the columns whose values must agree. `cel.dedupe` requires it, because an empty key would collapse the whole result to one row. For `cel.batch`, rows whose partition values differ are never merged.
+- `keep` is `first` (default) or `last`, which row the merged row is built from. Groups keep arrival order, so with a newest-first query `first` is the most recent occurrence.
+- `when` is a CEL predicate that gates the merge. A group it rejects passes through as separate rows, so `count > 1` leaves non-duplicates exactly as they arrived.
+- `set` assigns columns on the merged row from CEL. `emit` replaces `set` with one expression that returns a list of rows. Setting both is an error, and `cel.batch` requires one of them.
+- `max` caps how many rows one group absorbs, 1000 by default. Rows past the cap start a new group instead of being dropped.
+
+The CEL scope for `when`, `set` and `emit` is `batch` (the rows, oldest first), `first`, `last`, `count` and `row` (the kept row, unmodified while `set` is evaluated). Iterate the batch with `dyn(batch).map(...)`, because the expression variables are declared as `any` and a comprehension needs a list. Indexing, `size()` and field access need no `dyn`.
+
+`cel.batch` adds three grouping controls. The default rule groups rows with equal timestamps, read from `column` or the first of `timestamp`, `@timestamp`, `time`, `firstObserved` and `startTime` found on the first row, with an optional `window` that buckets the timestamp first. `boundary` is a CEL predicate over `row`, `prev` and `index` that returns true when `row` starts a new batch, and replaces the timestamp rule. `continuation` returns true when `row` continues the batch above it and vetoes the timestamp rule, so a frame stamped a millisecond late still folds in. They are exclusive. `order` is `asc` (default) or `desc`, how the rows arrive.
+
+### logs.parse
+
+`logs.parse` reads the `column` that holds the raw body (`message` by default) and parses it as `json`, `logfmt`, `klogfmt`, `syslog` or autodetected when `format` is empty. It writes `message`, `severity`, `source` and `host` where the parse found them, promotes the remaining fields as columns without replacing provider metadata, and recomputes `hash` from the parsed message so a later dedupe keys on the real message. A row with no such column, or a body that is not a string, fails the execution.
+
+### sqlite.merge and sqlite.recon
+
+`sqlite.merge` loads the result as a table named by `as` (default `main`), adds each entry of `with` as another table of inline rows, runs `sql` across them and returns what it selects. Use it for a join or an aggregation across tables.
+
+`sqlite.recon` is a snapshot diff of one schema against itself. It matches each row to `baseline` by `key` (columns) or `keyCel` (an expression), and writes the status to `_recon_status`. A changed row also carries `_recon_changes`, a map of each differing column to its `from` and `to` values. `compare` restricts which columns count, and by default every non-key column does. Removed baseline rows are appended to the result. To join two different profiles on a shared identity, use the engine's `reconcile` action instead.
+
+## Named presets
+
+A preset is a processor type with a ready-made configuration, referenced with `use`.
+
+| Name | Type | What it does |
+| --- | --- | --- |
+| `logs.json` | `logs.parse` | Parses a JSON log body. Non-JSON lines pass through unchanged, so it can precede a multi-line processor |
+| `logs.logfmt` | `logs.parse` | Parses a logfmt body. Non-logfmt lines pass through |
+| `logs.dedupe` | `cel.dedupe` | Folds lines with the same `hash` into one row with `count`, `firstSeen` and `lastSeen`. `Timeout after 31ms` and `Timeout after 5006ms` count as one error. Works in either sort direction |
+| `java.stacktrace` | `cel.batch` | Folds `at ...`, `Caused by:`, `Suppressed:` and `... N more` lines into the line that threw, and adds `exception` and `stack_depth`. Assumes newest-first rows, so set `order: asc` for a chronological query. Traces longer than 500 lines are emitted in bounded chunks |
+
+```yaml
+profile: Java Application Logs
+render: logs
+provider:
+  type: loki
+  connection: connection://loki
+  options:
+    limit: "1000"
+    since: 1h
+query: '{namespace="{{.params.namespace}}", pod=~"{{.params.pod}}.*"}'
+processors:
+  - use: java.stacktrace
+```
+
+## Running page by page
+
+<Figure
+  name="query-processors"
+  width={1200}
+  caption="A processor chain run on one page. Each processor receives the page and the state it returned for the previous page, and the cursor carries the new state to the next request."
+/>
+
+A processor that implements `PageProcessor` runs on one page at a time. `ProcessPage(ctx, spec, page, state)` receives the state the processor returned from the previous page of the same walk, nil on the first, and returns the page and the state to carry. That state travels inside the cursor, which is the only thing a resumed request carries. A processor that returns nil state is stateless.
+
+`logs.parse`, `cel.dedupe` and `cel.batch` are page-capable. They behave differently across a page boundary:
+
+- `logs.parse` reads a row and nothing else, so it carries nothing.
+- `cel.dedupe` folds a group within the page it appears on, and `count` is how many rows folded on that page. It carries nothing, because remembering every group emitted would grow the cursor with each page until a long walk ended. A group can therefore surface again on a later page.
+- `cel.batch` holds back the run still open at the end of a page, as the `pending` rows in its state, and finishes it with the next page. The final page flushes whatever remains.
+
+When a processor leaves a page short of the requested limit while the source has more, the engine fills it from the source's next pages and re-runs the chain over the whole bucket from the state the page started with, so a dedupe sees the bucket as one page.
+
+`sqlite.merge` and `sqlite.recon` need every row before any row is correct, so they implement only `Process`. A profile that uses one runs its query in full, and `ExecutePages` refuses it with `cannot be paged: processor needs the whole result`. A trace profile with such a processor must declare `trace.buffer`, which batches raw rows before the chain runs. See [streaming and sessions](/query/streaming/).
+
+The state a processor carries counts against the cursor's 7 KiB cap. A walk whose state outgrows it fails with an error that names the cause instead of corrupting later pages.
+
+## Writing a processor
+
+A processor implements `query.Processor`: `Type()` (the registry key), `Process(ctx, spec, in *Result)` and `ConfigSchema()`, a JSON schema of its `config` with the `x-clicky` hints a profile editor renders its form from. Register it with `query.RegisterProcessor` from an `init` function, and register a preset with `query.RegisterNamedProcessor`. Like providers, processors live in a package that consumers blank-import, which for the built-ins is `github.com/flanksource/commons-db/query/processor`.

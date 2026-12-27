@@ -1,0 +1,83 @@
+---
+title: Memory
+description: "The kv backend over cache.NewMemory(), keeping streams in one process's memory for tests, CLIs and single-process servers."
+---
+
+import Figure from '../../../../components/docs/Figure.astro';
+
+`recordstore/kv` stores record streams as keys in a clicky `cache.Store`. With `cache.NewMemory()` as the store, every key lives in the process: nothing is written to disk, nothing needs a server, and everything is gone when the process exits. It is the backend for tests and for a process that serves only what it captured itself.
+
+The same backend runs over valkey or redis with no code change. The [Valkey and Redis page](/recordstore/backends/valkey/) covers the key layout and the append path, which are identical here.
+
+<Figure
+  name="recordstore-kv-stores"
+  width={1200}
+  caption="The kv backend runs over a process-local store or a shared valkey server. Only the store differs; the stream layout, the commit point and the capabilities do not."
+/>
+
+## What it stores and where
+
+| | |
+| --- | --- |
+| Storage | maps in the process, behind one mutex, inside `cache.NewMemory()` |
+| Expiry | applied lazily when a key is read; the store never sweeps |
+| Survives a restart | no |
+| Shared with other processes | no |
+| Queryable directly | no: mirror it into a derived `index.sqlite` with an [`Indexer`](/recordstore/following/#indexer) |
+
+## Open one
+
+```go
+import (
+	"github.com/flanksource/clicky/cache"
+	"github.com/flanksource/commons-db/recordstore"
+	"github.com/flanksource/commons-db/recordstore/kv"
+)
+
+schemas := recordstore.NewSchemas()
+
+backend, err := kv.New(kv.Options{
+	Store:         cache.NewMemory(),
+	Prefix:        "acme/records",
+	Schema:        schemas.Kind,
+	TTL:           24 * time.Hour,
+	MaxChunkBytes: 1 << 20,
+})
+```
+
+## Options
+
+| Option | Required | Meaning |
+| --- | --- | --- |
+| `Store` | yes | the `cache.Store` holding the keys. The caller owns it and the backend never closes it. |
+| `Prefix` | yes | namespaces every key the backend writes. A trailing `/` is trimmed. |
+| `Schema` | yes | a `recordstore.SchemaResolver`, usually `schemas.Kind`. A kind it refuses cannot be written or read. |
+| `TTL` | yes, > 0 | how long a stream lives from its first append unless `Expire` moves it, or how long a row of a `RetainRows` kind lives from its own append. Memory is the store, and a stream nobody expires is a leak. |
+| `MaxChunkBytes` | yes, > 0 | caps one stored chunk or keyed row. An append is split into as many chunks as it needs; a single row over the cap is refused with `ErrCapacity`. |
+| `CompressChunks` | no | stores each chunk zstd-compressed. The cap still measures the JSON before compression. Chunks stored plain stay readable. |
+| `Now` | no | the clock stream metadata is stamped with. `nil` is `time.Now`. |
+
+`kv.New` returns an error naming the first missing option, so a misconfigured store fails at startup.
+
+## Capabilities
+
+| | |
+| --- | --- |
+| Keyed kinds | yes: one row per key, so an append reads only the keys it carries |
+| Replacing kinds | no: `ErrUnsupported` |
+| `Compact` rules | no: `ErrUnsupported` |
+| TTL | required |
+| Follow | `Notifier.Wait` and `Tail` wake on appends made through the notifier in this process |
+| Compaction | none; `Trim` and `Expire` remove from the low end |
+| Read-only | no |
+| Sealing | yes; `Reopen` resumes a sealed stream while it still holds the recorded generation |
+
+## Limits
+
+- **Memory is the bound.** `MaxChunkBytes` caps one chunk, not a stream. A stream's size is limited by its TTL and what you append, and nothing refuses an append for total size.
+- **One process.** Two processes cannot share a memory store. Use [valkey](/recordstore/backends/valkey/) for that.
+- **Nothing is durable.** A capture that must survive a restart needs [sqlite](/recordstore/backends/sqlite/) or [ndjson](/recordstore/backends/ndjson/).
+
+## In tests
+
+`recordstore/kv/kv_test.go` runs the conformance suite over `cache.NewMemory()` and over miniredis. Do the same for your own code: build the backend over `cache.NewMemory()`, append through a `recordstore.Notifier`, and read back with `Scan`. See [Writing a backend](/recordstore/custom-backend/) for the harness.
