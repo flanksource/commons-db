@@ -92,7 +92,7 @@ func TestOpenS3Conformance(t *testing.T) {
 	session, err := cloudaws.NewSession(emulator.SessionOptions())
 	require.NoError(t, err)
 	const bucket = "blob-conformance"
-	require.NoError(t, session.S3(cloudaws.S3Options{PathStyle: true}).CreateBucket(ctx, bucket))
+	require.NoError(t, session.S3(cloudaws.S3Options{PathStyle: true}).CreateBucket(ctx, bucket, cloudaws.CreateBucketOptions{}))
 	store, err := Open(ctx, Config{
 		Type: "s3", Bucket: bucket, Prefix: "conformance",
 		S3: S3Config{

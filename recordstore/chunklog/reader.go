@@ -153,7 +153,8 @@ func (r *Reader) readCommitted(ctx context.Context, v view, cursor *Cursor, fn f
 			return err
 		}
 		for _, l := range lines {
-			if l.Gseq <= cursor.Gseq {
+			// A merge committed late can still have rows that expired.
+			if l.Gseq <= max(cursor.Gseq, v.FloorGseq) {
 				continue
 			}
 			cursor.Gseq = l.Gseq

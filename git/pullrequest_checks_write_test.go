@@ -74,6 +74,35 @@ var _ = Describe("writing pull request checks", func() {
 		Expect(writes[1].Body).To(Equal(map[string]any{"status": "completed", "conclusion": "success", "details_url": details, "output": output}))
 	})
 
+	It("publishes an in-progress commit check and completes it with annotations", func(ctx SpecContext) {
+		response := reply(`{"id":71,"external_id":"build:2","name":"ci/build","head_sha":"` + headSHA + `"}`)
+		api := newFakeAPI(map[string]func(*http.Request) apiReply{
+			"POST " + githubCheckRepo + "/check-runs":     response,
+			"GET " + githubCheckRepo + "/check-runs/71":   response,
+			"PATCH " + githubCheckRepo + "/check-runs/71": response,
+		})
+		writer := checkWriter(api, models.ConnectionTypeGithub, "")
+		repo := repoURL("https://github.com/acme/rules", "")
+		options := check
+		options.Number, options.Kind = 0, git.PullRequestCheckRun
+		options.Run = &git.CheckRunOptions{ExternalID: "build:2", InProgress: true}
+		result, err := writer.SetPullRequestCheck(ctx, repo, options)
+		Expect(err).NotTo(HaveOccurred())
+		options.CheckRunID = result.ID
+		options.Status.State = git.CommitStateFailure
+		options.Run.InProgress = false
+		options.Run.Annotations = []git.CheckAnnotation{{Path: "main.go", StartLine: 2, EndLine: 2, Level: "failure", Message: "missing value"}}
+		_, err = writer.SetPullRequestCheck(ctx, repo, options)
+		Expect(err).NotTo(HaveOccurred())
+		writes := checkWrites(api)
+		Expect(writes[0].Body).To(HaveKeyWithValue("status", "in_progress"))
+		Expect(writes[1].Body).To(HaveKeyWithValue("output", HaveKeyWithValue("annotations", HaveLen(1))))
+		options.Run.ExternalID = "build:3"
+		_, err = writer.SetPullRequestCheck(ctx, repo, options)
+		Expect(err).To(HaveOccurred())
+		Expect(checkWrites(api)).To(HaveLen(2))
+	})
+
 	It("publishes updated GitHub commit statuses under the same context and SHA", func(ctx SpecContext) {
 		path := githubCheckRepo + "/statuses/" + headSHA
 		api := newFakeAPI(map[string]func(*http.Request) apiReply{
@@ -174,6 +203,20 @@ var _ = Describe("writing pull request checks", func() {
 		checks, err := reader.PullRequestChecks(ctx, repo, git.PullRequest{Number: 5, HeadSHA: headSHA})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(checks).To(ConsistOf(git.PullRequestCheck{Name: "build", State: "pending"}, git.PullRequestCheck{Name: "author", State: "success"}))
+	})
+
+	It("reads an Azure status without a state, which is how Azure reports a queued check, as pending", func(ctx SpecContext) {
+		api := newFakeAPI(map[string]func(*http.Request) apiReply{
+			"GET " + azureCheckPR + "/iterations":         azureIterations,
+			"GET " + azureCheckPR + "/statuses":           reply(`{"value":[{"id":1,"iterationId":2,"description":"Coverage status check queued","context":{"genre":"lint","name":"codecoverage"}}]}`),
+			"GET /acme/_apis/projects/Platform":           reply(`{"id":"project-id"}`),
+			"GET /acme/Platform/_apis/policy/evaluations": reply(`{"value":[]}`),
+			"GET " + azureCheckPR + "/reviewers":          reply(`{"value":[]}`),
+		})
+		reader := providerClient(models.ConnectionTypeAzureDevops, api.Server.URL+"/acme", nil).Provider.(git.PullRequestChecksReader)
+		checks, err := reader.PullRequestChecks(ctx, repoURL("https://dev.azure.com/acme/Platform/_git/rules", ""), git.PullRequest{Number: 5, HeadSHA: headSHA})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(checks).To(Equal([]git.PullRequestCheck{{Name: "lint/codecoverage", State: "pending"}}))
 	})
 
 	It("updates a GitLab pipeline in the fork with the MR source ref and preserves conflicts", func(ctx SpecContext) {

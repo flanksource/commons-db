@@ -20,7 +20,7 @@ import (
 // them. A node may itself contain "-", so names are parsed from both ends.
 //
 //	<prefix>/<kind>/<stream>/t0/<firstTs>-<lastTs>-<node>-<firstSeq>-<lastSeq>.ndjson
-//	<prefix>/<kind>/<stream>/t<n>/<firstGseq>-<lastGseq>-<gen>-<node>.ndjson.zst
+//	<prefix>/<kind>/<stream>/t<n>/<firstGseq>-<lastGseq>-<gen>-<token>-<node>.ndjson.zst
 //	<prefix>/<kind>/<stream>/t<n>/<firstGseq>.manifest.json
 //	<prefix>/<kind>/<stream>/floor/<gseq>.json
 const (
@@ -129,29 +129,36 @@ func parseInterim(key string) (interimChunk, bool) {
 	return interimChunk{Key: key, Node: node, FirstTS: numbers[0], LastTS: numbers[1], FirstSeq: numbers[2], LastSeq: numbers[3]}, true
 }
 
-// tierChunkKey names a compacted chunk; gen and node make each attempt's name
-// unique, so a compactor that loses the commit deletes only its own output.
-func tierChunkKey(prefix string, ref StreamRef, tier int, firstGseq, lastGseq, gen int64, node string) string {
-	return streamPrefix(prefix, ref) + fmt.Sprintf("%s/%0*d-%0*d-%0*d-%s%s",
-		tierDir(tier), seqWidth, firstGseq, seqWidth, lastGseq, tsWidth, gen, node, tierSuffix)
+// tierChunkKey names a compacted chunk written at gen. The random token makes
+// each attempt's name unique, so a compactor that loses the commit deletes only
+// its own output.
+func tierChunkKey(prefix string, ref StreamRef, c tierChunk, gen int64, node string) string {
+	return streamPrefix(prefix, ref) + fmt.Sprintf("%s/%0*d-%0*d-%0*d-%s-%s%s",
+		tierDir(c.Tier), seqWidth, c.First, seqWidth, c.Last, tsWidth, gen, rand.Text(), node, tierSuffix)
 }
 
-// tierChunkGen is the generation (unix nanoseconds) a tier chunk was written
-// at, or false for a key that is not a tier chunk.
-func tierChunkGen(key string) (int64, bool) {
+// tierChunk is the range of gseqs that a compacted chunk was written for.
+type tierChunk struct {
+	Tier        int
+	First, Last int64
+}
+
+func parseTierChunk(key string) (tierChunk, bool) {
 	name := path.Base(key)
-	if !strings.HasSuffix(name, tierSuffix) || !strings.HasPrefix(path.Base(path.Dir(key)), "t") {
-		return 0, false
+	dir, isTier := strings.CutPrefix(path.Base(path.Dir(key)), "t")
+	if !strings.HasSuffix(name, tierSuffix) || !isTier {
+		return tierChunk{}, false
 	}
 	parts := strings.Split(strings.TrimSuffix(name, tierSuffix), "-")
 	if len(parts) < 4 {
-		return 0, false
+		return tierChunk{}, false
 	}
+	tier, err := strconv.Atoi(dir)
 	numbers, ok := parseInts(parts[0], parts[1], parts[2])
-	if !ok {
-		return 0, false
+	if err != nil || !ok {
+		return tierChunk{}, false
 	}
-	return numbers[2], true
+	return tierChunk{Tier: tier, First: numbers[0], Last: numbers[1]}, true
 }
 
 func manifestKey(prefix string, ref StreamRef, tier int, firstGseq int64) string {

@@ -3,7 +3,6 @@ package sqlitetier
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,22 +82,19 @@ func manifestKey(prefix, tier string, gen int64) string {
 
 // dbKey names an upload; the random token keeps two attempts at the same
 // generation and instant from sharing a name, so a loser deletes only its own.
-func dbKey(prefix, tier string, start, gen int64, writtenAt time.Time) (string, error) {
-	token := make([]byte, 4)
-	if _, err := rand.Read(token); err != nil {
-		return "", err
-	}
-	return Dir(prefix, tier) + fmt.Sprintf("%020d-%019d-%020d-%s%s", start, gen, writtenAt.UnixNano(), hex.EncodeToString(token), dbSuffix), nil
+func dbKey(prefix, tier string, start, gen int64, writtenAt time.Time) string {
+	return Dir(prefix, tier) + fmt.Sprintf("%020d-%019d-%020d-%s%s", start, gen, writtenAt.UnixNano(), rand.Text(), dbSuffix)
 }
 
-// dbWrittenAt is when the db at key was written, or false for another key.
-func dbWrittenAt(key string) (int64, bool) {
+// dbGen is the generation the db at key was written for, or false for another key.
+func dbGen(key string) (int64, bool) {
 	parts := strings.Split(strings.TrimSuffix(path.Base(key), dbSuffix), "-")
-	if !strings.HasSuffix(key, dbSuffix) || len(parts) != 4 {
+	// From the end, as the start is negative before 1970.
+	if !strings.HasSuffix(key, dbSuffix) || len(parts) < 4 {
 		return 0, false
 	}
-	at, err := strconv.ParseInt(parts[2], 10, 64)
-	return at, err == nil
+	gen, err := strconv.ParseInt(parts[len(parts)-3], 10, 64)
+	return gen, err == nil
 }
 
 // Latest reads tier's highest committed manifest; a tier nothing committed

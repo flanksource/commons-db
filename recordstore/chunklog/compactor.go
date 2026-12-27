@@ -15,24 +15,14 @@ import (
 	"github.com/flanksource/commons-db/recordstore/compression"
 )
 
-// Fencing says how a compactor keeps a rival from committing the same gseqs.
-type Fencing string
-
-const (
-	// Conditional commits each manifest with Store.PutIfAbsent: of two
-	// compactors racing for a gseq range exactly one commits. The default.
-	Conditional Fencing = "conditional"
-	// LeaseOnly trusts the lease alone, for a store that cannot create only
-	// if absent. A compactor that keeps working after losing its lease can then
-	// commit gseqs a successor commits too.
-	LeaseOnly Fencing = "lease-only"
-)
-
 // errLostRace stops a pass whose commit a rival made first.
 var errLostRace = errors.New("chunklog: another compactor committed this range first")
 
 // CompactorOptions configure a compactor.
 type CompactorOptions struct {
+	// Store must be able to create only if absent, which is what keeps a rival from
+	// committing the same gseqs: the lease alone does not, as a compactor can keep
+	// working after losing it.
 	Store  Store
 	Prefix string
 	// Node names this compactor in manifests and lease holders.
@@ -48,14 +38,9 @@ type CompactorOptions struct {
 	// key all compactors of Prefix share.
 	Lease    lease.Locker
 	LeaseKey string
-	Fencing  Fencing
 
 	// Interval is how often Run tries a pass.
 	Interval time.Duration
-	// OrphanAge is how old a tier chunk without a manifest must be before it
-	// is taken for the leftovers of a failed commit and deleted; it must
-	// exceed the longest a commit can take. Zero is ten minutes.
-	OrphanAge time.Duration
 
 	// Hooks run for every stream after it is compacted, while the lease is
 	// held: a sqlite tier folding the new rows in is one. A hook commits what
@@ -101,16 +86,6 @@ func NewCompactor(ctx context.Context, options CompactorOptions) (*Compactor, er
 	}
 	if err := ValidateNode(options.Node); err != nil {
 		return nil, err
-	}
-	switch options.Fencing {
-	case "":
-		options.Fencing = Conditional
-	case Conditional, LeaseOnly:
-	default:
-		return nil, fmt.Errorf("chunklog: fencing %q must be %q or %q", options.Fencing, Conditional, LeaseOnly)
-	}
-	if options.OrphanAge == 0 {
-		options.OrphanAge = 10 * time.Minute
 	}
 	if options.Now == nil {
 		options.Now = time.Now
@@ -215,29 +190,21 @@ func (c *Compactor) stream(ctx context.Context, held lease.Lease, ref StreamRef,
 	if v, err = loadView(ctx, c.options.Store, &c.cache, c.options.Prefix, ref); err != nil {
 		return err
 	}
-	expired, err := c.expire(ctx, v)
+	expired, err := c.expire(ctx, held, v)
 	result.Expired += expired
 	return err
 }
 
 // collect deletes what the view says no reader needs: superseded keys, fully
-// sequenced interim chunks, old floors and uncommitted chunks old enough to
-// be a failed commit's leftovers.
+// sequenced interim chunks, old floors and chunks that lost their commit.
 func (c *Compactor) collect(ctx context.Context, v view, result *PassResult) error {
-	garbage := v.Garbage
-	orphanBefore := c.options.Now().Add(-c.options.OrphanAge).UnixNano()
-	for key, gen := range v.Uncommitted {
-		if gen < orphanBefore {
-			garbage = append(garbage, key)
-		}
-	}
-	for _, key := range garbage {
+	for _, key := range v.Garbage {
 		if err := c.options.Store.Delete(ctx, key); err != nil {
 			return err
 		}
 	}
-	c.cache.forget(garbage...)
-	result.Deleted += len(garbage)
+	c.cache.forget(v.Garbage...)
+	result.Deleted += len(v.Garbage)
 	return nil
 }
 
@@ -427,7 +394,7 @@ func (c *Compactor) mergeGroup(ctx context.Context, held lease.Lease, v view, ti
 
 // expire removes the chunks committed before the expiry, after recording the
 // floor they reach.
-func (c *Compactor) expire(ctx context.Context, v view) (int, error) {
+func (c *Compactor) expire(ctx context.Context, held lease.Lease, v view) (int, error) {
 	cutoff := c.options.Now().Add(-c.options.Expire)
 	var doomed []Manifest
 	for _, chunk := range v.Chunks {
@@ -445,8 +412,11 @@ func (c *Compactor) expire(ctx context.Context, v view) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := errors.Join(ctx.Err(), held.Err()); err != nil {
+		return 0, fmt.Errorf("chunklog: lease lost before expiry: %w", err)
+	}
 	// A floor already at this gseq says the same; either way it is there.
-	if _, err := c.putIfAbsent(ctx, floorKey(c.options.Prefix, v.ref, f.Gseq), data); err != nil {
+	if _, err := Commit(ctx, c.options.Store, floorKey(c.options.Prefix, v.ref, f.Gseq), data); err != nil {
 		return 0, err
 	}
 	var removed []string
@@ -467,11 +437,10 @@ func (c *Compactor) commit(ctx context.Context, held lease.Lease, ref StreamRef,
 	if err != nil {
 		return err
 	}
-	gen := c.options.Now().UnixNano()
 	manifest.FirstGseq, manifest.LastGseq = part.first, part.last
 	manifest.Rows, manifest.Bytes, manifest.Compactor = len(part.lines), int64(len(data)), c.options.Node
 	manifest.FirstTS, manifest.LastTS = part.firstTS, part.lastTS
-	manifest.Chunk = tierChunkKey(c.options.Prefix, ref, manifest.Tier, part.first, part.last, gen, c.options.Node)
+	manifest.Chunk = tierChunkKey(c.options.Prefix, ref, tierChunk{Tier: manifest.Tier, First: part.first, Last: part.last}, c.options.Now().UnixNano(), c.options.Node)
 	if err := c.options.Store.Put(ctx, manifest.Chunk, bytes.NewReader(data)); err != nil {
 		return err
 	}
@@ -483,7 +452,10 @@ func (c *Compactor) commit(ctx context.Context, held lease.Lease, ref StreamRef,
 		return err
 	}
 	key := manifestKey(c.options.Prefix, ref, manifest.Tier, manifest.FirstGseq)
-	created, err := c.putIfAbsent(ctx, key, encoded)
+	created, err := Commit(ctx, c.options.Store, key, encoded)
+	if errors.Is(err, ErrConditionalUnsupported) {
+		return errors.Join(err, c.options.Store.Delete(ctx, manifest.Chunk))
+	}
 	if err != nil {
 		return err
 	}
@@ -500,19 +472,6 @@ func (c *Compactor) cleanupInputs(ctx context.Context, inputs []string) error {
 		}
 	}
 	return nil
-}
-
-// putIfAbsent creates key only if absent; with LeaseOnly fencing, a store that
-// cannot is written unconditionally.
-func (c *Compactor) putIfAbsent(ctx context.Context, key string, data []byte) (bool, error) {
-	created, err := c.options.Store.PutIfAbsent(ctx, key, bytes.NewReader(data))
-	switch {
-	case errors.Is(err, ErrConditionalUnsupported) && c.options.Fencing == LeaseOnly:
-		return true, c.options.Store.Put(ctx, key, bytes.NewReader(data))
-	case errors.Is(err, ErrConditionalUnsupported):
-		return false, fmt.Errorf("%w; set Fencing to %q to rely on the lease alone", err, LeaseOnly)
-	}
-	return created, err
 }
 
 // outputBatch collects lines into parts, each a contiguous gseq range: a part

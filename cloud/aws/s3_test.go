@@ -10,6 +10,9 @@ import (
 	. "github.com/onsi/gomega"
 
 	cloudaws "github.com/flanksource/commons-db/cloud/aws"
+	commonshttp "github.com/flanksource/commons/http"
+	"github.com/flanksource/commons/http/middlewares"
+	"github.com/flanksource/commons/http/middlewares/awssigv4"
 )
 
 var _ = Describe("S3", func() {
@@ -88,6 +91,7 @@ var _ = Describe("S3", func() {
 			body, _ := io.ReadAll(r.Body)
 			if r.Method == "PUT" {
 				Expect(r.Header.Get("X-Amz-Content-Sha256")).To(Equal(sha256Hex("payload")))
+				Expect(r.Header).NotTo(HaveKey("X-Amz-Checksum-Sha256"), "not every S3-compatible server knows it")
 			}
 			seen = append(seen, recorded{Method: r.Method, Path: r.URL.Path, Body: string(body)})
 			w.WriteHeader(http.StatusNoContent)
@@ -126,6 +130,51 @@ var _ = Describe("S3", func() {
 		err := s3.PutObject(ctx, ref, strings.NewReader("second"), cloudaws.PutObjectOptions{IfAbsent: true})
 		Expect(cloudaws.IsPreconditionFailed(err)).To(BeTrue(), "%v", err)
 		Expect(conditions).To(Equal([]string{"*", "*", "*"}))
+	})
+
+	It("does not take its own object for another writer's when the answer is lost", func(ctx SpecContext) {
+		tries := 0
+		session, _ := fakeAWS(func(w http.ResponseWriter, _ *http.Request) {
+			if tries++; tries > 1 {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			connection, _, err := http.NewResponseController(w).Hijack()
+			if err == nil {
+				_ = connection.Close()
+			}
+		})
+		err := session.S3(cloudaws.S3Options{PathStyle: true}).PutObject(ctx, cloudaws.S3ObjectRef{Bucket: "bkt", Key: "k"}, strings.NewReader("mine"), cloudaws.PutObjectOptions{IfAbsent: true})
+		Expect(err).To(HaveOccurred())
+		Expect(cloudaws.IsPreconditionFailed(err)).To(BeFalse(), "%v", err)
+		Expect(tries).To(Equal(1))
+	})
+
+	It("sends AWS a checksum, and a bucket's host to the endpoint of S3", func(ctx SpecContext) {
+		var sent []*http.Request
+		put := func(endpoints map[string]string) {
+			session, err := cloudaws.NewSession(cloudaws.SessionOptions{Region: testRegion, ServiceEndpoints: endpoints, Credentials: awssigv4.NewStaticCredentialsProvider(awsCreds()),
+				Customize: func(_ string, c *commonshttp.Client) *commonshttp.Client {
+					return c.Use(func(http.RoundTripper) http.RoundTripper {
+						return middlewares.RoundTripperFunc(func(r *http.Request) (*http.Response, error) {
+							sent = append(sent, r)
+							return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+						})
+					})
+				}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(session.S3(cloudaws.S3Options{}).PutObject(ctx, cloudaws.S3ObjectRef{Bucket: "bkt", Key: "k"}, strings.NewReader("x"), cloudaws.PutObjectOptions{})).To(Succeed())
+		}
+		put(nil)
+		put(map[string]string{cloudaws.ServiceS3: "http://s3.example.com"})
+		put(map[string]string{cloudaws.ServiceS3: "https://bucket.vpce-1.s3." + testRegion + ".vpce.amazonaws.com"})
+		put(map[string]string{cloudaws.ServiceS3: "https://s3.notamazonaws.com"})
+		Expect(sent[0].URL.Host).To(Equal("bkt.s3." + testRegion + ".amazonaws.com"))
+		Expect(sent[0].Header).To(HaveKey("X-Amz-Checksum-Sha256"))
+		Expect(sent[1].URL.Host).To(Equal("bkt.s3.example.com"))
+		Expect(sent[1].Header).NotTo(HaveKey("X-Amz-Checksum-Sha256"))
+		Expect(sent[2].Header).To(HaveKey("X-Amz-Checksum-Sha256"))
+		Expect(sent[3].Header).NotTo(HaveKey("X-Amz-Checksum-Sha256"))
 	})
 
 	It("lists buckets and heads a bucket", func(ctx SpecContext) {

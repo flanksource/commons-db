@@ -52,9 +52,40 @@ var _ = Describe("ministack integration", Label("integration"), Ordered, func() 
 		Expect(identity.ARN).To(HavePrefix("arn:aws:"))
 	})
 
+	It("IAM trusts an OIDC issuer with a role, and takes both back", func(ctx SpecContext) {
+		iam, name := session.IAM(), "commons-db-"+suffix
+		_, err := iam.GetRole(ctx, name)
+		Expect(cloudaws.IsNotFound(err)).To(BeTrue(), "%v", err)
+
+		provider, err := iam.CreateOIDCProvider(ctx, cloudaws.OIDCProvider{URL: "https://" + name + ".example.com", ClientIDs: []string{"a", "b"}})
+		Expect(err).ToNot(HaveOccurred())
+		found, err := iam.GetOIDCProvider(ctx, provider)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(found.ClientIDs).To(ConsistOf("a", "b"))
+
+		trust := cloudaws.PolicyDocument{Version: cloudaws.PolicyVersion, Statement: []cloudaws.PolicyStatement{{Effect: "Allow",
+			Principal: cloudaws.Principals{"Federated": {provider}}, Action: []string{"sts:AssumeRoleWithWebIdentity"},
+			Condition: map[string]map[string][]string{"StringEquals": {name + ".example.com:aud": {"a"}}}}}}
+		arn, err := iam.CreateRole(ctx, cloudaws.Role{Name: name, Trust: trust})
+		Expect(err).ToNot(HaveOccurred())
+		_, err = iam.CreateRole(ctx, cloudaws.Role{Name: name, Trust: trust})
+		Expect(cloudaws.IsAlreadyExists(err)).To(BeTrue(), "%v", err)
+		trust.Statement[0].Condition["StringEquals"][name+".example.com:aud"] = []string{"b"}
+		Expect(iam.SetRoleTrust(ctx, name, trust)).To(Succeed())
+		role, err := iam.GetRole(ctx, name)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(role.ARN).To(Equal(arn))
+		Expect(role.Trust).To(Equal(trust))
+
+		Expect(iam.PutRolePolicy(ctx, name, "read", cloudaws.PolicyDocument{Version: cloudaws.PolicyVersion, Statement: []cloudaws.PolicyStatement{{Effect: "Allow", Action: []string{"s3:GetObject"}, Resource: []string{"*"}}}})).To(Succeed())
+		Expect(iam.DeleteRolePolicy(ctx, name, "read")).To(Succeed())
+		Expect(iam.DeleteRole(ctx, name)).To(Succeed())
+		Expect(iam.DeleteOIDCProvider(ctx, provider)).To(Succeed())
+	})
+
 	It("S3 write, stat, list, read and delete through the fs filesystem", func(ctx SpecContext) {
 		bucket := "commons-db-" + suffix
-		Expect(session.S3(cloudaws.S3Options{PathStyle: true}).CreateBucket(ctx, bucket)).To(Succeed())
+		Expect(session.S3(cloudaws.S3Options{PathStyle: true}).CreateBucket(ctx, bucket, cloudaws.CreateBucketOptions{})).To(Succeed())
 		conn := connection.S3Connection{AWSConnection: awsConnection(), Bucket: bucket, UsePathStyle: true}
 		filesystem, err := conn.Filesystem(dbctx.New())
 		Expect(err).ToNot(HaveOccurred())
@@ -87,7 +118,7 @@ var _ = Describe("ministack integration", Label("integration"), Ordered, func() 
 		func(ctx SpecContext, key string) {
 			s3 := session.S3(cloudaws.S3Options{PathStyle: true})
 			bucket := fmt.Sprintf("keys-%s-%d", suffix, GinkgoParallelProcess())
-			if err := s3.CreateBucket(ctx, bucket); err != nil {
+			if err := s3.CreateBucket(ctx, bucket, cloudaws.CreateBucketOptions{}); err != nil {
 				Expect(err).To(MatchError(ContainSubstring("BucketAlready")))
 			}
 			ref := cloudaws.S3ObjectRef{Bucket: bucket, Key: key}
@@ -113,10 +144,10 @@ var _ = Describe("ministack integration", Label("integration"), Ordered, func() 
 
 	It("KMS encrypt then decrypt round-trips through the KMS client", func(ctx SpecContext) {
 		kms := session.KMS()
-		keyID, err := kms.CreateKey(ctx)
+		key, err := kms.CreateKey(ctx, cloudaws.KMSKey{}, cloudaws.CreateKeyOptions{})
 		Expect(err).ToNot(HaveOccurred())
 
-		ciphertext, err := kms.Encrypt(ctx, cloudaws.KMSEncryptInput{KeyID: keyID, Plaintext: []byte("top secret")})
+		ciphertext, err := kms.Encrypt(ctx, cloudaws.KMSEncryptInput{KeyID: key.ID, Plaintext: []byte("top secret")})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(ciphertext).ToNot(Equal([]byte("top secret")))
 		plaintext, err := kms.Decrypt(ctx, cloudaws.KMSDecryptInput{CiphertextBlob: ciphertext})
