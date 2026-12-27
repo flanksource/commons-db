@@ -234,6 +234,7 @@ jobs:
         if: matrix.module == 'cmd/fcurl'
         run: |
           corepack enable pnpm
+          corepack prepare pnpm@11.22.0 --activate
           make tidy-check build test lint
           GOOS=windows GOARCH=amd64 make compile
           GOOS=darwin GOARCH=arm64 make compile
