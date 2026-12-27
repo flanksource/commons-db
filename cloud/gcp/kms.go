@@ -17,12 +17,10 @@ type KMSClient struct{ *api }
 
 // NewKMSClient builds a Cloud KMS client.
 func NewKMSClient(opts Options) (*KMSClient, error) {
-	client, err := newInstallAPI(opts, kmsDefaultRoot, kmsAPIPath)
+	client, err := newAPI(opts, kmsDefaultRoot, kmsAPIPath)
 	if err != nil {
 		return nil, err
 	}
-	// Requests have secrets in the body.
-	client.http.RedirectPolicy(0)
 	return &KMSClient{api: client}, nil
 }
 

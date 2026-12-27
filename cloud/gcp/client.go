@@ -49,8 +49,11 @@ type api struct {
 }
 
 // newAPI builds the HTTP client for a service rooted at defaultRoot, whose
-// versioned paths start with versionPath.
+// versioned paths start with versionPath. A token goes to no other machine over http.
 func newAPI(opts Options, defaultRoot, versionPath string) (*api, error) {
+	if opts.TokenSource != nil && opts.Endpoint != "" && !endpoint.Secure(opts.Endpoint) {
+		return nil, fmt.Errorf("gcp: invalid endpoint %q: want an https URL", endpoint.Redact(opts.Endpoint))
+	}
 	base, err := serviceBase(opts.Endpoint, defaultRoot, versionPath)
 	if err != nil {
 		return nil, err
@@ -62,17 +65,9 @@ func newAPI(opts Options, defaultRoot, versionPath string) (*api, error) {
 	return &api{http: client, base: base}, nil
 }
 
-// newInstallAPI is newAPI for keys and for what sets a project up, where a token is
-// worth more than an emulator on another machine.
-func newInstallAPI(opts Options, defaultRoot, versionPath string) (*api, error) {
-	if opts.TokenSource != nil && opts.Endpoint != "" && !endpoint.Secure(opts.Endpoint) {
-		return nil, fmt.Errorf("gcp: invalid endpoint %q: want an https URL", endpoint.Redact(opts.Endpoint))
-	}
-	return newAPI(opts, defaultRoot, versionPath)
-}
-
 func newHTTPClient(opts Options) (*chttp.Client, error) {
-	client := chttp.NewClient().
+	// The services do not redirect, and requests have a token or a secret.
+	client := chttp.NewClient().RedirectPolicy(0).
 		RetryStrategy(chttp.RetryOnStatus(retryAttempts, retryDelay, 429, 500, 502, 503, 504))
 	if _, err := client.TLSConfig(chttp.TLSConfig{InsecureSkipVerify: opts.SkipTLSVerify}); err != nil {
 		return nil, fmt.Errorf("gcp: configuring TLS: %w", err)
@@ -146,7 +141,7 @@ func (a *api) send(ctx context.Context, c call) (*chttp.Response, error) {
 	}
 	resp, err := request.Do(c.Method, c.URL)
 	if err != nil {
-		return nil, fmt.Errorf("gcp: %s %s: %w", c.Method, redactQuery(c.URL), err)
+		return nil, fmt.Errorf("gcp: %s %s: %w", c.Method, redactQuery(c.URL), endpoint.CleanError(err))
 	}
 	if !resp.IsOK() && !slices.Contains(c.AcceptStatus, resp.StatusCode) {
 		defer resp.Body.Close()

@@ -29,7 +29,7 @@ func NewNetworksClient(project string, opts Options) (*NetworksClient, error) {
 	if project == "" {
 		return nil, fmt.Errorf("gcp: a project is required")
 	}
-	client, err := newInstallAPI(opts, computeDefaultRoot, computeAPIPath)
+	client, err := newAPI(opts, computeDefaultRoot, computeAPIPath)
 	if err != nil {
 		return nil, err
 	}

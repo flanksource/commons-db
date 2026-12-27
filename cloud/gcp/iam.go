@@ -25,7 +25,7 @@ type IAMClient struct{ *api }
 
 // NewIAMClient builds an IAM client.
 func NewIAMClient(opts Options) (*IAMClient, error) {
-	client, err := newInstallAPI(opts, iamDefaultRoot, iamAPIPath)
+	client, err := newAPI(opts, iamDefaultRoot, iamAPIPath)
 	if err != nil {
 		return nil, err
 	}

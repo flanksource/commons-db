@@ -10,10 +10,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	chttp "github.com/flanksource/commons/http"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 const (
@@ -39,6 +42,8 @@ type StorageClient struct {
 	// once sends nothing again that may have worked: a second conditional upload would
 	// find the object of the first.
 	once *api
+	// session sends no token: the address of a resumable session is one.
+	session *api
 	// uploadBase is the root of the upload endpoints.
 	uploadBase string
 }
@@ -104,7 +109,12 @@ func NewStorageClient(opts Options) (*StorageClient, error) {
 	// Streams outlive the default whole-request timeout; contexts bound them.
 	client.http.Timeout(0)
 	once.http.Timeout(0)
-	return &StorageClient{api: client, once: once, uploadBase: root + storageUploadPath}, nil
+	session, err := newAPI(Options{SkipTLSVerify: opts.SkipTLSVerify}, root, storageAPIPath)
+	if err != nil {
+		return nil, err
+	}
+	session.http.Timeout(0)
+	return &StorageClient{api: client, once: once, session: session, uploadBase: root + storageUploadPath}, nil
 }
 
 func storageRoot(endpoint string) (string, error) {
@@ -214,8 +224,8 @@ type WriteObjectOptions struct {
 	IfAbsent bool
 }
 
-// WriteObject uploads Body. A body that fits one chunk is sent in a single
-// request; anything longer, or of unknown length, is streamed through a
+// WriteObject uploads Body. A body shorter than one chunk is sent in a single
+// request; anything else, or of unknown length, is streamed through a
 // resumable session one chunk at a time, so memory use stays at one chunk.
 func (s *StorageClient) WriteObject(ctx context.Context, o WriteObjectOptions) (*Object, error) {
 	chunkSize := o.ChunkSize
@@ -286,6 +296,9 @@ func (s *StorageClient) startResumable(ctx context.Context, o WriteObjectOptions
 	if session == "" {
 		return "", fmt.Errorf("gcp: starting upload of %s/%s: response has no session Location", o.Bucket, o.Name)
 	}
+	if strings.HasPrefix(s.uploadBase, "https:") && !endpoint.Secure(session) {
+		return "", fmt.Errorf("gcp: starting upload of %s/%s: the session is at %s, and not at an https URL", o.Bucket, o.Name, endpoint.Redact(session))
+	}
 	return session, nil
 }
 
@@ -315,31 +328,80 @@ func (s *StorageClient) uploadResumable(ctx context.Context, o WriteObjectOption
 	}
 }
 
-// putChunk sends one chunk of a resumable session. Every chunk but the last is
-// acknowledged with 308; the last returns the created object.
+// putChunk sends one chunk of a resumable session, and again what the server did
+// not store of it. The last returns the created object.
 func (s *StorageClient) putChunk(ctx context.Context, session string, chunk []byte, offset int64, last bool) (*Object, error) {
-	total := "*"
-	if last {
-		total = fmt.Sprint(offset + int64(len(chunk)))
+	end := offset + int64(len(chunk))
+	for stalled := 0; ; {
+		object, stored, err := s.putRange(ctx, session, chunk, offset, last)
+		switch {
+		case err != nil || object != nil:
+			return object, err
+		case stored < offset || stored > end:
+			return nil, fmt.Errorf("gcp: uploading bytes %d to %d: the server has %d bytes", offset, end, stored)
+		case stored == end && !last:
+			return nil, nil
+		case stored > offset:
+			stalled = 0
+		default:
+			if stalled++; stalled == retryAttempts {
+				return nil, fmt.Errorf("gcp: uploading bytes %d to %d: the server takes no more than %d", offset, end, stored)
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(retryDelay << stalled):
+			}
+		}
+		chunk, offset = chunk[stored-offset:], stored
 	}
-	rangeHeader := fmt.Sprintf("bytes %d-%d/%s", offset, offset+int64(len(chunk))-1, total)
-	resp, err := s.send(ctx, call{
+}
+
+// putRange sends bytes of a resumable session once. It returns the object when that
+// completes it, or else how many bytes the server has from the start.
+func (s *StorageClient) putRange(ctx context.Context, session string, data []byte, offset int64, last bool) (*Object, int64, error) {
+	total, sent := "*", "*"
+	if last {
+		total = fmt.Sprint(offset + int64(len(data)))
+	}
+	if len(data) > 0 {
+		sent = fmt.Sprintf("%d-%d", offset, offset+int64(len(data))-1)
+	}
+	contentRange := "bytes " + sent + "/" + total
+	resp, err := s.session.send(ctx, call{
 		Method:       http.MethodPut,
 		URL:          session,
-		Headers:      map[string]string{"Content-Range": rangeHeader},
-		Body:         chunk,
+		Headers:      map[string]string{"Content-Range": contentRange},
+		Body:         data,
 		AcceptStatus: []int{http.StatusPermanentRedirect},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("gcp: uploading chunk %s: %w", rangeHeader, err)
+		return nil, 0, fmt.Errorf("gcp: uploading %s: %w", contentRange, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusPermanentRedirect {
+		stored, err := storedBytes(resp.Header.Get("Range"))
+		return nil, stored, err
+	}
 	if !last {
-		return nil, nil
+		return nil, 0, fmt.Errorf("gcp: uploading %s: the server ended the upload early", contentRange)
 	}
 	var object Object
 	if err := json.NewDecoder(resp.Body).Decode(&object); err != nil {
-		return nil, fmt.Errorf("gcp: decoding upload result: %w", err)
+		return nil, 0, fmt.Errorf("gcp: decoding upload result: %w", err)
 	}
-	return &object, nil
+	return &object, 0, nil
+}
+
+// storedBytes reads the Range of an unfinished upload, such as bytes=0-524287. There
+// is none while the server has nothing.
+func storedBytes(header string) (int64, error) {
+	if header == "" {
+		return 0, nil
+	}
+	last, err := strconv.ParseInt(strings.TrimPrefix(header, "bytes=0-"), 10, 64)
+	if err != nil || last < 0 {
+		return 0, fmt.Errorf("gcp: an upload has the invalid Range %q", header)
+	}
+	return last + 1, nil
 }

@@ -163,6 +163,9 @@ var _ = Describe("Installing in a project", func() {
 			func(o gcp.Options) error { _, err := gcp.NewProjectsClient(o); return err },
 			func(o gcp.Options) error { _, err := gcp.NewServicesClient(o); return err },
 			func(o gcp.Options) error { _, err := gcp.NewNetworksClient("p", o); return err },
+			func(o gcp.Options) error { _, err := gcp.NewStorageClient(o); return err },
+			func(o gcp.Options) error { _, err := gcp.NewBigQueryClient(o); return err },
+			func(o gcp.Options) error { _, err := gcp.NewPubSubClient(o); return err },
 		} {
 			err := build(gcp.Options{Endpoint: "http://ada:secret@example.com", TokenSource: staticToken(testToken)})
 			Expect(err).To(MatchError(ContainSubstring("https")))
