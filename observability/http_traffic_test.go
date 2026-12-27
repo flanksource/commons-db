@@ -51,7 +51,7 @@ var _ = Describe("HTTP traffic tap", func() {
 
 	It("keeps the credentials of a signed URL out of a capture of metadata", func() {
 		collector := har.NewCollector(har.DefaultConfig())
-		client := &netHTTP.Client{Transport: metadataHARMiddleware(collector)(netHTTP.DefaultTransport)}
+		client := &netHTTP.Client{Transport: collector.MetadataMiddleware()(netHTTP.DefaultTransport)}
 		resp, err := client.Get(server.URL + "/api?page=2&X-Amz-Signature=not-for-the-log")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(resp.Body.Close()).To(Succeed())

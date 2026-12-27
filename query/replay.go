@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flanksource/commons/collections"
 	commonshttp "github.com/flanksource/commons/http"
 	"github.com/flanksource/commons/logger"
 
@@ -550,13 +551,10 @@ func sanitizeReplayHeaders(headers map[string]string) map[string]string {
 	return out
 }
 
+// isSensitiveHeader leaves the idempotency key readable: it is no credential, and
+// the preview hash must change with it.
 func isSensitiveHeader(name string) bool {
-	for _, sensitive := range logger.SensitiveHeaders {
-		if strings.EqualFold(sensitive, name) {
-			return true
-		}
-	}
-	return false
+	return !strings.EqualFold(name, "Idempotency-Key") && collections.MatchItems(name, logger.CommonRedactedHeaders...)
 }
 
 func flattenHTTPHeaders(headers http.Header) map[string]string {

@@ -2,8 +2,6 @@ package observability
 
 import (
 	netHTTP "net/http"
-	"strings"
-	"time"
 
 	"github.com/flanksource/commons/har"
 	commonsHTTP "github.com/flanksource/commons/http"
@@ -70,7 +68,7 @@ func ApplyHTTPClientObservability(ctx any, feature string, client *commonsHTTP.C
 		if level >= logger.Trace {
 			client.HARCollector(collector)
 		} else {
-			middleware := metadataHARMiddleware(collector)
+			middleware := collector.MetadataMiddleware()
 			client.Use(middleware)
 			tokenTransport = middleware
 		}
@@ -113,7 +111,7 @@ func harCollectorMiddleware(ctx any, feature string, explicit *har.Collector) mi
 	if level >= logger.Trace {
 		return collector.Middleware()
 	}
-	return metadataHARMiddleware(collector)
+	return collector.MetadataMiddleware()
 }
 
 func httpLoggerWithContent(rt netHTTP.RoundTripper, headers, bodies bool) netHTTP.RoundTripper {
@@ -135,58 +133,4 @@ func httpLoggerWithContent(rt netHTTP.RoundTripper, headers, bodies bool) netHTT
 	}
 	l.SkipHeader(logger.SensitiveHeaders)
 	return l.RoundTripper(rt)
-}
-
-// metadataHARMiddleware records request/response metadata (no bodies) into the
-// collector, used when the HAR level is Debug but below Trace.
-func metadataHARMiddleware(collector *har.Collector) middlewares.Middleware {
-	return func(next netHTTP.RoundTripper) netHTTP.RoundTripper {
-		return middlewares.RoundTripperFunc(func(req *netHTTP.Request) (*netHTTP.Response, error) {
-			started := time.Now()
-			entry := &har.Entry{
-				StartedDateTime: started.UTC().Format(time.RFC3339),
-				Request:         har.RedactRequest(req.URL, req.Header, collector.Config),
-			}
-			entry.Request.Method, entry.Request.HTTPVersion = req.Method, harHTTPVersion(req.Proto)
-			entry.Request.Cookies, entry.Request.HeadersSize, entry.Request.BodySize = []har.Cookie{}, -1, -1
-
-			waitStart := time.Now()
-			resp, err := next.RoundTrip(req)
-			waitMs := float64(time.Since(waitStart).Microseconds()) / 1000.0
-
-			entry.Timings = har.Timings{Wait: waitMs}
-			entry.Time = waitMs
-			if resp != nil {
-				entry.Response = har.Response{
-					Status:      resp.StatusCode,
-					StatusText:  resp.Status,
-					HTTPVersion: harHTTPVersion(resp.Proto),
-					Cookies:     []har.Cookie{},
-					Headers:     har.RedactRequest(nil, resp.Header, collector.Config).Headers,
-					Content:     har.Content{Size: -1},
-					RedirectURL: "",
-					HeadersSize: -1,
-					BodySize:    -1,
-				}
-			} else {
-				entry.Response = har.Response{
-					Cookies:     []har.Cookie{},
-					Headers:     []har.Header{},
-					Content:     har.Content{Size: -1},
-					HeadersSize: -1,
-					BodySize:    -1,
-				}
-			}
-
-			collector.Add(entry)
-			return resp, err
-		})
-	}
-}
-
-func harHTTPVersion(proto string) string {
-	if strings.TrimSpace(proto) == "" {
-		return "HTTP/1.1"
-	}
-	return proto
 }
