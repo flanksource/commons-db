@@ -257,6 +257,8 @@ func (h *connectionBrowserHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		writeJSON(w, descriptor)
+	case tail == "/explain" && r.Method == http.MethodPost:
+		h.serveExplain(w, r, conn)
 	case tail == "/query" && r.Method == http.MethodPost:
 		h.serveQuery(w, r, conn)
 	case tail == "/export" && r.Method == http.MethodPost:

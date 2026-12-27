@@ -9,6 +9,12 @@ func addBrowserTracePaths(spec *rpc.OpenAPISpec) {
 	if spec.Paths == nil {
 		spec.Paths = map[string]rpc.OpenAPIPath{}
 	}
+	spec.Paths["/api/v1/connection/{id}/browser/explain"] = rpc.OpenAPIPath{"post": {
+		Summary: "Estimate a SQL Server execution plan without executing the statement", Tags: []string{"Connections"},
+		Parameters:  []rpc.OpenAPIParameter{{Name: "id", In: "path", Required: true, Schema: &rpc.OpenAPISchema{Type: "string"}}},
+		RequestBody: &rpc.OpenAPIRequestBody{Required: true, Content: map[string]rpc.OpenAPIMediaType{"application/json": {Schema: rpc.SchemaForStruct(explainRequest{})}}},
+		Responses:   map[string]rpc.OpenAPIResponse{"200": {Description: "Estimated XML plan and operator tree", Content: map[string]rpc.OpenAPIMediaType{"application/json": {Schema: rpc.SchemaForStruct(estimatedPlan{})}}}, "400": {Description: "Invalid SQL Server plan request"}, "404": {Description: "Unknown connection"}, "502": {Description: "Malformed plan"}},
+	}}
 	for suffix, response := range map[string]rpc.OpenAPIResponse{
 		"":           {Description: "Trace result", Content: map[string]rpc.OpenAPIMediaType{"application/json": {Schema: rpc.SchemaForStruct(tracequery.SearchResult{})}}},
 		"/{traceId}": tracequery.DetailResponse("Trace result"),

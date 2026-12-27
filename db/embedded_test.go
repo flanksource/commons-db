@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -131,4 +132,95 @@ func TestStartEmbedded_PerformanceDiagnostics(t *testing.T) {
 	assert.Contains(t, preloadedLibraries, "pg_stat_statements")
 	assert.Equal(t, "on", trackIOTiming)
 	assert.Equal(t, "pg_stat_statements", extension)
+}
+
+func TestWithStatementStats(t *testing.T) {
+	for configured, want := range map[string]string{
+		"":                                 "pg_stat_statements",
+		"auto_explain":                     "auto_explain,pg_stat_statements",
+		"auto_explain, pg_stat_statements": "auto_explain,pg_stat_statements",
+		`"pg_stat_statements"`:             "pg_stat_statements",
+	} {
+		assert.Equal(t, want, withStatementStats(configured), "configured %q", configured)
+	}
+}
+
+// startWithoutDiagnostics leaves a cluster running the way a plain
+// `pg_ctl restart`, which omits the diagnostics start flags, leaves it, and
+// stops it when the test ends. The restart also drops the connection
+// embedded-postgres's health check leaks in the process that started it.
+func startWithoutDiagnostics(t *testing.T, dir string) *embeddedRuntime {
+	t.Helper()
+	_, _, err := StartEmbedded(EmbeddedConfig{DataDir: dir, Database: "diagnostics", KeepRunning: true})
+	require.NoError(t, err)
+	runtime, err := newEmbeddedRuntime(EmbeddedConfig{DataDir: dir, Database: "diagnostics"})
+	require.NoError(t, err)
+	require.NoError(t, runtime.resolveLockedConfig())
+	t.Cleanup(func() {
+		_ = exec.Command(runtime.pgCtl(), "stop", "-D", runtime.dataPath, "-m", "immediate").Run()
+	})
+	output, err := exec.Command(runtime.pgCtl(), "restart", "-D", runtime.dataPath, "-m", "fast", "-w",
+		"-l", filepath.Join(dir, "plain-restart.log")).CombinedOutput()
+	require.NoError(t, err, string(output))
+	return runtime
+}
+
+func requireSavedDiagnostics(t *testing.T, dir string) {
+	t.Helper()
+	saved, err := os.ReadFile(filepath.Join(dir, "data", "postgresql.auto.conf"))
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "shared_preload_libraries = 'pg_stat_statements'")
+	assert.Contains(t, string(saved), "track_io_timing = 'on'")
+}
+
+func TestStartEmbedded_RestartsReusedServerToLoadDiagnostics(t *testing.T) {
+	if os.Getenv("COMMONS_DB_EMBEDDED_TEST") == "" {
+		t.Skip("set COMMONS_DB_EMBEDDED_TEST=1 to run embedded-postgres integration tests")
+	}
+	dir := t.TempDir()
+	startWithoutDiagnostics(t, dir)
+
+	dsn, _, err := StartEmbedded(EmbeddedConfig{DataDir: dir, Database: "diagnostics", PerformanceDiagnostics: true})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, dsn)
+	require.NoError(t, err)
+	defer conn.Close(context.Background()) //nolint:errcheck
+	var preloadedLibraries, trackIOTiming, extension string
+	require.NoError(t, conn.QueryRow(ctx, "SHOW shared_preload_libraries").Scan(&preloadedLibraries))
+	require.NoError(t, conn.QueryRow(ctx, "SHOW track_io_timing").Scan(&trackIOTiming))
+	require.NoError(t, conn.QueryRow(ctx,
+		"SELECT extname FROM pg_extension WHERE extname = 'pg_stat_statements'").Scan(&extension))
+	assert.Equal(t, "pg_stat_statements", preloadedLibraries)
+	assert.Equal(t, "on", trackIOTiming)
+	assert.Equal(t, "pg_stat_statements", extension)
+	requireSavedDiagnostics(t, dir)
+}
+
+func TestStartEmbedded_ConnectedClientDefersDiagnosticsRestart(t *testing.T) {
+	if os.Getenv("COMMONS_DB_EMBEDDED_TEST") == "" {
+		t.Skip("set COMMONS_DB_EMBEDDED_TEST=1 to run embedded-postgres integration tests")
+	}
+	dir := t.TempDir()
+	runtime := startWithoutDiagnostics(t, dir)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, err := pgx.Connect(ctx, runtime.dsn()+"&application_name=held-client")
+	require.NoError(t, err)
+	defer client.Close(context.Background()) //nolint:errcheck
+	var startedBefore time.Time
+	require.NoError(t, client.QueryRow(ctx, "SELECT pg_postmaster_start_time()").Scan(&startedBefore))
+
+	_, _, err = StartEmbedded(EmbeddedConfig{DataDir: dir, Database: "diagnostics", PerformanceDiagnostics: true})
+	var pending *PendingRestartError
+	require.ErrorAs(t, err, &pending)
+	assert.Equal(t, []ConnectedClient{{Application: "held-client", Connections: 1}}, pending.Clients)
+	requireSavedDiagnostics(t, dir)
+
+	var startedAfter time.Time
+	require.NoError(t, client.QueryRow(ctx, "SELECT pg_postmaster_start_time()").Scan(&startedAfter))
+	assert.Equal(t, startedBefore, startedAfter, "the server must not restart under a connected client")
 }
