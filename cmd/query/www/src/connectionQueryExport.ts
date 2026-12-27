@@ -1,4 +1,4 @@
-import { followDownload, triggerDownload, type QueryBrowserExportRequest } from "@flanksource/clicky-ui";
+import { downloadFollowed, type QueryBrowserExportRequest } from "@flanksource/clicky-ui";
 import { fetchJSON } from "@flanksource/clicky-ui/profiles";
 
 /**
@@ -16,6 +16,5 @@ export async function downloadExport(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
   });
-  triggerDownload(`${url}/${id}`);
-  await followDownload(`${url}/${id}/status`, onProgress);
+  await downloadFollowed({ url: `${url}/${id}`, statusUrl: `${url}/${id}/status` }, onProgress);
 }

@@ -25,9 +25,8 @@ afterEach(() => {
 
 it("starts the browser's own download and reports its rows until it is written", async () => {
   answers({ id: "a1" }, { state: "running", rows: 5000 }, { state: "done", rows: 7000 });
-  const progress = vi.fn();
+  const progress = vi.fn(() => expect(document.querySelector("iframe")?.getAttribute("src")).toBe("/export/a1"));
   expect(await run(progress)).toBe("saved");
-  expect(document.querySelector("iframe")?.getAttribute("src")).toBe("/export/a1");
   expect(progress.mock.calls).toEqual([[5000], [7000]]);
 });
 
