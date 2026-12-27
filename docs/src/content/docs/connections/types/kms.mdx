@@ -30,6 +30,7 @@ type Keeper interface {
 | Field | YAML key | Meaning |
 | --- | --- | --- |
 | `KeyID` | `keyID` | An alias such as `alias/ExampleAlias?region=us-east-1`, or the key ARN |
+| `Endpoint` | `endpoint` | Where KMS is, such as a VPC endpoint or an emulator. The `url` of a stored record. Default: the region's KMS endpoint |
 
 ```yaml
 apiVersion: mission-control.flanksource.com/v1

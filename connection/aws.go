@@ -144,16 +144,23 @@ func (t *AWSConnection) Populate(ctx ConnectionContext) error {
 // TLS settings and the credentials chain described in aws_credentials.go.
 // Call this on a hydrated connection.
 func (t *AWSConnection) Client(ctx context.Context) (*cloudaws.Session, error) {
+	return t.session(ctx, nil)
+}
+
+// session is Client with the endpoints of services that the connection's own
+// endpoint does not apply to.
+func (t *AWSConnection) session(ctx context.Context, serviceEndpoints map[string]string) (*cloudaws.Session, error) {
 	credentials, err := t.resolveCredentials(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return cloudaws.NewSession(cloudaws.SessionOptions{
-		Region:        credentials.Region,
-		Endpoint:      t.Endpoint,
-		Credentials:   credentials.Provider,
-		SkipTLSVerify: t.SkipTLSVerify,
-		Customize:     traceHTTP(ctx),
+		Region:           credentials.Region,
+		Endpoint:         t.Endpoint,
+		ServiceEndpoints: serviceEndpoints,
+		Credentials:      credentials.Provider,
+		SkipTLSVerify:    t.SkipTLSVerify,
+		Customize:        traceHTTP(ctx),
 	})
 }
 
