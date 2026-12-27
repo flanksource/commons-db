@@ -1,3 +1,4 @@
+import type { QueryPlan } from "@flanksource/clicky-ui";
 import { mountPath } from "./mount";
 
 export type TraceState =
@@ -109,6 +110,15 @@ export async function fetchTraceSnapshot(
     requestJSON<TraceRow[]>(`${base}/result`),
   ]);
   return { session, rows };
+}
+
+/** Estimates the plan of a traced statement, in the database it ran in. */
+export function estimatePlan(connectionID: string, row: TraceRow): Promise<{ plan: string; parsed: QueryPlan }> {
+  return requestJSON(`${mountPath}/api/v1/connection/${encodeURIComponent(connectionID)}/browser/explain`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sql: row.statement, database: row.database_name }),
+  });
 }
 
 export function isTerminalSession(session: SessionInfo): boolean {
