@@ -37,7 +37,11 @@ func (e *APIError) Is(target error) bool {
 func (e *APIError) notFound() bool {
 	switch e.Code {
 	case "NoSuchKey", "NotFound", "NoSuchBucket", "NotFoundException", "NoSuchEntity",
-		"ResourceNotFoundException", "ObjectLockConfigurationNotFoundError", "NoSuchObjectLockConfiguration":
+		"ResourceNotFoundException", "ChangeSetNotFound", "ObjectLockConfigurationNotFoundError", "NoSuchObjectLockConfiguration":
+		return true
+	}
+	// CloudFormation has no code of its own for a stack that is not there.
+	if e.Service == ServiceCloudFormation && e.Code == "ValidationError" && strings.HasSuffix(e.Message, "does not exist") {
 		return true
 	}
 	// EC2 has a code for each kind of resource, such as InvalidVpcID.NotFound.
