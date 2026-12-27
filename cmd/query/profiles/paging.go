@@ -551,6 +551,7 @@ func setExportHeaders(w http.ResponseWriter, r *http.Request, profileName string
 	// total at all is a third answer: without it, a missing X-Total-Count reads
 	// the same as a zero one, so the relation is always stated.
 	header.Set("X-Total-Relation", response.total.Relation())
+	header.Set("X-Content-Type-Options", "nosniff")
 	if response.total != nil {
 		header.Set("X-Total-Count", strconv.FormatInt(response.total.Value, 10))
 	}
