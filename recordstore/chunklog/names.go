@@ -145,7 +145,7 @@ type tierChunk struct {
 
 func parseTierChunk(key string) (tierChunk, bool) {
 	name := path.Base(key)
-	tier, isTier := strings.CutPrefix(path.Base(path.Dir(key)), "t")
+	dir, isTier := strings.CutPrefix(path.Base(path.Dir(key)), "t")
 	if !strings.HasSuffix(name, tierSuffix) || !isTier {
 		return tierChunk{}, false
 	}
@@ -153,11 +153,12 @@ func parseTierChunk(key string) (tierChunk, bool) {
 	if len(parts) < 4 {
 		return tierChunk{}, false
 	}
-	numbers, ok := parseInts(tier, parts[0], parts[1], parts[2])
-	if !ok {
+	tier, err := strconv.Atoi(dir)
+	numbers, ok := parseInts(parts[0], parts[1], parts[2])
+	if err != nil || !ok {
 		return tierChunk{}, false
 	}
-	return tierChunk{Tier: int(numbers[0]), First: numbers[1], Last: numbers[2]}, true
+	return tierChunk{Tier: tier, First: numbers[0], Last: numbers[1]}, true
 }
 
 func manifestKey(prefix string, ref StreamRef, tier int, firstGseq int64) string {
