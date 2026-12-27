@@ -157,12 +157,16 @@ func (t *AWSConnection) Client(ctx context.Context) (*cloudaws.Session, error) {
 }
 
 // traceHTTP adds request/response logging to each service client when the
-// context is tracing.
-func traceHTTP(ctx context.Context) func(*commonshttp.Client) *commonshttp.Client {
+// context is tracing. It shows no bodies of KMS, which have secrets in plain text.
+func traceHTTP(ctx context.Context) func(string, *commonshttp.Client) *commonshttp.Client {
 	if !ctx.IsTrace() {
 		return nil
 	}
-	return func(c *commonshttp.Client) *commonshttp.Client {
-		return c.WithLogger(ctx.Logger).WithHttpLogging(logger.Trace, logger.Trace2)
+	return func(service string, c *commonshttp.Client) *commonshttp.Client {
+		bodies := logger.Trace2
+		if service == cloudaws.ServiceKMS {
+			bodies = logger.Silent
+		}
+		return c.WithLogger(ctx.Logger).WithHttpLogging(logger.Trace, bodies)
 	}
 }

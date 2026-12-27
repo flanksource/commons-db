@@ -13,6 +13,8 @@ import (
 
 	commonshttp "github.com/flanksource/commons/http"
 	"github.com/flanksource/commons/http/middlewares/azuread"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 const (
@@ -51,14 +53,14 @@ func postJSON(ctx context.Context, client *commonshttp.Client, rawURL string, qu
 	}
 	resp, err := req.Post(rawURL, in)
 	if err != nil {
-		return fmt.Errorf("POST %s: %w", rawURL, err)
+		return fmt.Errorf("azure: %w", endpoint.CleanError(err))
 	}
 	defer resp.Body.Close()
 	if !resp.IsOK() {
 		return newAPIError(resp)
 	}
 	if err := resp.Into(out); err != nil {
-		return fmt.Errorf("decoding response from %s: %w", rawURL, err)
+		return fmt.Errorf("decoding response from %s: %w", endpoint.Redact(rawURL), err)
 	}
 	return nil
 }

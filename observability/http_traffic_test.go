@@ -49,6 +49,19 @@ var _ = Describe("HTTP traffic tap", func() {
 		Expect(entries[0].Response.Content.Text).To(Equal(`{"ok":true}`))
 	})
 
+	It("keeps the credentials of a signed URL out of a capture of metadata", func() {
+		collector := har.NewCollector(har.DefaultConfig())
+		client := &netHTTP.Client{Transport: metadataHARMiddleware(collector)(netHTTP.DefaultTransport)}
+		resp, err := client.Get(server.URL + "/api?page=2&X-Amz-Signature=not-for-the-log")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(resp.Body.Close()).To(Succeed())
+		request := collector.Entries()[0].Request
+		Expect(request.Method).To(Equal("GET"))
+		Expect(request.URL).To(And(ContainSubstring("page=2"), Not(ContainSubstring("not-for-the-log"))))
+		Expect(request.QueryString).To(ContainElement(har.QueryString{Name: "page", Value: "2"}))
+		Expect(request.QueryString).NotTo(ContainElement(HaveField("Value", ContainSubstring("not-for-the-log"))))
+	})
+
 	It("keeps features apart, matching names as the HAR level does", func() {
 		prometheus, loki := har.NewCollector(har.DefaultConfig()), har.NewCollector(har.DefaultConfig())
 		DeferCleanup(ObserveHTTP(" Prometheus ", prometheus))

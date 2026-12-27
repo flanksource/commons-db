@@ -55,7 +55,7 @@ func NewResourceManagerClient(opts ResourceManagerOptions) (*ResourceManagerClie
 	if root == "" {
 		root = resourceManagerRoot
 	}
-	if !endpoint.Secure(root) {
+	if !endpoint.SecureRoot(root) {
 		return nil, fmt.Errorf("azure: invalid endpoint %q: want an https URL", endpoint.Redact(root))
 	}
 	scope := opts.Scope

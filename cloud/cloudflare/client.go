@@ -58,7 +58,7 @@ func New(options Options) (*Client, error) {
 	if address == "" {
 		address = defaultEndpoint
 	}
-	if !endpoint.Secure(address) {
+	if !endpoint.SecureRoot(address) {
 		return nil, fmt.Errorf("cloudflare: invalid endpoint %q: want an https URL", endpoint.Redact(address))
 	}
 	build := func(retry commonshttp.RetryStrategy) (*commonshttp.Client, error) {
@@ -131,7 +131,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	}
 	resp, err := request.Do(method, c.base+path)
 	if err != nil {
-		return fmt.Errorf("cloudflare: %s %s: %w", method, where, err)
+		return fmt.Errorf("cloudflare: %s %s: %w", method, where, endpoint.CleanError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if !resp.IsOK() {

@@ -72,7 +72,7 @@ func NewKeyVaultClient(opts KeyVaultOptions) (*KeyVaultClient, error) {
 	if opts.VaultURL == "" {
 		return nil, errors.New("azure: vault URL is required")
 	}
-	if !endpoint.Secure(opts.VaultURL) {
+	if !endpoint.SecureRoot(opts.VaultURL) {
 		return nil, fmt.Errorf("azure: invalid vault URL %q: want an https URL", endpoint.Redact(opts.VaultURL))
 	}
 	scope := opts.Scope

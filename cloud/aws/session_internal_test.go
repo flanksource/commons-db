@@ -53,6 +53,24 @@ var _ = Describe("endpoint override", func() {
 		Expect(session.KMS().svc.baseURL).To(Equal("https://kms.eu-west-2.amazonaws.com"))
 	})
 
+	It("takes the secrets in requests to no other machine over http", func(ctx SpecContext) {
+		services := map[string]string{}
+		for _, name := range []string{ServiceSTS, ServiceKMS, ServiceEKS, ServiceIAM, ServiceEC2} {
+			services[name] = "http://emulator:4566"
+		}
+		session, err := testSession(SessionOptions{ServiceEndpoints: services})
+		Expect(err).ToNot(HaveOccurred())
+		_, err = session.KMS().Encrypt(ctx, KMSEncryptInput{KeyID: "k", Plaintext: []byte("secret")})
+		Expect(err).To(MatchError(ContainSubstring("want an https URL")))
+		for _, service := range []*service{session.STS().svc, session.EKS().svc, session.IAM().svc, session.EC2().svc, session.EC2().creating} {
+			Expect(service.err).To(MatchError(ContainSubstring("want an https URL")))
+		}
+		services[ServiceKMS] = "http://127.0.0.1:4566"
+		session, err = testSession(SessionOptions{ServiceEndpoints: services})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(session.KMS().svc.err).ToNot(HaveOccurred())
+	})
+
 	It("rejects an unknown ServiceEndpoints key", func() {
 		_, err := testSession(SessionOptions{ServiceEndpoints: map[string]string{"nope": "http://emulator:4566"}})
 		Expect(err).To(MatchError(ContainSubstring(`"nope"`)))

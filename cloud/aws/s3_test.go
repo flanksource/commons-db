@@ -154,7 +154,7 @@ var _ = Describe("S3", func() {
 		var sent []*http.Request
 		put := func(endpoints map[string]string) {
 			session, err := cloudaws.NewSession(cloudaws.SessionOptions{Region: testRegion, ServiceEndpoints: endpoints, Credentials: awssigv4.NewStaticCredentialsProvider(awsCreds()),
-				Customize: func(c *commonshttp.Client) *commonshttp.Client {
+				Customize: func(_ string, c *commonshttp.Client) *commonshttp.Client {
 					return c.Use(func(http.RoundTripper) http.RoundTripper {
 						return middlewares.RoundTripperFunc(func(r *http.Request) (*http.Response, error) {
 							sent = append(sent, r)

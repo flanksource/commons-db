@@ -44,7 +44,7 @@ func (w WorkloadIdentity) Token(ctx context.Context, scope string) (*oauth2.Toke
 	if authority == "" {
 		authority = azuread.DefaultAuthority
 	}
-	if !endpoint.Secure(authority) {
+	if !endpoint.SecureRoot(authority) {
 		return nil, fmt.Errorf("azure: invalid authority %q: want an https URL", endpoint.Redact(w.Authority))
 	}
 	assertion, err := w.Assertion(ctx)

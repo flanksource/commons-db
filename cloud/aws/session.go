@@ -58,8 +58,9 @@ type SessionOptions struct {
 	Credentials awssigv4.CredentialsProvider
 	// SkipTLSVerify disables certificate verification for HTTPS endpoints.
 	SkipTLSVerify bool
-	// Customize adjusts each service's HTTP client, e.g. to add request logging.
-	Customize func(*commonshttp.Client) *commonshttp.Client
+	// Customize adjusts the HTTP client of a service, one of the Service* names, e.g.
+	// to add request logging. Bodies of ServiceKMS have secrets in plain text.
+	Customize func(service string, client *commonshttp.Client) *commonshttp.Client
 }
 
 // Session is the shared configuration behind every typed service client.
@@ -173,7 +174,7 @@ func (s *Session) newClient(signingName string) (*commonshttp.Client, error) {
 		client.RedirectPolicy(0)
 	}
 	if s.options.Customize != nil {
-		client = s.options.Customize(client)
+		client = s.options.Customize(signingName, client)
 	}
 	return client, nil
 }
@@ -182,7 +183,12 @@ func (s *Session) newClient(signingName string) (*commonshttp.Client, error) {
 // signing scope, host is the public hostname prefix.
 func (s *Session) newService(name, signingName, host string) *service {
 	client, err := s.newClient(signingName)
-	return &service{name: name, baseURL: s.serviceURL(name, host), client: client, err: err}
+	base := s.serviceURL(name, host)
+	// The others are for S3 and its like on a private network.
+	if err == nil && !endpointScoped[name] && !endpoint.Secure(base) {
+		err = fmt.Errorf("invalid endpoint %q: want an https URL", endpoint.Redact(base))
+	}
+	return &service{name: name, baseURL: base, client: client, err: err}
 }
 
 // once makes a service repeat only what AWS turned away before doing anything. A
