@@ -3,7 +3,7 @@
 // stop route, from the Stop button and when the page unmounts.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectionTrace } from "./connectionTrace";
@@ -33,6 +33,12 @@ function json(body: unknown): Response {
   });
 }
 
+const PROFILE = "connection-c1-sql-xevent";
+const EVENT = { name: "rpc_completed", sql: "SELECT 1", rawStatement: "", database: "sales", durationMs: 12, cpuMs: 1, logicalReads: 3, writes: 0, rowCount: 1, username: "", clientApp: "", errorMessage: "" };
+let session: Record<string, unknown>;
+let events: string;
+const onEditor = vi.fn();
+
 let fetchMock: ReturnType<typeof vi.fn>;
 let pendingStart: Deferred | undefined;
 let container: HTMLDivElement;
@@ -52,9 +58,9 @@ function serveTraceAPI(deferStart: boolean) {
     if (method === "GET" && url === "/api/v1/connection/c1/trace/sessions")
       return Promise.resolve(json(SCHEMA));
     if (method === "GET" && url === "/api/v1/sessions/s1")
-      return Promise.resolve(json({ id: "s1", state: "running" }));
-    if (method === "GET" && url === "/api/v1/sessions/s1/result")
-      return Promise.resolve(json([]));
+      return Promise.resolve(json(session));
+    if (method === "GET" && url === "/api/v1/sessions/s1/events?format=ndjson")
+      return Promise.resolve(new Response(events));
     return Promise.resolve(new Response("404 page not found", { status: 404 }));
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -80,6 +86,11 @@ async function resolveStart() {
   });
 }
 
+function Linked({ to }: { to?: string }) {
+  const [selected, onSelect] = useState(to);
+  return <ConnectionTrace id="c1" selected={selected} onSelect={onSelect} onEditor={onEditor} earlier={<p>Earlier traces</p>} />;
+}
+
 async function unmount() {
   await act(async () => {
     root.unmount();
@@ -98,6 +109,8 @@ describe("ConnectionTrace stop", () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     pendingStart = undefined;
+    session = { id: "s1", state: "running", profile: PROFILE };
+    events = "";
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -108,11 +121,11 @@ describe("ConnectionTrace stop", () => {
     vi.unstubAllGlobals();
   });
 
-  async function mount() {
+  async function mount(to?: string) {
     await act(async () => {
       root.render(
         <QueryClientProvider client={new QueryClient()}>
-          <ConnectionTrace id="c1" />
+          <Linked {...(to ? { to } : {})} />
         </QueryClientProvider>,
       );
     });
@@ -135,6 +148,31 @@ describe("ConnectionTrace stop", () => {
     await click("Start");
     const [, init] = fetchMock.mock.calls.find(([, sent]) => (sent as RequestInit | undefined)?.method === "POST")!;
     expect(JSON.parse((init as RequestInit).body as string)).toEqual({ events: ["rpc_completed"] });
+    await unmount();
+  });
+
+  it("shows an ended trace by its link, opens a statement in the editor, and leaves it alone when the page goes", async () => {
+    serveTraceAPI(false);
+    session = { id: "s1", state: "stopped", profile: PROFILE, warnings: ["lost 2 event(s)"] };
+    events = `${JSON.stringify({ sequence: 1, row: EVENT })}\n`;
+    await mount("s1");
+    await vi.waitFor(() => expect(container.querySelector("tbody")!.textContent).toContain("SELECT 1"));
+    expect(container.textContent).toContain("lost 2 event(s)");
+    expect(button("Stop").disabled).toBe(true);
+    await click("Open in editor");
+    expect(onEditor).toHaveBeenCalledWith("SELECT 1", "sales");
+
+    await click("All traces");
+    expect(container.textContent).toContain("Earlier traces");
+    await unmount();
+    expect(fetchMock.mock.calls.some(([url]) => url === STOP_URL)).toBe(false);
+  });
+
+  it("refuses a link to another connection's trace", async () => {
+    serveTraceAPI(false);
+    session = { id: "s1", state: "stopped", profile: "connection-other-sql-xevent" };
+    await mount("s1");
+    await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent).toBe("This trace is of another connection."));
     await unmount();
   });
 

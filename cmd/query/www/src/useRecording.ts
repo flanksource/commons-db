@@ -72,7 +72,7 @@ export function useRecording<Row extends { key: string }>(target: RecordingTarge
         client.getQueryData<RecordedRows<Row>>(recordedKey(item.id, running)) ?? client.getQueryData<RecordedRows<Row>>(recordedKey(item.id, true));
       return {
         queryKey: recordedKey(item.id, running),
-        queryFn: ({ signal }: { signal: AbortSignal }) => readRecording<Row>(item.id, held(), signal),
+        queryFn: ({ signal }: { signal: AbortSignal }) => readRecording<Row>(item.id, held(), signal, ({ row }) => row.key),
         placeholderData: held,
         staleTime: running ? 0 : Infinity,
         refetchInterval: running ? REFRESH_MS : (false as const),

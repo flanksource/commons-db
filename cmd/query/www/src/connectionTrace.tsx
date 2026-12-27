@@ -1,8 +1,8 @@
 import { Button, FilterBar, StatusDot, type StatusDotStatus } from "@flanksource/clicky-ui";
 import { browserBaseUrl, useInspection } from "@flanksource/clicky-ui/profiles";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { errorMessage, fetchTraceSchema, type TraceFilters, type TraceState } from "./connectionTraceApi";
+import { useState, type ReactNode } from "react";
+import { errorMessage, fetchTraceSchema, isTerminalSession, type SessionInfo, type TraceFilters, type TraceState } from "./connectionTraceApi";
 import { traceFilters } from "./connectionTraceFilters";
 import { TraceTable } from "./connectionTraceTable";
 import { useTraceSession } from "./useTraceSession";
@@ -16,13 +16,24 @@ const STATE_STATUS: Record<TraceState, StatusDotStatus> = {
   error: "error",
 };
 
-/** Owns one SQL Server trace session and tears it down with its connection view. */
+/** Starts, shows and stops the traces of one SQL Server connection. */
 export function ConnectionTrace({
   id,
   defaultDatabase,
+  selected,
+  onSelect,
+  onEditor,
+  earlier,
 }: {
   id: string;
   defaultDatabase?: string;
+  /** The trace shown, by session id. */
+  selected: string | undefined;
+  onSelect: (session: string | undefined) => void;
+  /** Opens a statement in the query editor, in the database it ran in. */
+  onEditor: (query: string, database: string) => void;
+  /** The connection's earlier traces, listed while none is shown. */
+  earlier?: ReactNode;
 }) {
   const [filters, setFilters] = useState<TraceFilters>((): TraceFilters =>
     defaultDatabase ? { database: defaultDatabase } : {},
@@ -42,12 +53,12 @@ export function ConnectionTrace({
     fallbackDatabase: defaultDatabase ?? "",
     target: "",
   });
-  const trace = useTraceSession(id);
-  const { state, error, sessionID, hasActiveSession } = trace;
+  const trace = useTraceSession(id, { selected, onSelect });
+  const { state, error, hasActiveSession } = trace;
   const busy =
     state === "starting" || state === "running" || state === "stopping";
   const canStart = !busy && !hasActiveSession;
-  const canStop = state === "starting" || hasActiveSession;
+  const canStop = state === "starting" || state === "running" || hasActiveSession;
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       <FilterBar
@@ -67,8 +78,9 @@ export function ConnectionTrace({
           <>
             <StatusDot
               status={STATE_STATUS[state]}
-              title={sessionID ? `Trace ${state}, session ${sessionID}` : `Trace ${state}`}
+              title={selected ? `Trace ${state}, session ${selected}` : `Trace ${state}`}
             />
+            {selected && !hasActiveSession ? <Button size="sm" variant="ghost" onClick={trace.close}>All traces</Button> : null}
             {state === "error" && hasActiveSession ? (
               <Button size="sm" variant="outline" onClick={trace.retryPolling}>Retry polling</Button>
             ) : null}
@@ -95,7 +107,21 @@ export function ConnectionTrace({
           {error}
         </div>
       ) : null}
-      <TraceTable id={id} rows={trace.rows} idle={state === "idle"} />
+      {trace.session?.warnings?.map((warning) => (
+        <p key={warning} role="status" className="text-sm text-muted-foreground">{warning}</p>
+      ))}
+      {!selected && state === "idle" && earlier ? (
+        earlier
+      ) : (
+        <TraceTable id={id} rows={trace.rows} empty={emptyTrace(selected, trace.session)} onEditor={onEditor} />
+      )}
     </div>
   );
+}
+
+function emptyTrace(selected: string | undefined, session: SessionInfo | undefined): string {
+  if (!selected) return "Configure filters and start a trace.";
+  if (!session) return "Loading the trace…";
+  if (!isTerminalSession(session)) return "No trace events yet.";
+  return session.events && session.eventsAvailable === false ? "This trace's events are no longer stored." : "This trace captured no events.";
 }

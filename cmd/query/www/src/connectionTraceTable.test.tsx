@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TraceTable } from "./connectionTraceTable";
 
+const event = { timestamp: "", name: "rpc_completed", sql: "", rawStatement: "", durationMs: 0, cpuMs: 0, logicalReads: 0, writes: 0, rowCount: 0, database: "", username: "", clientApp: "", errorMessage: "" };
 let root: Root;
 let container: HTMLDivElement;
 const buttons = () => [...document.querySelectorAll("button")].filter((each) => each.textContent === "Show plan");
@@ -18,11 +19,12 @@ beforeEach(async () => {
       <QueryClientProvider client={new QueryClient()}>
         <TraceTable
           id="c1"
-          idle={false}
+          empty=""
+          onEditor={() => undefined}
           rows={[
-            { name: "rpc_completed", statement: "SELECT 1", database_name: "warehouse" },
-            { name: "rpc_completed" },
-            { statement: "SELECT 2", error_message: "lost events" },
+            { ...event, key: "1", sql: "SELECT 1", database: "warehouse" },
+            { ...event, key: "2" },
+            { ...event, key: "3", sql: "SELECT 2", errorMessage: "conversion failed" },
           ]}
         />
       </QueryClientProvider>,
