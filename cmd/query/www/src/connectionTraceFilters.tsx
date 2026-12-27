@@ -1,103 +1,75 @@
-import type { useInspection } from "@flanksource/clicky-ui/profiles";
-import type { TraceFilters } from "./connectionTraceApi";
+import type { FilterBarFilter } from "@flanksource/clicky-ui";
+import type { TraceFilters, TraceProperty, TraceSchema } from "./connectionTraceApi";
 
-const INPUT_CLASS = "h-8 rounded-md border bg-background px-2 text-sm";
-
-const LIST_FIELDS = [
-  { key: "users", label: "Users" },
-  { key: "apps", label: "Applications" },
-  { key: "hosts", label: "Hosts" },
-  { key: "events", label: "Events" },
-] as const;
-
-const DURATION_FIELDS = [
-  { key: "minDuration", label: "Min duration", placeholder: "e.g. 100ms" },
-  { key: "maxDuration", label: "Max duration", placeholder: undefined },
-] as const;
-
-type FilterProps = {
+type FilterOptions = {
+  schema: TraceSchema;
   filters: TraceFilters;
-  onChange: (change: Partial<TraceFilters>) => void;
+  onChange: (change: TraceFilters) => void;
   disabled: boolean;
+  databases: readonly string[];
 };
 
-function DatabaseSelect({
-  filters,
-  onChange,
-  disabled,
-  inspection,
-}: FilterProps & { inspection: ReturnType<typeof useInspection> }) {
-  const { database } = filters;
-  return (
-    <label className="flex min-w-40 flex-1 flex-col gap-1 text-xs text-muted-foreground">
-      Database
-      <select
-        className={INPUT_CLASS}
-        value={database}
-        onChange={(e) => onChange({ database: e.target.value })}
-        disabled={disabled}
-      >
-        <option value="">Connection default</option>
-        {database && !inspection.databases.includes(database) ? (
-          <option value={database}>{database}</option>
-        ) : null}
-        {inspection.databases.map((name) => (
-          <option key={name} value={name}>{name}</option>
-        ))}
-      </select>
-      {inspection.loading ? <span>Loading databases…</span> : null}
-      {inspection.error ? (
-        <span role="alert">Could not load databases. Connection default is still available.</span>
-      ) : null}
-    </label>
-  );
+/** A filter bar control for each property of the schema, typed by it. */
+export function traceFilters({ schema, filters, onChange, disabled, databases }: FilterOptions): FilterBarFilter[] {
+  const names = schema["x-order"] ?? Object.keys(schema.properties);
+  return names.map((name) => {
+    const property = schema.properties[name];
+    if (!property) throw new Error(`the trace schema orders ${name}, which it does not define`);
+    return traceFilter({
+      name,
+      property,
+      // Clearing one that has a default returns to it, as the server would.
+      value: filters[name] || property.default || "",
+      onChange: (value) => onChange({ [name]: value }),
+      disabled,
+      databases,
+    });
+  });
 }
 
-/** The trace filter inputs, rendered as siblings so the caller owns the row layout. */
-export function TraceFilterFields({
-  filters,
-  onChange,
-  disabled,
-  inspection,
-}: FilterProps & { inspection: ReturnType<typeof useInspection> }) {
-  return (
-    <>
-      <DatabaseSelect
-        filters={filters}
-        onChange={onChange}
-        disabled={disabled}
-        inspection={inspection}
-      />
-      {LIST_FIELDS.map(({ key, label }) => (
-        <label
-          key={key}
-          className="flex min-w-40 flex-1 flex-col gap-1 text-xs text-muted-foreground"
-        >
-          {label}
-          <input
-            className={INPUT_CLASS}
-            value={filters[key]}
-            onChange={(e) => onChange({ [key]: e.target.value })}
-            disabled={disabled}
-            placeholder="Comma-separated"
-          />
-        </label>
-      ))}
-      {DURATION_FIELDS.map(({ key, label, placeholder }) => (
-        <label
-          key={key}
-          className="flex w-32 flex-col gap-1 text-xs text-muted-foreground"
-        >
-          {label}
-          <input
-            className={INPUT_CLASS}
-            value={filters[key]}
-            onChange={(e) => onChange({ [key]: e.target.value })}
-            disabled={disabled}
-            placeholder={placeholder}
-          />
-        </label>
-      ))}
-    </>
-  );
+function traceFilter({ name, property, value, onChange, disabled, databases }: {
+  name: string;
+  property: TraceProperty;
+  value: string | string[];
+  onChange: (value: string | string[]) => void;
+  disabled: boolean;
+  databases: readonly string[];
+}): FilterBarFilter {
+  const shared = {
+    key: name,
+    label: property.title ?? name,
+    disabled,
+    ...(property.description ? { description: property.description } : {}),
+  };
+  if (property.type === "array") {
+    const selected = Array.isArray(value) ? value : [];
+    return {
+      ...shared,
+      kind: "multi",
+      allowCustomValue: true,
+      options: (property.items?.enum ?? []).map((option) => ({ value: option, label: option })),
+      // The server reads a leading ! as leaving the value out.
+      value: Object.fromEntries(selected.map((entry) => (entry.startsWith("!") ? [entry.slice(1), "exclude" as const] : [entry, "include" as const]))),
+      onChange: (next) => onChange(Object.entries(next).map(([entry, mode]) => (mode === "exclude" ? `!${entry}` : entry))),
+    };
+  }
+  if (property.format === "duration") {
+    return {
+      ...shared,
+      kind: "fixed-duration",
+      value: typeof value === "string" ? value : "",
+      onChange,
+      ...(property["x-suggestions"] ? { presets: property["x-suggestions"] } : {}),
+    };
+  }
+  const choices = property["x-options"] === "databases" ? databases : (property["x-suggestions"] ?? []);
+  return {
+    ...shared,
+    kind: "lookup",
+    allowCustomValue: true,
+    options: choices.map((choice) => ({ value: choice, label: choice })),
+    value: typeof value === "string" ? value : "",
+    onChange,
+    ...(property["x-options"] === "databases" ? { placeholder: "Connection default" } : {}),
+  };
 }

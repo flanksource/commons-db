@@ -16,11 +16,13 @@ import { useConnectionRows } from "./connectionRowsQuery";
 import type { BrowserTab } from "./connectionTools";
 import { DetectedFormats } from "./detectedFormats";
 import { useProfiles } from "./profilesQuery";
+import { EventsTool, HistoryTool, MetricsTool } from "./recordingTools";
 import type { ProfileDocument } from "./reconcileModel";
 import { SourceBreadcrumb } from "./sourceBreadcrumb";
 import { CONNECTION_OVERRIDE_PARAM } from "./surfaceLockedValues";
 import {
   compatibleViews,
+  contentRoute,
   logsView,
   needsDiscovery,
   routeKey,
@@ -173,7 +175,17 @@ function SourcesPane({ workspaces, discover, views, openView, route, workspace }
           selectedKey={routeKey(workspace, route)}
           selectedConnection={route?.connectionId}
           pending={pending}
+          connectionIn={connectionIn}
           onSelect={(node) => {
+            if (node.type === "content")
+              navigate(
+                sourceHref(
+                  contentRoute(node.workspace, node.name, {
+                    connectionId: connectionIn(node.workspace),
+                    tool: route && "tool" in route && node.workspace.id === workspace?.id ? route.tool : undefined,
+                  }),
+                ),
+              );
             if (node.type === "tool")
               navigate(sourceHref({ connectionId: connectionIn(node.workspace), tool: node.tool }));
             if (node.type === "view")
@@ -203,15 +215,18 @@ type SourceViewProps = {
 function SourceView({ workspace, scope, route, openView, profiles, views, rendering }: SourceViewProps) {
   const { navigate } = useRouter();
   const viewing = "view" in route;
-  const title = viewing ? (openView?.name ?? route.view) : toolLabel(route.tool, workspace.kind);
+  const title = viewing
+    ? (openView?.name ?? route.view)
+    : [route.within, toolLabel(route.tool, workspace.kind)].filter(Boolean).join(" · ");
   const others = compatibleViews(profiles, scope).filter(
     (view) => !viewing || view.surfaceKey !== route.view,
   );
   const scopes = routeScopes(workspace, profiles, route);
   const scoped = scopes.length > 1;
   const host = workspace.stage ? `${workspace.host}, ${workspace.stage}` : workspace.host;
+  // The workspace floats its own buttons over the first 2.25rem on the right.
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-4">
+    <div className="flex h-full min-h-0 flex-col gap-3 px-4 pb-2 pt-9">
       <SourceBreadcrumb
         host={host}
         title={title}
@@ -246,7 +261,7 @@ function SourceView({ workspace, scope, route, openView, profiles, views, render
           {viewing ? (
             <PinnedSurface surfaceKey={route.view} scope={scope} rendering={rendering} />
           ) : (
-            <ToolView tool={route.tool} workspace={workspace} scope={scope} profiles={profiles} views={views} rendering={rendering} />
+            <ToolView tool={route.tool} within={route.within} workspace={workspace} scope={scope} profiles={profiles} views={views} rendering={rendering} />
           )}
         </div>
       </SourceBreadcrumb>
@@ -267,7 +282,10 @@ function PinnedSurface({ surfaceKey, scope, rendering }: { surfaceKey: string; s
   );
 }
 
-const TOOL_TAB: Record<WorkspaceTool, BrowserTab> = {
+/** Tools that read what the server recorded of a data source. */
+const RECORDING_TOOL = { metrics: MetricsTool, history: HistoryTool, events: EventsTool };
+
+const TOOL_TAB: Record<Exclude<WorkspaceTool, keyof typeof RECORDING_TOOL>, BrowserTab> = {
   logs: "logs",
   traces: "traces",
   query: "browser",
@@ -276,12 +294,17 @@ const TOOL_TAB: Record<WorkspaceTool, BrowserTab> = {
 
 function ToolView({
   tool,
+  within,
   workspace,
   scope,
   profiles,
   views,
   rendering,
-}: Pick<SourceViewProps, "workspace" | "scope" | "profiles" | "views" | "rendering"> & { tool: WorkspaceTool }) {
+}: Pick<SourceViewProps, "workspace" | "scope" | "profiles" | "views" | "rendering"> & {
+  tool: WorkspaceTool;
+  within: string | undefined;
+}) {
+  const { navigate } = useRouter();
   // A Kubernetes connection has a logs profile generated for it; a search
   // cluster's logs are read through one someone saved.
   if (tool === "logs" && workspace.kind === "opensearch") {
@@ -298,6 +321,10 @@ function ToolView({
       </div>
     );
   }
+  if (tool === "metrics" || tool === "history" || tool === "events") {
+    const Tool = RECORDING_TOOL[tool];
+    return <Tool connectionId={scope.connectionId} within={within} />;
+  }
   const [namespace, name] = splitReference(scope.reference);
   return (
     <ConnectionBrowser
@@ -308,6 +335,8 @@ function ToolView({
       renderProfileAction={rendering.renderProfileAction}
       logs={{ client: rendering.client, resultRenderer: rendering.resultRenderer }}
       tool={TOOL_TAB[tool]}
+      {...(within ? { within } : {})}
+      onDatabaseChange={(database) => navigate(sourceHref({ connectionId: scope.connectionId, tool, within: database }))}
     />
   );
 }

@@ -33,7 +33,7 @@ export function DetectedFormats({
 
   const useNow = (format: DetectedFormat) => {
     const params = new URLSearchParams(window.location.search);
-    for (const key of ["trace", "span", "offset"]) params.delete(key);
+    for (const key of ["trace", "span", "offset", "asOf"]) params.delete(key);
     params.set("tab", "traces");
     for (const [key, value] of Object.entries(format.properties ?? {})) params.set(key, value);
     navigate(`${tracesPath ?? pathname}?${params}`);

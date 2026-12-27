@@ -2,6 +2,7 @@
 
 import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { followProfileDownload } from "./profileDownloads";
 
 const reactRoot = vi.hoisted(() => ({
   create: vi.fn(),
@@ -16,6 +17,7 @@ vi.mock("@flanksource/clicky-ui", () => ({
   ErrorWrapper: function ErrorWrapper() {
     return null;
   },
+  FollowDownloadContext: { Provider: () => null },
   setFallbackIconProvider: vi.fn(),
 }));
 vi.mock("@flanksource/clicky-ui/profiles", () => ({
@@ -43,7 +45,9 @@ describe("query web runtime", () => {
     const mounted = reactRoot.render.mock.calls[0]?.[0] as ReactElement;
     expect(mounted.type).toHaveProperty("name", "ErrorWrapper");
     const strictMode = (mounted.props as { children: ReactElement }).children;
-    const app = (strictMode.props as { children: ReactElement }).children;
+    const downloads = (strictMode.props as { children: ReactElement }).children;
+    expect(downloads.props).toHaveProperty("value", followProfileDownload);
+    const app = (downloads.props as { children: ReactElement }).children;
     expect(app.type).toHaveProperty("name", "App");
   });
 });

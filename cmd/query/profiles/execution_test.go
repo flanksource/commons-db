@@ -20,6 +20,7 @@ import (
 	sqlite "github.com/flanksource/commons-db/internal/gormsqlite"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
+	"github.com/flanksource/commons/properties"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -818,7 +819,7 @@ func TestExecHandlerBoundsAllRowExportByExportCeiling(t *testing.T) {
 		limits *query.RowLimits
 		want   int
 	}{
-		{name: "default", want: query.DefaultMaxExportRows},
+		{name: "default", want: maxStreamedRows},
 		{name: "profile", limits: &query.RowLimits{MaxExportRows: 250_000}, want: 250_000},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -907,6 +908,140 @@ func TestExecHandlerReportsAnExportCutByItsCeiling(t *testing.T) {
 	}
 	if count := strings.Count(strings.TrimSpace(string(body)), "\n") + 1; count != ceiling {
 		t.Fatalf("wrote %d rows, want the %d-row ceiling", count, ceiling)
+	}
+}
+
+// A profile that sets no ceiling stops where its format has no more room. How
+// many rows that is depends on the rows themselves, so the header estimates it
+// and the outcome says whether it bit.
+func TestExecHandlerSizesAnExportByWhatItsFormatCosts(t *testing.T) {
+	properties.Set(PropertyExportCPU, "105us")
+	defer properties.Unset(PropertyExportCPU)
+	rows := make([]query.Row, 100)
+	for i := range rows {
+		rows[i] = query.Row{"id": i}
+	}
+	h := newExecStreamTest(t, rows, []query.ColumnDef{{Name: "id"}})
+	for format, want := range map[string]int{"csv": 21, "ndjson": 40, "yaml": 5} {
+		id := uuid.NewString()
+		rec := get(h, "/api/v1/profile/export?scope=all&__export="+id+"&format="+format, "")
+		if got := rec.Header().Get("X-Max-Rows"); got != strconv.Itoa(want) {
+			t.Fatalf("%s: X-Max-Rows = %q, want %d", format, got, want)
+		}
+		if got := exportStatus(t, h, id); got != (ExportStatus{State: ExportDone, Rows: want, Truncated: true}) {
+			t.Fatalf("%s: status %+v, want %d rows cut", format, got, want)
+		}
+	}
+}
+
+// A first page of wide rows must not end an export whose other rows are narrow.
+func TestExecHandlerDoesNotCutAnExportAtItsEstimate(t *testing.T) {
+	properties.Set(PropertyExportCPU, "40ms")
+	defer properties.Unset(PropertyExportCPU)
+	rows := make([]query.Row, 3000)
+	for i := range rows {
+		rows[i] = query.Row{"id": i, "text": ""}
+		if i < 1000 {
+			rows[i]["text"] = strings.Repeat("x", 300)
+		}
+	}
+	h := newExecStreamTest(t, rows, []query.ColumnDef{{Name: "id"}, {Name: "text"}})
+	id := uuid.NewString()
+	rec := get(h, "/api/v1/profile/export?scope=all&format=csv&__export="+id, "")
+	if estimate, _ := strconv.Atoi(rec.Header().Get("X-Max-Rows")); estimate >= len(rows) {
+		t.Fatalf("X-Max-Rows = %d, want an estimate below the %d rows for this to test anything", estimate, len(rows))
+	}
+	if got := exportStatus(t, h, id); got != (ExportStatus{State: ExportDone, Rows: len(rows)}) {
+		t.Fatalf("status %+v, want all %d rows", got, len(rows))
+	}
+}
+
+func exportStatus(t *testing.T, h http.Handler, id string) ExportStatus {
+	t.Helper()
+	var status ExportStatus
+	if err := json.Unmarshal(get(h, "/api/v1/profile-export/"+id, "").Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	return status
+}
+
+func TestExecHandlerReportsHowATrackedExportEnded(t *testing.T) {
+	h := newExecStreamTest(t, []query.Row{{"id": 1}, {"id": 2}}, []query.ColumnDef{{Name: "id"}})
+	id := uuid.NewString()
+	if got := exportStatus(t, h, id); got.State != ExportWaiting {
+		t.Fatalf("status before the download = %+v", got)
+	}
+	target := "/api/v1/profile/export?scope=all&format=csv&__export=" + id
+	if rec := get(h, target, ""); rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := exportStatus(t, h, id); got != (ExportStatus{State: ExportDone, Rows: 2}) {
+		t.Fatalf("status after the download = %+v", got)
+	}
+	if rec := get(h, target, ""); rec.Code != http.StatusConflict {
+		t.Fatalf("a second download under one id: status=%d", rec.Code)
+	}
+
+	refused := uuid.NewString()
+	get(h, "/api/v1/profile/export?scope=nonsense&format=csv&__export="+refused, "")
+	if got := exportStatus(t, h, refused); got.State != ExportFailed || !strings.Contains(got.Error, "nonsense") {
+		t.Fatalf("status of a refused export = %+v", got)
+	}
+}
+
+type brokenWalkMock struct{ execStreamMock }
+
+func (m *brokenWalkMock) Type() string { return "exec-broken" }
+
+func (m *brokenWalkMock) Pages(_ dbcontext.Context, _ query.ProviderRequest, page query.PageRequest) iter.Seq2[query.Page, error] {
+	return func(yield func(query.Page, error) bool) {
+		rows := make([]query.Row, page.Limit)
+		for i := range rows {
+			rows[i] = query.Row{"id": i}
+		}
+		if yield(query.Page{Rows: rows, HasMore: true, NextKeys: []any{len(rows)}}, nil) {
+			yield(query.Page{}, errors.New("connection reset"))
+		}
+	}
+}
+
+// A file whose rows stopped coming ended like a whole one, and nothing told the
+// browser otherwise.
+func TestExecHandlerDropsTheConnectionWhenAnExportFailsPartway(t *testing.T) {
+	query.RegisterProvider(&brokenWalkMock{})
+	store, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(context.Background(), query.Profile{
+		Name: "broken", Provider: query.ProviderConfig{Type: "exec-broken"}, Query: "rows",
+		Columns: []query.ColumnDef{{Name: "id"}}, Order: query.Order{{Column: "id", Unique: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := newExecHandler("/api/v1", dbcontext.New(), store, &nextMarker{})
+	server := httptest.NewServer(h)
+	defer server.Close()
+	download := func(format, id string) (*http.Response, error) {
+		response, err := http.Get(server.URL + "/api/v1/profile/broken?scope=all&format=" + format + "&__export=" + id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = response.Body.Close() }()
+		_, err = io.ReadAll(response.Body)
+		return response, err
+	}
+
+	id := uuid.NewString()
+	if response, err := download("csv", id); response.StatusCode != http.StatusOK || err == nil {
+		t.Fatalf("status=%d err=%v, want a file cut off partway", response.StatusCode, err)
+	}
+	if got := exportStatus(t, h, id); got.State != ExportFailed || !strings.Contains(got.Error, "connection reset") {
+		t.Fatalf("status = %+v", got)
+	}
+	// A workbook sends nothing until it is whole, so its failure is an answer.
+	if response, err := download("excel", uuid.NewString()); response.StatusCode != http.StatusUnprocessableEntity || err != nil {
+		t.Fatalf("excel: status=%d err=%v", response.StatusCode, err)
 	}
 }
 

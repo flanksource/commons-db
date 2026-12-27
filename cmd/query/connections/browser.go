@@ -17,6 +17,7 @@ import (
 	"github.com/valkey-io/valkey-go"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/flanksource/commons-db/cmd/query/profiles"
 	dbconnection "github.com/flanksource/commons-db/connection"
 	dbcontext "github.com/flanksource/commons-db/context"
 	inspection "github.com/flanksource/commons-db/inspect"
@@ -34,6 +35,7 @@ type connectionBrowserHandler struct {
 	next             http.Handler
 	kubernetesClient func(context.Context, *models.Connection) (kubernetes.Interface, error)
 	openSQLClient    func(context.Context, dbconnection.SQLConnection) (*sql.DB, error)
+	exports          profiles.ExportDownloads[browserExportRequest]
 }
 
 func newConnectionBrowserHandler(prefix string, ctx dbcontext.Context, next http.Handler) *connectionBrowserHandler {
@@ -126,6 +128,18 @@ type browserQueryRequest struct {
 	Labels map[string]string `json:"labels,omitempty"`
 
 	diagnostics *query.ProviderDiagnostics
+	// page is read in place of Pagination, whose limit is the console's own.
+	page *query.PageRequest
+	// each is handed a SQL result's rows as they are read, in place of the
+	// result keeping them.
+	each func(columns []string, row query.Row) bool
+}
+
+func (r browserQueryRequest) pageRequest() (query.PageRequest, error) {
+	if r.page != nil {
+		return *r.page, nil
+	}
+	return r.Pagination.PageRequest()
 }
 
 type browserPaginationRequest struct {
@@ -167,8 +181,10 @@ type browserQueryResult struct {
 	Series  []clickymetrics.Series `json:"series,omitempty"`
 	Metrics *query.MetricMetadata  `json:"metrics,omitempty"`
 
-	Metadata    map[string]any             `json:"metadata,omitempty"`
-	Pagination  *query.PageInfo            `json:"pagination,omitempty"`
+	Metadata   map[string]any  `json:"metadata,omitempty"`
+	Pagination *query.PageInfo `json:"pagination,omitempty"`
+	// ExportRows is about how many rows like these a file of each format holds.
+	ExportRows  map[string]int             `json:"exportRows,omitempty"`
 	Diagnostics *query.ProviderDiagnostics `json:"diagnostics,omitempty"`
 }
 
@@ -232,7 +248,7 @@ func (h *connectionBrowserHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	tail = strings.TrimSuffix(tail, "/")
 
 	switch {
-	case (tail == "/traces" || strings.HasPrefix(tail, "/traces/")) && r.Method == http.MethodGet:
+	case (tail == "/traces" || strings.HasPrefix(tail, "/traces/")) && (r.Method == http.MethodGet || r.Method == http.MethodPost):
 		h.serveTraces(w, r, conn, tail)
 	case tail == "" && r.Method == http.MethodGet:
 		descriptor, ok := descriptorForConnection(conn.Type)
@@ -243,6 +259,10 @@ func (h *connectionBrowserHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, descriptor)
 	case tail == "/query" && r.Method == http.MethodPost:
 		h.serveQuery(w, r, conn)
+	case tail == "/export" && r.Method == http.MethodPost:
+		h.serveExport(w, r, conn)
+	case strings.HasPrefix(tail, "/export/") && r.Method == http.MethodGet:
+		h.serveExportFile(w, r, conn, strings.TrimPrefix(tail, "/export/"))
 	case tail == "/compile" && r.Method == http.MethodPost:
 		h.serveCompile(w, r, conn)
 	case tail == "/values" && r.Method == http.MethodPost:
@@ -253,6 +273,8 @@ func (h *connectionBrowserHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		h.serveCatalog(w, r, conn)
 	case tail == "/inspect" && r.Method == http.MethodGet:
 		h.serveInspection(w, r, conn)
+	case tail == "/contents" && r.Method == http.MethodGet:
+		h.serveContents(w, r, conn)
 	case tail == "/formats" && r.Method == http.MethodGet:
 		h.serveFormats(w, r, conn)
 	case tail == "/namespaces" && r.Method == http.MethodGet:

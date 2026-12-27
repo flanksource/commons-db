@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { QueryBrowser } from "@flanksource/clicky-ui";
 import {
   ConnectionQueryWorkspace,
@@ -10,6 +11,7 @@ import {
   useConnectionQueryState,
   type ConnectionQueryState,
 } from "./connectionQueryBrowserState";
+import type { QueryStart } from "./connectionQueryStart";
 import { SQLCatalogNavigator, type SQLCatalog } from "./sqlCatalogNavigator";
 
 type QueryBrowserProps = {
@@ -18,11 +20,18 @@ type QueryBrowserProps = {
   descriptor: BrowserDescriptor;
   onOptionsChange: (options: Record<string, unknown>) => void;
   onQueryChange?: (query: string) => void;
+  /** Where the browser opens. */
+  start?: QueryStart;
+  onDatabaseChange?: (database: string) => void;
+  /** Commands beside Run. */
+  runActions?: ReactNode;
+  /** Sizes the browser; it takes a height of its own without one. */
+  className?: string | undefined;
 };
 
 export function ConnectionQueryBrowser(props: QueryBrowserProps) {
-  const { id, baseUrl, descriptor } = props;
-  const state = useConnectionQueryState({ id, baseUrl, descriptor });
+  const { id, baseUrl, descriptor, start } = props;
+  const state = useConnectionQueryState({ id, baseUrl, descriptor, ...(start ? { start } : {}) });
   if (state.sqlCatalog) {
     return (
       <SqlQueryBrowser {...props} state={state} sqlCatalog={state.sqlCatalog} />
@@ -36,6 +45,9 @@ function SqlQueryBrowser({
   descriptor,
   onOptionsChange,
   onQueryChange,
+  onDatabaseChange,
+  runActions,
+  className,
   state,
   sqlCatalog,
 }: QueryBrowserProps & { state: ConnectionQueryState; sqlCatalog: SQLCatalog }) {
@@ -51,6 +63,7 @@ function SqlQueryBrowser({
     options,
     lookupFilterValues,
     execute,
+    onExport,
   } = state;
   const activeDatabase =
     inspection.sqlDatabase || sqlCatalog.database || selectedDatabase;
@@ -65,6 +78,7 @@ function SqlQueryBrowser({
       language="sql"
       initialQuery={selection.query ?? descriptor.defaultQuery ?? ""}
       runToken={runToken}
+      runActions={runActions}
       queryLabel={descriptor.queryLabel}
       allowEmptyQuery={descriptor.allowEmptyQuery}
       optionsSchema={queryBrowserOptionsSchema(descriptor)}
@@ -91,6 +105,7 @@ function SqlQueryBrowser({
             setLiveOptions({});
             setRunToken(undefined);
             onQueryChange?.(descriptor.defaultQuery ?? "");
+            onDatabaseChange?.(database);
           }}
           onRefresh={inspection.refresh}
           onSelect={setQuery}
@@ -101,8 +116,9 @@ function SqlQueryBrowser({
         />
       }
       execute={execute}
+      onExport={onExport}
       {...(lookupFilterValues ? { lookupFilterValues } : {})}
-      className="h-[calc(100vh-15rem)] min-h-[32rem]"
+      className={className}
     />
   );
 }
@@ -113,6 +129,8 @@ function GenericQueryBrowser({
   descriptor,
   onOptionsChange,
   onQueryChange,
+  runActions,
+  className,
   state,
 }: QueryBrowserProps & { state: ConnectionQueryState }) {
   const {
@@ -126,12 +144,14 @@ function GenericQueryBrowser({
     options,
     lookupFilterValues,
     execute,
+    onExport,
   } = state;
   return (
     <ConnectionQueryWorkspace
       id={`${descriptor.provider ?? "query"}:${id}`}
       title={`${descriptor.queryLabel ?? "Query"} browser`}
       descriptor={descriptor}
+      runActions={runActions}
       inspection={inspection}
       onDatabaseChange={setSelectedDatabase}
       query={selection.query ?? descriptor.defaultQuery ?? ""}
@@ -158,6 +178,8 @@ function GenericQueryBrowser({
       }}
       {...(lookupFilterValues ? { lookupFilterValues } : {})}
       execute={execute}
+      onExport={onExport}
+      className={className}
     />
   );
 }

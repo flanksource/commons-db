@@ -18,9 +18,11 @@ import (
 	"github.com/flanksource/commons-db/tracing/goprof"
 	"github.com/flanksource/commons-db/tracing/http"
 	"github.com/flanksource/commons-db/tracing/httpproxy"
+	"github.com/flanksource/commons-db/tracing/kubernetesevents"
 	"github.com/flanksource/commons-db/tracing/opensearch"
 	"github.com/flanksource/commons-db/tracing/pgproxy"
 	"github.com/flanksource/commons-db/tracing/process"
+	"github.com/flanksource/commons-db/tracing/serveractivity"
 	"github.com/flanksource/commons-db/tracing/sqlserver/xevent"
 	"github.com/flanksource/commons-db/tracing/sqlstatements"
 	"github.com/flanksource/commons-db/tracing/stacks"
@@ -51,7 +53,9 @@ func traceKinds() (*tracing.Kinds, error) {
 		// A terminal capture records only what a host feeds it, which serve
 		// never does; it is served so the streams of a host's store
 		// (--traces-dir) read and export.
-		terminal.Kind: terminal.NewKind(),
+		terminal.Kind:             terminal.NewKind(),
+		serveractivity.KindName:   serveractivity.Kind(),
+		kubernetesevents.KindName: kubernetesevents.Kind(),
 	} {
 		if err := kinds.RegisterKind(name, plugin); err != nil {
 			return nil, err

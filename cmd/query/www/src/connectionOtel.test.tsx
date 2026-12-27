@@ -8,8 +8,11 @@ import { dataPrepper, jaeger, kubernetesLogs, oldJaeger, unreadable } from "./co
 
 let root: Root;
 let container: HTMLDivElement;
-afterEach(async () => { await act(async () => root?.unmount()); container?.remove(); vi.unstubAllGlobals(); window.history.replaceState(null, "", "/"); });
+afterEach(async () => { await act(async () => root?.unmount()); container?.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); window.history.replaceState(null, "", "/"); });
 it("keeps the connection and filters when opening a trace and restoring search", async () => {
+  // The virtualized DataTable needs a nonzero viewport in jsdom.
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
   window.history.replaceState(null, "", "/connection/search?tab=traces&index=example-*&minSpans=2");
   const summary = { traceId: "0123456789abcdef0123456789abcdef", operation: "POST /orders", service: "checkout", startedAt: "2026-11-02T10:00:00Z", durationMs: 100, spanCount: 2, errors: 0, services: ["checkout"] };
   const fetchMock = vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(url.includes(`/traces/${summary.traceId}`) ? {
@@ -20,7 +23,9 @@ it("keeps the connection and filters when opening a trace and restoring search",
   container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
   await act(async () => { root.render(<QueryClientProvider client={new QueryClient()}><ConnectionOtel id="search" name="Search" /></QueryClientProvider>); });
   await vi.waitFor(() => expect(container.querySelector("tbody a")).not.toBeNull());
+  const push = vi.spyOn(window.history, "pushState");
   await act(async () => { container.querySelector<HTMLAnchorElement>("tbody a")!.click(); });
+  expect(push).toHaveBeenCalledTimes(1);
   await vi.waitFor(() => expect(container.textContent).toContain("Back to trace search"));
   expect(new URLSearchParams(window.location.search).get("index")).toBe("example-*");
   expect(new URLSearchParams(window.location.search).get("trace")).toBe(summary.traceId);

@@ -34,6 +34,10 @@ type exportRequest struct {
 	// every response reports and enforces the same number.
 	maxRows int
 
+	// meter sizes an all-row export of a profile that sets no ceiling of its
+	// own; maxRows is then the most its format takes. Nil keeps maxRows.
+	meter *ExportMeter
+
 	// maxPageSize is the largest limit a page request may carry, reported on
 	// every page so a caller sizing its own walk asks for what will be served.
 	maxPageSize int
@@ -117,6 +121,10 @@ type exportResponse struct {
 
 	// ceiling stops an all-row export. Zero means the rows are already bounded.
 	ceiling int
+
+	// maxRows is the ceiling the rows turned out to have, for the caller. Zero
+	// when it is the request's.
+	maxRows int
 
 	// truncated reports a cut this response already knows about — the profile's
 	// own size, or a cap the backend applied. The export ceiling is not known to
@@ -235,13 +243,25 @@ func exportAll(
 		// The engine already stopped at this profile's export ceiling — the same
 		// number this request reports — so there is nothing left to cut here.
 		total := query.Total{Value: int64(len(result.Rows)), Exact: !result.Truncated}
-		return exportResponse{
-			rows:      query.Rows(query.SlicePages(result.Rows)),
+		response := exportResponse{
 			mode:      "buffered",
 			total:     &total,
 			truncated: result.Truncated,
 			metrics:   result.Metrics,
-		}, nil
+		}
+		rows := result.Rows
+		if request.meter != nil {
+			fitting := 0
+			for fitting < len(rows) && request.meter.Fits(rows[fitting]) {
+				fitting++
+			}
+			response.maxRows = min(request.meter.Estimate(), p.RowLimits().MaxExportRows)
+			if fitting < len(rows) {
+				rows, response.maxRows, response.truncated = rows[:fitting], fitting, true
+			}
+		}
+		response.rows = query.Rows(query.SlicePages(rows))
+		return response, nil
 	}
 
 	processed := query.ExecutePages(ctx, p, request.pageRequest(), params)
@@ -253,13 +273,20 @@ func exportAll(
 	// will bite: it is arithmetic, not something to be discovered by reading to
 	// the end. Doing it here is what turns the answer into a header the caller
 	// can read rather than a trailer no browser exposes.
+	ceiling, estimate := request.maxRows, request.maxRows
+	if request.meter != nil {
+		// Rows unlike the first page's may take the export further than this, or
+		// not so far, so it is reported and the meter is what ends the rows.
+		estimate = min(ceiling, request.meter.estimateFrom(first.Rows))
+	}
 	truncated := first.Truncated
-	if first.Total != nil && request.maxRows > 0 && first.Total.Value > int64(request.maxRows) {
+	if first.Total != nil && ceiling > 0 && first.Total.Value > int64(ceiling) {
 		truncated = true
 	}
 	return exportResponse{
 		rows:      query.Rows(pages),
-		ceiling:   request.maxRows,
+		ceiling:   ceiling,
+		maxRows:   estimate,
 		mode:      "streaming",
 		total:     first.Total,
 		truncated: truncated,
@@ -316,6 +343,9 @@ func collectBounded(rows iter.Seq2[query.Row, error], ceiling int) ([]query.Row,
 	return out, false, nil
 }
 
+// progressRows is how often an export's progress is reported.
+const progressRows = 1000
+
 // profileClickyRows adapts the engine's push-style row sequence to clicky's
 // pull-style iterator. Stopping the pull is what ends the underlying walk, so
 // Close releases the backend cursor.
@@ -333,6 +363,14 @@ type profileClickyRows struct {
 	// a stopped export distinguishable from a finished one — the row itself is
 	// read and discarded, because asking is the only way to know.
 	overflowed bool
+
+	// meter ends the rows where the format has no more room for them. Refusing
+	// makes that an error, for a format that must not pass for complete.
+	meter    *ExportMeter
+	refusing bool
+
+	// track is told how many rows there have been as they pass.
+	track *ExportTrack
 }
 
 func convertRows(
@@ -374,14 +412,29 @@ func (i *profileClickyRows) Next() bool {
 	if !ok {
 		return false
 	}
+	if i.meter != nil && !i.meter.Fits(row) {
+		i.overflowed = true
+		if i.refusing {
+			i.err = fmt.Errorf("these rows are more than this format has room for (maximum %d): narrow the query, choose fewer columns or export another format", i.meter.rows)
+		}
+		return false
+	}
 	i.row = row
 	i.count++
+	if i.count%progressRows == 0 {
+		i.track.Progress(i.count)
+	}
 	return true
 }
 
 func (i *profileClickyRows) Row() map[string]any { return i.row }
 func (i *profileClickyRows) Err() error          { return i.err }
-func (i *profileClickyRows) Close() error        { i.stop(); return nil }
+
+func (i *profileClickyRows) Close() error {
+	i.stop()
+	i.track.Progress(i.count)
+	return nil
+}
 
 // exportHeader is one paging fact a response carries, described once.
 //
@@ -408,7 +461,7 @@ var exportHeaderSpecs = []exportHeader{
 	{"X-Has-More", "Whether a further page can be requested. False for a profile with no total order, which serves its first page and refuses every page after it", "boolean"},
 	{"X-Next-Cursor", "Opaque position resuming after this page. Present when scope=page and the provider issued one", "string"},
 	{"X-Truncated", "The rows were cut short. Present when scope=all and the cut is known before the body; otherwise sent as the declared trailer", "boolean"},
-	{"X-Max-Rows", "Ceiling this export was bounded by. Present when scope=all; a PDF reports its own lower ceiling", "integer"},
+	{"X-Max-Rows", "About how many rows this export has room for, or the ceiling its profile sets. Present when scope=all; a PDF reports its own lower ceiling", "integer"},
 }
 
 // exportHeaders are the header names, for Access-Control-Expose-Headers.

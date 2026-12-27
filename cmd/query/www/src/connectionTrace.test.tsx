@@ -13,6 +13,15 @@ vi.mock("@flanksource/clicky-ui/profiles", () => ({
   useInspection: () => ({ databases: [], loading: false, error: undefined }),
 }));
 
+const SCHEMA = {
+  "x-order": ["database", "events", "duration"],
+  properties: {
+    duration: { type: "string", title: "Capture for", format: "duration", default: "5m", "x-suggestions": ["5m"] },
+    events: { type: "array", title: "Events", items: { type: "string", enum: ["rpc_completed"] } },
+    database: { type: "string", title: "Database", "x-options": "databases" },
+  },
+};
+
 const STOP_URL = "/api/v1/sessions/s1/stop";
 
 type Deferred = { resolve: (response: Response) => void };
@@ -40,6 +49,8 @@ function serveTraceAPI(deferStart: boolean) {
     }
     if (method === "POST" && url === STOP_URL)
       return Promise.resolve(json({ id: "s1", state: "stopped" }));
+    if (method === "GET" && url === "/api/v1/connection/c1/trace/sessions")
+      return Promise.resolve(json(SCHEMA));
     if (method === "GET" && url === "/api/v1/sessions/s1")
       return Promise.resolve(json({ id: "s1", state: "running" }));
     if (method === "GET" && url === "/api/v1/sessions/s1/result")
@@ -106,6 +117,26 @@ describe("ConnectionTrace stop", () => {
       );
     });
   }
+
+  it("offers the controls the trace's schema describes and starts with what was chosen", async () => {
+    serveTraceAPI(false);
+    await mount();
+    await vi.waitFor(() => expect(container.querySelectorAll("[data-filter-bar-item]")).toHaveLength(3));
+    expect(Array.from(container.querySelectorAll<HTMLElement>("[data-filter-bar-item]"), (item) => item.dataset.filterBarItem)).toEqual(["database", "events", "duration"]);
+    expect(container.querySelector("[data-filter-bar-item=duration]")!.textContent).toContain("5m");
+    await act(async () => { container.querySelector<HTMLInputElement>("input[aria-label=Events]")!.focus(); });
+    const option = await vi.waitFor(() => {
+      const found = Array.from(document.querySelectorAll<HTMLElement>("[role=option]")).find((candidate) => candidate.textContent?.includes("rpc_completed"));
+      if (!found) throw new Error("no rpc_completed option");
+      return found;
+    });
+    await act(async () => { option.click(); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+    await click("Start");
+    const [, init] = fetchMock.mock.calls.find(([, sent]) => (sent as RequestInit | undefined)?.method === "POST")!;
+    expect(JSON.parse((init as RequestInit).body as string)).toEqual({ events: ["rpc_completed"] });
+    await unmount();
+  });
 
   it("stops a running trace from the Stop button", async () => {
     serveTraceAPI(false);

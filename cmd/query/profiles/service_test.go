@@ -265,10 +265,10 @@ func TestProfileEntitySchemaBindsFilterableOpenSearchColumns(t *testing.T) {
 }
 
 func TestFilterLookupParamsKeepProfileAndColumnFiltersOnly(t *testing.T) {
-	got := filterLookupParams(query.Profile{Params: []query.ParamDef{{Name: "region"}}}, map[string]string{
-		"region": "prod", "filter.service": "api", "__lookup_q": "pay", "offset": "100",
+	got := filterLookupParams(query.Profile{Params: []query.ParamDef{{Name: "region"}}}, []query.ColumnFilterBinding{{Key: "namespace"}}, map[string]string{
+		"region": "prod", "filter.service": "api", "namespace": "payments", "__lookup_q": "pay", "offset": "100",
 	})
-	if len(got) != 2 || got["region"] != "prod" || got["filter.service"] != "api" {
+	if len(got) != 3 || got["region"] != "prod" || got["filter.service"] != "api" || got["namespace"] != "payments" {
 		t.Fatalf("lookup params = %#v", got)
 	}
 }

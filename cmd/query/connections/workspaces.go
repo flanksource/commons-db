@@ -13,6 +13,7 @@ import (
 
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
+	"github.com/flanksource/commons-db/query/schema"
 	"github.com/flanksource/commons-db/types"
 )
 
@@ -31,6 +32,8 @@ type Workspace struct {
 	ID string `json:"id"`
 	// Kind is the backend family: opensearch, sql_server, kubernetes, …
 	Kind string `json:"kind"`
+	// Icon is the runtime icon name of the kind.
+	Icon string `json:"icon,omitempty"`
 	// Host is the name shown: the host, its port when unusual, or the
 	// Kubernetes context. An unresolved workspace shows its connection's name.
 	Host  string `json:"host"`
@@ -62,20 +65,23 @@ type WorkspaceScope struct {
 	Problem string `json:"problem,omitempty"`
 }
 
+// undiscoveredTools need no data to be found first: they ask the server itself.
+var undiscoveredTools = []string{"query", "metrics", "history"}
+
 type workspaceKind struct {
 	name  string
 	tools []string
 }
 
 var (
-	searchWorkspace = workspaceKind{"opensearch", []string{"logs", "traces", "query"}}
+	searchWorkspace = workspaceKind{"opensearch", []string{"logs", "traces", "query", "metrics", "history"}}
 	workspaceKinds  = map[string]workspaceKind{
 		models.ConnectionTypeOpenSearch:    searchWorkspace,
 		models.ConnectionTypeElasticSearch: searchWorkspace,
 		models.ConnectionTypeOpenTelemetry: searchWorkspace,
-		models.ConnectionTypeKubernetes:    {"kubernetes", []string{"logs", "query"}},
-		models.ConnectionTypeSQLServer:     {"sql_server", []string{"query", "activity"}},
-		models.ConnectionTypePostgres:      {"postgres", []string{"query"}},
+		models.ConnectionTypeKubernetes:    {"kubernetes", []string{"logs", "query", "events"}},
+		models.ConnectionTypeSQLServer:     {"sql_server", []string{"query", "activity", "metrics", "history"}},
+		models.ConnectionTypePostgres:      {"postgres", []string{"query", "metrics", "history"}},
 		models.ConnectionTypeMySQL:         {"mysql", []string{"query"}},
 		models.ConnectionTypeSQLite:        {"sqlite", []string{"query"}},
 		models.ConnectionTypeClickHouse:    {"clickhouse", []string{"query"}},
@@ -137,7 +143,7 @@ func buildWorkspaces(options buildWorkspacesOptions) []Workspace {
 		if workspace == nil {
 			sum := sha256.Sum256([]byte(key))
 			workspace = &Workspace{
-				ID: hex.EncodeToString(sum[:6]), Kind: kind.name, Host: connection.Name, Tools: kind.tools,
+				ID: hex.EncodeToString(sum[:6]), Kind: kind.name, Icon: schema.ConnectionTypeIcon(kind.name), Host: connection.Name, Tools: kind.tools,
 			}
 			byKey[key] = workspace
 			order = append(order, workspace)
@@ -171,7 +177,7 @@ func (w *Workspace) discovered(discovery workspaceDiscovery, address string) {
 		if discovery.ToolsAt.After(at) {
 			at = discovery.ToolsAt
 		}
-		found := slices.Concat(tools, []string{"query"})
+		found := slices.Concat(tools, undiscoveredTools)
 		if w.ToolsDiscovered {
 			found = append(found, w.Tools...)
 		}

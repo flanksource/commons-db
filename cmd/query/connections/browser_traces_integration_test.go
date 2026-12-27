@@ -28,6 +28,7 @@ var _ = Describe("OpenSearch trace browser integration", func() {
 			if r.Method == http.MethodHead || opensearchtest.ServeNewestIndex(w, r) {
 				return
 			}
+			Expect(r.URL.Path).NotTo(HaveSuffix("/point_in_time"))
 			if strings.HasSuffix(r.URL.Path, "/_field_caps") {
 				// The span layout is discovered from every mapped field; the time
 				// range only inspects the date field.
@@ -54,9 +55,9 @@ var _ = Describe("OpenSearch trace browser integration", func() {
 				}})).To(Succeed())
 				return
 			}
-			if body["collapse"] != nil {
+			if body["_source"] == false {
 				Expect(json.NewEncoder(w).Encode(map[string]any{"hits": map[string]any{"hits": []any{
-					map[string]any{"_index": "otel-traces-example", "_id": "child", "sort": []any{at.UnixMilli(), "trace-example"}},
+					map[string]any{"_index": "otel-traces-example", "_id": "child", "sort": []any{at.UnixMilli(), "trace-example", "child"}},
 				}}})).To(Succeed())
 				return
 			}
@@ -67,7 +68,7 @@ var _ = Describe("OpenSearch trace browser integration", func() {
 					if i > 0 {
 						doc["parent_id"] = "root"
 					}
-					hits = append(hits, map[string]any{"_index": "otel-traces-example", "_id": id, "_source": doc, "sort": []any{i, id}})
+					hits = append(hits, map[string]any{"_index": "otel-traces-example", "_id": id, "_source": doc, "matched_queries": []string{"0"}, "sort": []any{i, id}})
 				}
 			}
 			Expect(json.NewEncoder(w).Encode(map[string]any{"hits": map[string]any{"total": map[string]any{"value": len(hits), "relation": "eq"}, "hits": hits}})).To(Succeed())
