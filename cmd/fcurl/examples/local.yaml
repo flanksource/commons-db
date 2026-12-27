@@ -1,0 +1,12 @@
+# Start fcurl serve on port 8080 and pass examples/local-vars.yaml to run these queries.
+name: List projects
+url: "{{baseUrl}}/sample/projects"
+method: GET
+headers:
+  Accept: application/json
+timeout: 5s
+---
+name: Delayed response
+url: "{{baseUrl}}/sample/slow"
+method: GET
+timeout: 10s
