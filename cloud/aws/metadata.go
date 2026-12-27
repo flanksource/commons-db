@@ -21,6 +21,8 @@ const (
 	metadataTokenTTL = 6 * time.Hour
 	metadataMaxBody  = 1 << 20
 
+	metadataIdleTimeout = 90 * time.Second
+
 	metadataTokenHeader    = "X-aws-ec2-metadata-token"
 	metadataTokenTTLHeader = "X-aws-ec2-metadata-token-ttl-seconds"
 )
@@ -44,7 +46,7 @@ func NewMetadata(address string) (*Metadata, error) {
 		return nil, err
 	}
 	// Without a proxy, which would answer for its own instance.
-	transport := &http.Transport{DialContext: (&net.Dialer{Timeout: time.Second}).DialContext}
+	transport := &http.Transport{DialContext: (&net.Dialer{Timeout: time.Second}).DialContext, IdleConnTimeout: metadataIdleTimeout}
 	return &Metadata{client: &http.Client{Timeout: 5 * time.Second, Transport: transport, CheckRedirect: endpoint.NoRedirect}, endpoint: base}, nil
 }
 
@@ -167,14 +169,18 @@ func (m *Metadata) InstanceProof(ctx context.Context) (*InstanceProof, error) {
 	return &InstanceProof{Document: document, PKCS7: signature}, nil
 }
 
-// Network is where an instance is, by its first network interface.
+// Network is where an instance is, by its first network interface. Addresses of a
+// kind that the interface does not have are empty.
 type Network struct {
 	VPCID            string
 	VPCCIDRs         []string
+	VPCIPv6CIDRs     []string
 	SubnetID         string
 	SubnetCIDR       string
+	SubnetIPv6CIDRs  []string
 	SecurityGroupIDs []string
 	PrivateIPs       []string
+	IPv6s            []string
 	// PublicIPs is empty for an instance that has none.
 	PublicIPs []string
 }
@@ -187,16 +193,18 @@ func (m *Metadata) Network(ctx context.Context) (*Network, error) {
 	}
 	root := "/latest/meta-data/network/interfaces/macs/" + url.PathEscape(strings.TrimSpace(mac)) + "/"
 	values := map[string][]string{}
-	for _, name := range []string{"vpc-id", "vpc-ipv4-cidr-blocks", "subnet-id", "subnet-ipv4-cidr-block", "security-group-ids", "local-ipv4s", "public-ipv4s"} {
+	required := map[string]bool{"vpc-id": true, "subnet-id": true, "security-group-ids": true}
+	for _, name := range []string{"vpc-id", "vpc-ipv4-cidr-blocks", "vpc-ipv6-cidr-blocks", "subnet-id", "subnet-ipv4-cidr-block", "subnet-ipv6-cidr-blocks",
+		"security-group-ids", "local-ipv4s", "public-ipv4s", "ipv6s"} {
 		value, err := m.Get(ctx, root+name)
-		if err != nil && (name != "public-ipv4s" || !IsNotFound(err)) {
+		if err != nil && (required[name] || !IsNotFound(err)) {
 			return nil, err
 		}
 		values[name] = strings.Fields(value)
 	}
 	return &Network{
-		VPCID: strings.Join(values["vpc-id"], ""), VPCCIDRs: values["vpc-ipv4-cidr-blocks"],
-		SubnetID: strings.Join(values["subnet-id"], ""), SubnetCIDR: strings.Join(values["subnet-ipv4-cidr-block"], ""),
-		SecurityGroupIDs: values["security-group-ids"], PrivateIPs: values["local-ipv4s"], PublicIPs: values["public-ipv4s"],
+		VPCID: strings.Join(values["vpc-id"], ""), VPCCIDRs: values["vpc-ipv4-cidr-blocks"], VPCIPv6CIDRs: values["vpc-ipv6-cidr-blocks"],
+		SubnetID: strings.Join(values["subnet-id"], ""), SubnetCIDR: strings.Join(values["subnet-ipv4-cidr-block"], ""), SubnetIPv6CIDRs: values["subnet-ipv6-cidr-blocks"],
+		SecurityGroupIDs: values["security-group-ids"], PrivateIPs: values["local-ipv4s"], PublicIPs: values["public-ipv4s"], IPv6s: values["ipv6s"],
 	}, nil
 }

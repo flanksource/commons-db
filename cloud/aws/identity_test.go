@@ -72,13 +72,22 @@ var _ = Describe("Metadata", func() {
 
 	It("says where the instance is, with or without a public address", func(ctx SpecContext) {
 		network := cloudaws.Network{VPCID: "vpc-1", VPCCIDRs: []string{"10.0.0.0/16", "10.1.0.0/16"}, SubnetID: "subnet-1", SubnetCIDR: "10.0.1.0/24",
-			SecurityGroupIDs: []string{"sg-1", "sg-2"}, PrivateIPs: []string{"10.0.1.5"}, PublicIPs: []string{}}
+			SecurityGroupIDs: []string{"sg-1", "sg-2"}, PrivateIPs: []string{"10.0.1.5"}, PublicIPs: []string{}, VPCIPv6CIDRs: []string{}, SubnetIPv6CIDRs: []string{}, IPv6s: []string{}}
 		Expect(metadata.Network(ctx)).To(Equal(&network))
 		answers[macs+"public-ipv4s"], network.PublicIPs = "203.0.113.7", []string{"203.0.113.7"}
 		Expect(metadata.Network(ctx)).To(Equal(&network))
 		delete(answers, macs+"subnet-id")
 		_, err := metadata.Network(ctx)
 		Expect(cloudaws.IsNotFound(err)).To(BeTrue(), "%v", err)
+	})
+
+	It("says where an instance with only IPv6 addresses is", func(ctx SpecContext) {
+		for _, name := range []string{"vpc-ipv4-cidr-blocks", "subnet-ipv4-cidr-block", "local-ipv4s"} {
+			delete(answers, macs+name)
+		}
+		answers[macs+"vpc-ipv6-cidr-blocks"], answers[macs+"subnet-ipv6-cidr-blocks"], answers[macs+"ipv6s"] = "2001:db8::/56", "2001:db8::/64", "2001:db8::5"
+		Expect(metadata.Network(ctx)).To(Equal(&cloudaws.Network{VPCID: "vpc-1", VPCCIDRs: []string{}, VPCIPv6CIDRs: []string{"2001:db8::/56"}, SubnetID: "subnet-1",
+			SubnetIPv6CIDRs: []string{"2001:db8::/64"}, SecurityGroupIDs: []string{"sg-1", "sg-2"}, PrivateIPs: []string{}, PublicIPs: []string{}, IPv6s: []string{"2001:db8::5"}}))
 	})
 
 	It("gets a new session once when its own is refused", func(ctx SpecContext) {

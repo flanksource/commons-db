@@ -38,7 +38,8 @@ type ResourceManagerOptions struct {
 }
 
 // ResourceManagerClient sets up what an installer needs in one subscription:
-// resource groups, managed identities that trust an OIDC issuer, and their roles.
+// resource groups, managed identities that trust an OIDC issuer, their roles, and
+// whatever a template says.
 // Its Put methods create or update, so that they can be repeated.
 type ResourceManagerClient struct {
 	client       *commonshttp.Client
@@ -225,8 +226,9 @@ type RoleAssignment struct {
 
 var (
 	guid = regexp.MustCompile(`^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$`)
-	// resourceID has no segment of dots alone, and nothing that ends a path.
-	resourceID = regexp.MustCompile(`^(/[.]*[\p{L}\p{N}_()~-][\p{L}\p{N}_.()~-]*)+$`)
+	// resourceID has no segment of dots alone, and nothing that ends a path. $root is
+	// a container that a storage account can have.
+	resourceID = regexp.MustCompile(`^(/([.]*[\p{L}\p{N}_()~-][\p{L}\p{N}_.()~-]*|\$root))+$`)
 )
 
 // name is the same for the same assignment, so that repeating it changes nothing.
