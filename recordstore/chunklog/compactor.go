@@ -453,6 +453,9 @@ func (c *Compactor) commit(ctx context.Context, held lease.Lease, ref StreamRef,
 	}
 	key := manifestKey(c.options.Prefix, ref, manifest.Tier, manifest.FirstGseq)
 	created, err := Commit(ctx, c.options.Store, key, encoded)
+	if errors.Is(err, ErrConditionalUnsupported) {
+		return errors.Join(err, c.options.Store.Delete(ctx, manifest.Chunk))
+	}
 	if err != nil {
 		return err
 	}

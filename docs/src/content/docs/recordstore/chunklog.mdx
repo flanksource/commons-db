@@ -128,7 +128,7 @@ Only the compactor holding `Lease.Mutex(LeaseKey)` works. Any commons-db lease b
 - `lease/redis`;
 - the SQL Server backend.
 
-A compactor that loses its lease stops its pass. Losing the lease and the next compactor starting can overlap, so the lease alone is not what keeps them apart. Each chunk is committed by a manifest written with `Store.PutIfAbsent` under its first gseq. Two compactors racing for a range try the same key, and exactly one succeeds; the other deletes its chunk and stops. Before a compactor takes a manifest for that of a rival it reads it back, as the reply to its own write can be lost. So no gseq is ever committed twice.
+A compactor that loses its lease stops its pass. Losing the lease and the next compactor starting can overlap, so the lease alone is not what keeps them apart. Each chunk is committed by a manifest written with `Store.PutIfAbsent` under its first gseq. Two compactors racing for a range try the same key, and exactly one succeeds; the other deletes its chunk and stops. Before a compactor treats a manifest as a rival's, it reads the manifest back, because the reply to its own write can be lost. A manifest fences only its first gseq, so a merge that arrives late can still overlap one made after an expiry; readers then use the later one.
 
 `DirStore` and the S3 and GCS stores in `fsstore` create only-if-absent. The SFTP and SMB stores cannot, and a compactor fails on them with `chunklog.ErrConditionalUnsupported`: two compactors could overwrite each other's manifests there, and lose rows.
 

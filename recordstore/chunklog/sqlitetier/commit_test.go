@@ -62,6 +62,12 @@ var _ = Describe("a sqlite generation whose reply is lost", func() {
 		Entry("as already existing", nil),
 	)
 
+	It("leaves no db in a store without conditional create", func(ctx SpecContext) {
+		err := newBuilder(ctx, unconditionalStore{Store: store}, clk.Now, sqlitetier.Tier{Name: "full"}).Pass(ctx, hold(ctx), samples)
+		Expect(err).To(MatchError(chunklog.ErrConditionalUnsupported))
+		Expect(store.List(ctx, sqlitetier.Dir(prefix, "full"))).To(BeEmpty())
+	})
+
 	It("keeps its dbs when a later generation, which may name them, has replaced the manifest", func(ctx SpecContext) {
 		lossy := &lostReplyStore{Store: store, after: func(key string) {
 			Expect(store.Delete(ctx, key)).To(Succeed())
@@ -159,3 +165,9 @@ var _ = Describe("a sqlite tier pass that fell behind", func() {
 		Expect(count(ctx, samples.Kind)).To(Equal([]string{"5"}))
 	})
 })
+
+type unconditionalStore struct{ chunklog.Store }
+
+func (unconditionalStore) PutIfAbsent(context.Context, string, io.Reader) (bool, error) {
+	return false, chunklog.ErrConditionalUnsupported
+}

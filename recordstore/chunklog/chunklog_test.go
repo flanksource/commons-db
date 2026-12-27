@@ -315,7 +315,7 @@ var _ = Describe("fencing", func() {
 		Expect(keys).To(HaveLen(2))
 	})
 
-	It("refuses a store without conditional create, and commits nothing", func(ctx SpecContext) {
+	It("refuses a store without conditional create, and leaves nothing in it", func(ctx SpecContext) {
 		clk, base := newClock(), newStore()
 		writer := newWriter(base, "n1", clk.Now, nil)
 		appendRows(ctx, writer, 1, 1)
@@ -326,6 +326,7 @@ var _ = Describe("fencing", func() {
 		rows, _ := read(ctx, newReader(base), chunklog.Cursor{})
 		Expect(identities(rows)).To(Equal([]string{"n1/1"}))
 		Expect(rows[0].Seq.Global).To(BeZero())
+		Expect(base.List(ctx, prefix)).To(HaveEach(ContainSubstring("/t0/")))
 	})
 })
 
