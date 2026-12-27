@@ -115,12 +115,58 @@ var _ = Describe("padRight", func() {
 })
 
 var _ = Describe("Estimated plans", func() {
+	DescribeTable("rejects non-plannable input before enabling SHOWPLAN", func(statement string) {
+		db, _, err := sqlmock.New()
+		Expect(err).NotTo(HaveOccurred())
+		defer db.Close()
+		_, err = ExplainPlan(context.Background(), db, ExplainRequest{SQL: statement})
+		Expect(err).To(MatchError(ContainSubstring("expected one query or DML statement")))
+	},
+		Entry("multiple statements", "SELECT 1; SELECT 2"),
+		Entry("statements without a separator", "SELECT 1 DELETE FROM t"),
+		Entry("session control", "SET SHOWPLAN_XML OFF"),
+		Entry("procedure call", "EXEC dbo.refresh_cache"),
+		Entry("schema change", "DROP TABLE t"),
+		Entry("incomplete statement", "SELECT * FROM"),
+	)
+
+	// The plan shown must be the statement's own, so what steers the optimizer
+	// has to survive regeneration.
+	DescribeTable("keeps what shapes the plan", func(statement string, kept ...string) {
+		planned, err := planStatement(statement)
+		Expect(err).NotTo(HaveOccurred())
+		for _, fragment := range kept {
+			Expect(strings.ToUpper(planned)).To(ContainSubstring(fragment))
+		}
+	},
+		Entry("table hints", "SELECT a FROM t WITH (NOLOCK, INDEX(ix_a)) WHERE a = 1", "NOLOCK", "IX_A"),
+		Entry("query options", "SELECT a FROM t OPTION (RECOMPILE, MAXDOP 1)", "RECOMPILE", "MAXDOP"),
+		Entry("join hints", "SELECT t.a FROM t INNER HASH JOIN u ON t.a = u.a", "HASH JOIN"),
+		Entry("a common table expression", "WITH c AS (SELECT a FROM t) SELECT TOP 5 a FROM c ORDER BY a", "WITH C AS", "TOP 5", "ORDER BY"),
+		Entry("cross apply", "SELECT t.a, x.b FROM t CROSS APPLY (SELECT TOP 1 b FROM u WHERE u.a = t.a) x", "CROSS APPLY"),
+		Entry("bracketed names", "SELECT [order id] FROM [dbo].[my table]", "[ORDER ID]", "[MY TABLE]"),
+		Entry("an update from a join", "UPDATE t SET a = u.a FROM t JOIN u ON u.id = t.id", "UPDATE", "FROM", "JOIN"),
+	)
+
+	It("keeps parameters bound and semicolons inside literals", func() {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		Expect(err).NotTo(HaveOccurred())
+		defer db.Close()
+		mock.ExpectExec("SET SHOWPLAN_TEXT ON").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery("SELECT @p1, 'a;b'").WithArgs("data").WillReturnRows(sqlmock.NewRows([]string{"StmtText"}).AddRow("Constant Scan"))
+		mock.ExpectExec("SET SHOWPLAN_TEXT OFF").WillReturnResult(sqlmock.NewResult(0, 0))
+		plan, err := ExplainPlan(context.Background(), db, ExplainRequest{SQL: "select @p1, 'a;b';", Format: "text", Args: []any{"data"}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(plan).To(Equal("Constant Scan"))
+		Expect(mock.ExpectationsWereMet()).To(Succeed())
+	})
+
 	It("discards the dedicated connection on reset failure", func() {
 		db, mock, err := sqlmock.New()
 		Expect(err).NotTo(HaveOccurred())
 		defer db.Close()
 		mock.ExpectExec("SET SHOWPLAN_XML ON").WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery("select 1").WillReturnRows(sqlmock.NewRows([]string{"XML"}).AddRow("<ShowPlanXML/>"))
+		mock.ExpectQuery("SELECT 1").WillReturnRows(sqlmock.NewRows([]string{"XML"}).AddRow("<ShowPlanXML/>"))
 		mock.ExpectExec("SET SHOWPLAN_XML OFF").WillReturnError(errors.New("reset failed"))
 		plan, err := ExplainPlan(context.Background(), db, ExplainRequest{SQL: "select 1"})
 		Expect(err).To(MatchError(ContainSubstring("reset failed")))

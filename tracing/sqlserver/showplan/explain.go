@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/flanksource/sqlglot-go/sqlglot"
 )
 
 // ExplainRequest is a statement to plan without running it. Format is "xml"
@@ -20,6 +22,26 @@ type ExplainRequest struct {
 	Database string
 	Format   string
 	Args     []any
+}
+
+// planStatement parses input as the one query or DML statement ExplainPlan may
+// send and returns it regenerated from its syntax tree, so a second statement or
+// a session command never reaches the server.
+func planStatement(input string) (string, error) {
+	const expected = "expected one query or DML statement"
+	script, err := sqlglot.ParseScript(input, "tsql")
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", expected, err)
+	}
+	if !script.Complete || len(script.Diagnostics) != 0 || script.Tree == nil {
+		return "", errors.New(expected)
+	}
+	switch script.Tree.Class {
+	case "Select", "Union", "Intersect", "Except", "Insert", "Update", "Delete", "Merge":
+		return sqlglot.Generate(script.Tree, "tsql")
+	default:
+		return "", fmt.Errorf("%s, got %s", expected, script.Tree.Class)
+	}
 }
 
 // ExplainPlan toggles SHOWPLAN on, runs the statement (which returns the plan
@@ -42,6 +64,10 @@ func ExplainPlan(ctx context.Context, sqlDB *sql.DB, req ExplainRequest) (plan s
 	}
 	if format != "xml" && format != "text" {
 		return "", fmt.Errorf("format must be xml or text, got %q", req.Format)
+	}
+	statement, err := planStatement(req.SQL)
+	if err != nil {
+		return "", err
 	}
 	conn, err := sqlDB.Conn(ctx)
 	if err != nil {
@@ -77,12 +103,7 @@ func ExplainPlan(ctx context.Context, sqlDB *sql.DB, req ExplainRequest) (plan s
 		discard = req.Database != ""
 	}()
 
-	// req.SQL is the caller's whole statement, planned by design: values reach it
-	// only as bound Args, never interpolated. CodeQL's go/sql-injection alert here
-	// (alert 153) is that intended boundary and must be dismissed in the Security
-	// tab — an inline codeql comment does not suppress go alerts. SHOWPLAN keeps
-	// it from executing, and scanShowplanRows fails loudly if it ever does.
-	rows, err := conn.QueryContext(ctx, req.SQL, req.Args...)
+	rows, err := conn.QueryContext(ctx, statement, req.Args...)
 	if err != nil {
 		return "", fmt.Errorf("run plan: %w", err)
 	}

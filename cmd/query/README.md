@@ -137,6 +137,8 @@ The app uses an ephemeral profile internally to reuse session limits and result
 retention. Saved trace-profile authoring and OIPA profile migration are separate
 features, not part of this connection playground.
 
+`POST /api/v1/connection/{id}/browser/explain` estimates a statement's execution plan without running it. The body is `{"sql":"SELECT 1","database":"warehouse"}`, where the database is optional. `sql` must be one query or `INSERT`, `UPDATE`, `DELETE` or `MERGE` statement; scripts, procedure calls and session commands are refused. The response has the ShowPlan XML in `plan` and the operator tree in `parsed`. The login needs the SHOWPLAN permission.
+
 The provider (`tracing/sqlserver/xeprovider`) uses `tracing/sqlserver/xetrace`, migrated from OIPA's capture implementation.
 It captures statement, RPC, batch-completion, and error events by default;
 `sp_statement_completed` is opt-in via `events`. Database/user/application/host
