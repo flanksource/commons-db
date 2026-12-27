@@ -72,15 +72,16 @@ var _ = Describe("a commit whose reply is lost", func() {
 	})
 })
 
-// lateStore holds back the first manifest: the caller is told that the write
+// lateStore holds back the first manifest whose key has in it: the caller is told that the write
 // failed, and land carries it out.
 type lateStore struct {
 	chunklog.Store
+	in   string
 	land func()
 }
 
 func (s *lateStore) PutIfAbsent(ctx context.Context, key string, body io.Reader) (bool, error) {
-	if s.land != nil || !strings.HasSuffix(key, ".manifest.json") {
+	if s.land != nil || !strings.HasSuffix(key, ".manifest.json") || !strings.Contains(key, s.in) {
 		return s.Store.PutIfAbsent(ctx, key, body)
 	}
 	data, err := io.ReadAll(body)
@@ -154,5 +155,69 @@ var _ = Describe("a chunk without a manifest", func() {
 		Expect(err).To(MatchError(ContainSubstring("committed this range first")))
 		rows, _ := read(ctx, newReader(base), chunklog.Cursor{})
 		Expect(identities(rows)).To(Equal([]string{"n1/1", "n1/2", "n1/3"}))
+	})
+})
+
+var _ = Describe("a merge that lands after its first rows expired", func() {
+	var (
+		clk   *clock
+		base  *chunklog.DirStore
+		late  *lateStore
+		tiers = []chunklog.Tier{{}, {After: time.Minute, Window: time.Hour}, {After: 24 * time.Hour, Window: 24 * time.Hour}}
+	)
+	pass := func(ctx context.Context, on chunklog.Store, node string, tiers []chunklog.Tier, expire time.Duration) error {
+		GinkgoHelper()
+		_, err := newCompactor(on, newLocker(), node, clk.Now, tiers, func(o *chunklog.CompactorOptions) { o.Expire = expire }).Pass(ctx)
+		return err
+	}
+	BeforeEach(func(ctx SpecContext) {
+		clk, base = newClock(), newStore()
+		late = &lateStore{Store: base, in: "/t2/"}
+		writer := newWriter(base, "n1", clk.Now, nil)
+		for row := 1; row <= 2; row++ {
+			clk.Advance(20 * time.Minute)
+			appendRows(ctx, writer, row, row)
+			Expect(writer.Flush(ctx)).To(Succeed())
+			Expect(pass(ctx, base, "c1", sequencingOnly, 0)).To(Succeed())
+		}
+		clk.Advance(22 * time.Minute)
+		Expect(pass(ctx, late, "late", tiers, 0)).To(MatchError(ContainSubstring("timed out")))
+		Expect(pass(ctx, base, "c2", sequencingOnly, 30*time.Minute)).To(Succeed())
+	})
+	onlySecond := func(ctx context.Context) {
+		GinkgoHelper()
+		rows, cursor := read(ctx, newReader(base), chunklog.Cursor{})
+		Expect(identities(rows)).To(Equal([]string{"n1/2"}))
+		Expect(cursor.Gseq).To(Equal(int64(2)))
+		var committed []chunklog.Row
+		Expect(newReader(base).ReadCommitted(ctx, ref, 0, func(row chunklog.Row) error {
+			committed = append(committed, row)
+			return nil
+		})).To(Succeed())
+		Expect(identities(committed)).To(Equal([]string{"n1/2"}))
+	}
+
+	It("does not bring them back", func(ctx SpecContext) {
+		late.land()
+		onlySecond(ctx)
+	})
+
+	It("gives way to the merge without them", func(ctx SpecContext) {
+		Expect(pass(ctx, base, "c2", tiers, 0)).To(Succeed())
+		late.land()
+		onlySecond(ctx)
+		Expect(pass(ctx, base, "c2", tiers, 0)).To(Succeed())
+		onlySecond(ctx)
+		keys, err := base.List(ctx, prefix)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(keys).NotTo(ContainElement(ContainSubstring("-late.ndjson.zst")))
+	})
+
+	It("gives way to a later merge of that one", func(ctx SpecContext) {
+		Expect(pass(ctx, base, "c2", tiers, 0)).To(Succeed())
+		clk.Advance(72 * time.Hour)
+		Expect(pass(ctx, base, "c2", tiers, 0)).To(Succeed())
+		late.land()
+		onlySecond(ctx)
 	})
 })

@@ -165,14 +165,13 @@ func loadView(ctx context.Context, store Store, cache *manifests, prefix string,
 			superseded[manifest.Chunk] = true
 			continue
 		}
-		delete(chunkKeys, manifest.Chunk)
 		v.Chunks = append(v.Chunks, manifest)
 	}
-	slices.SortFunc(v.Chunks, func(a, b Manifest) int { return compareInt(a.FirstGseq, b.FirstGseq) })
-	for index := 1; index < len(v.Chunks); index++ {
-		if v.Chunks[index].FirstGseq <= v.Chunks[index-1].LastGseq {
-			return view{}, fmt.Errorf("stream %s: committed chunks %s and %s overlap in gseq", ref, v.Chunks[index-1].Chunk, v.Chunks[index].Chunk)
-		}
+	if err := v.dropLate(superseded); err != nil {
+		return view{}, err
+	}
+	for _, chunk := range v.Chunks {
+		delete(chunkKeys, chunk.Chunk)
 	}
 	// A chunk without a manifest can be about to get it, whatever its age, unless
 	// another chunk has that manifest, which stays, or the floor covers it.
@@ -195,6 +194,36 @@ func loadView(ctx context.Context, store Store, cache *manifests, prefix string,
 		return compareInt(a.FirstSeq, b.FirstSeq)
 	})
 	return v, nil
+}
+
+// dropLate sorts Chunks, and leaves out a merge that was committed late, after its
+// first inputs expired and the others were merged without them. A manifest only
+// fences its first gseq, so both are there, with the same rows above the floor.
+func (v *view) dropLate(superseded map[string]bool) error {
+	slices.SortFunc(v.Chunks, func(a, b Manifest) int { return compareInt(a.FirstGseq, b.FirstGseq) })
+	var kept []Manifest
+next:
+	for _, chunk := range v.Chunks {
+		for len(kept) > 0 {
+			last := kept[len(kept)-1]
+			if chunk.FirstGseq > last.LastGseq {
+				break
+			}
+			switch {
+			case chunk.FirstGseq > last.FirstGseq && chunk.FirstGseq <= v.FloorGseq+1 && chunk.LastGseq >= last.LastGseq:
+				superseded[last.Chunk] = true
+				kept = kept[:len(kept)-1]
+			case chunk.Tier < last.Tier && chunk.LastGseq <= last.LastGseq:
+				superseded[chunk.Chunk] = true
+				continue next
+			default:
+				return fmt.Errorf("stream %s: committed chunks %s and %s overlap in gseq", v.ref, last.Chunk, chunk.Chunk)
+			}
+		}
+		kept = append(kept, chunk)
+	}
+	v.Chunks = kept
+	return nil
 }
 
 func (v *view) readFloor(ctx context.Context, store Store, cache *manifests, keys []string) error {

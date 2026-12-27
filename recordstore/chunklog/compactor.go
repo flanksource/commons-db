@@ -15,24 +15,14 @@ import (
 	"github.com/flanksource/commons-db/recordstore/compression"
 )
 
-// Fencing says how a compactor keeps a rival from committing the same gseqs.
-type Fencing string
-
-const (
-	// Conditional commits each manifest with Commit: of two
-	// compactors racing for a gseq range exactly one commits. The default.
-	Conditional Fencing = "conditional"
-	// LeaseOnly trusts the lease alone, for a store that cannot create only
-	// if absent. A compactor that keeps working after losing its lease can then
-	// commit gseqs a successor commits too.
-	LeaseOnly Fencing = "lease-only"
-)
-
 // errLostRace stops a pass whose commit a rival made first.
 var errLostRace = errors.New("chunklog: another compactor committed this range first")
 
 // CompactorOptions configure a compactor.
 type CompactorOptions struct {
+	// Store must be able to create only if absent, which is what keeps a rival from
+	// committing the same gseqs: the lease alone does not, as a compactor can keep
+	// working after losing it.
 	Store  Store
 	Prefix string
 	// Node names this compactor in manifests and lease holders.
@@ -48,7 +38,6 @@ type CompactorOptions struct {
 	// key all compactors of Prefix share.
 	Lease    lease.Locker
 	LeaseKey string
-	Fencing  Fencing
 
 	// Interval is how often Run tries a pass.
 	Interval time.Duration
@@ -97,13 +86,6 @@ func NewCompactor(ctx context.Context, options CompactorOptions) (*Compactor, er
 	}
 	if err := ValidateNode(options.Node); err != nil {
 		return nil, err
-	}
-	switch options.Fencing {
-	case "":
-		options.Fencing = Conditional
-	case Conditional, LeaseOnly:
-	default:
-		return nil, fmt.Errorf("chunklog: fencing %q must be %q or %q", options.Fencing, Conditional, LeaseOnly)
 	}
 	if options.Now == nil {
 		options.Now = time.Now
@@ -434,7 +416,7 @@ func (c *Compactor) expire(ctx context.Context, held lease.Lease, v view) (int, 
 		return 0, fmt.Errorf("chunklog: lease lost before expiry: %w", err)
 	}
 	// A floor already at this gseq says the same; either way it is there.
-	if _, err := c.putIfAbsent(ctx, floorKey(c.options.Prefix, v.ref, f.Gseq), data); err != nil {
+	if _, err := Commit(ctx, c.options.Store, floorKey(c.options.Prefix, v.ref, f.Gseq), data); err != nil {
 		return 0, err
 	}
 	var removed []string
@@ -470,7 +452,7 @@ func (c *Compactor) commit(ctx context.Context, held lease.Lease, ref StreamRef,
 		return err
 	}
 	key := manifestKey(c.options.Prefix, ref, manifest.Tier, manifest.FirstGseq)
-	created, err := c.putIfAbsent(ctx, key, encoded)
+	created, err := Commit(ctx, c.options.Store, key, encoded)
 	if err != nil {
 		return err
 	}
@@ -487,19 +469,6 @@ func (c *Compactor) cleanupInputs(ctx context.Context, inputs []string) error {
 		}
 	}
 	return nil
-}
-
-// putIfAbsent creates key only if absent; with LeaseOnly fencing, a store that
-// cannot is written unconditionally.
-func (c *Compactor) putIfAbsent(ctx context.Context, key string, data []byte) (bool, error) {
-	created, err := Commit(ctx, c.options.Store, key, data)
-	switch {
-	case errors.Is(err, ErrConditionalUnsupported) && c.options.Fencing == LeaseOnly:
-		return true, c.options.Store.Put(ctx, key, bytes.NewReader(data))
-	case errors.Is(err, ErrConditionalUnsupported):
-		return false, fmt.Errorf("%w; set Fencing to %q to rely on the lease alone", err, LeaseOnly)
-	}
-	return created, err
 }
 
 // outputBatch collects lines into parts, each a contiguous gseq range: a part

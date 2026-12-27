@@ -130,7 +130,7 @@ Only the compactor holding `Lease.Mutex(LeaseKey)` works. Any commons-db lease b
 
 A compactor that loses its lease stops its pass. Losing the lease and the next compactor starting can overlap, so the lease alone is not what keeps them apart. Each chunk is committed by a manifest written with `Store.PutIfAbsent` under its first gseq. Two compactors racing for a range try the same key, and exactly one succeeds; the other deletes its chunk and stops. Before a compactor takes a manifest for that of a rival it reads it back, as the reply to its own write can be lost. So no gseq is ever committed twice.
 
-`DirStore` and the S3 and GCS stores in `fsstore` create only-if-absent. The SFTP and SMB stores cannot, and a compactor refuses them unless `Fencing: chunklog.LeaseOnly` is set, which trusts the lease alone.
+`DirStore` and the S3 and GCS stores in `fsstore` create only-if-absent. The SFTP and SMB stores cannot, and a compactor fails on them with `chunklog.ErrConditionalUnsupported`: two compactors could overwrite each other's manifests there, and lose rows.
 
 ### Crash safety
 
@@ -138,6 +138,7 @@ A crash at any point leaves a state readers agree on:
 - Merging and expiry delete chunk data but retain immutable manifests to fence delayed writes. Budget for one manifest per committed chunk over the stream's lifetime, including listing and cold reader startup costs.
 - A tier chunk without a manifest is ignored, and deleted once another chunk has the manifest it was written for, or the expiry floor covers it. Its age does not count, because its manifest can still arrive.
 - A chunk named in a committed manifest's inputs is ignored even if its delete never happened.
+- A merge committed late, after its first rows expired, does not bring them back, and gives way to a merge that was made without them.
 - A first-tier pass split into several chunks commits them in order, each manifest recording per node how far it sequenced. A pass cut short neither loses nor repeats a row.
 
 ## SQLite tier
