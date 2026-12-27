@@ -1,3 +1,5 @@
+//go:build !wasm
+
 package connection
 
 import (
@@ -238,7 +240,7 @@ func SetupConnection(ctx context.Context, connections ExecConnections, cmd *osEx
 }
 
 func setupKubernetesConnection(ctx context.Context, conn *KubernetesConnection, cmd *osExec.Cmd, output *ConnectionSetupResult) (func() error, error) {
-	_, config, err := conn.Populate(ctx, true)
+	config, err := conn.RESTConfig(ctx, true)
 	if err != nil {
 		return nil, fmt.Errorf("failed to hydrate kubernetes connection: %w", err)
 	}

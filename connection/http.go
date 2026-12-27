@@ -1,18 +1,20 @@
 package connection
 
 import (
+	gocontext "context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	netHTTP "net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/flanksource/commons/http"
 	"github.com/flanksource/commons/http/middlewares/oauth"
 
-	dutyKubernetes "github.com/flanksource/commons-db/kubernetes"
+	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/types"
 )
@@ -210,25 +212,40 @@ func (h *HTTPConnection) Hydrate(ctx ConnectionContext, namespace string) (*HTTP
 	return h, nil
 }
 
+// Transport sends requests as the connection, through a transport shared by its
+// TLS settings. It knows of no context, so of no attached transport either: use
+// TransportContext where there may be one.
 func (h HTTPConnection) Transport() netHTTP.RoundTripper {
-	return &httpConnectionRoundTripper{HTTPConnection: h}
+	return h.TransportContext(gocontext.Background())
+}
+
+// TransportContext is Transport through the transport attached to ctx with
+// WithHTTPTransport, if any.
+func (h HTTPConnection) TransportContext(ctx gocontext.Context) netHTTP.RoundTripper {
+	attached := dbcontext.HTTPTransport(ctx)
+	rt := &httpConnectionRoundTripper{HTTPConnection: h, tokens: tokenTransport(attached)}
+	rt.base = func() (netHTTP.RoundTripper, error) { return h.TLS.pooledTransport() }
+	if attached != nil {
+		rt.base = sync.OnceValues(func() (netHTTP.RoundTripper, error) { return h.TLS.over(attached) })
+	}
+	return rt
 }
 
 type httpConnectionRoundTripper struct {
 	HTTPConnection
+	base   func() (netHTTP.RoundTripper, error)
+	tokens func(netHTTP.RoundTripper) netHTTP.RoundTripper
 }
 
 func (rt *httpConnectionRoundTripper) RoundTrip(req *netHTTP.Request) (*netHTTP.Response, error) {
 	conn := rt.HTTPConnection
-	proxy, err := dutyKubernetes.APIServerProxyFor(req.URL)
-	if err != nil {
+	if transport, err := conn.apiServerTransport(req.URL); err != nil {
 		return nil, err
+	} else if transport != nil {
+		return transport.RoundTrip(req)
 	}
-	if proxy != nil {
-		return conn.roundTripAPIServerProxy(proxy, req)
-	}
-	var base netHTTP.RoundTripper
-	if base, err = conn.TLS.pooledTransport(); err != nil {
+	base, err := rt.base()
+	if err != nil {
 		return nil, err
 	}
 	if !conn.HTTPBasicAuth.IsEmpty() {
@@ -242,6 +259,8 @@ func (rt *httpConnectionRoundTripper) RoundTrip(req *netHTTP.Request) (*netHTTP.
 			TokenURL:     conn.OAuth.TokenURL,
 			Params:       conn.OAuth.Params,
 			Scopes:       conn.OAuth.Scopes,
+
+			TokenTransport: rt.tokens,
 		})
 		base = oauthTransport.RoundTripper(base)
 	}
@@ -277,12 +296,27 @@ func (t TLSConfig) TLSClientConfig() (*tls.Config, error) {
 	return config, nil
 }
 
-// CreateHTTPClient requires a hydrated connection
+// tokenTransport fetches OAuth tokens through attached, nil for the default. The
+// connection's TLS settings are for its own server, not for the one with tokens.
+func tokenTransport(attached netHTTP.RoundTripper) func(netHTTP.RoundTripper) netHTTP.RoundTripper {
+	if attached == nil {
+		return nil
+	}
+	verified := verifying(attached)
+	return func(netHTTP.RoundTripper) netHTTP.RoundTripper { return verified }
+}
+
+// CreateHTTPClient requires a hydrated connection. Its requests go through the
+// transport attached to ctx with WithHTTPTransport, if any.
 func CreateHTTPClient(ctx ConnectionContext, conn HTTPConnection) (*http.Client, error) {
-	if proxy, err := conn.apiServerProxy(); err != nil {
-		return nil, err
-	} else if proxy != nil {
-		return apiServerProxyClient(conn, proxy)
+	if client, err := conn.apiServerClient(); err != nil || client != nil {
+		return client, err
+	}
+	attached := dbcontext.HTTPTransport(ctx)
+	if attached == nil {
+		if err := conn.TLS.Supported(); err != nil {
+			return nil, err
+		}
 	}
 	client := http.NewClient()
 	if !conn.HTTPBasicAuth.IsEmpty() {
@@ -297,10 +331,18 @@ func CreateHTTPClient(ctx ConnectionContext, conn HTTPConnection) (*http.Client,
 			TokenURL:     conn.OAuth.TokenURL,
 			Params:       conn.OAuth.Params,
 			Scopes:       conn.OAuth.Scopes,
+
+			TokenTransport: tokenTransport(attached),
 		})
 	}
 
-	if !conn.TLS.IsEmpty() {
+	if attached != nil {
+		transport, err := conn.TLS.over(attached)
+		if err != nil {
+			return nil, fmt.Errorf("error setting tls config: %w", err)
+		}
+		client.Use(func(netHTTP.RoundTripper) netHTTP.RoundTripper { return transport })
+	} else if !conn.TLS.IsEmpty() {
 		_, err := client.TLSConfig(http.TLSConfig{
 			CA:                 conn.TLS.CA.ValueStatic,
 			Cert:               conn.TLS.Cert.ValueStatic,

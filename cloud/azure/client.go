@@ -1,5 +1,6 @@
 // Package azure provides thin typed REST clients for the Azure services
-// commons-db uses (Key Vault keys, Log Analytics queries), built on
+// commons-db uses (Key Vault keys, Log Analytics queries, and what an installer
+// sets up through Resource Manager), built on
 // commons/http with SDK-free Azure AD bearer tokens.
 package azure
 
@@ -12,6 +13,8 @@ import (
 
 	commonshttp "github.com/flanksource/commons/http"
 	"github.com/flanksource/commons/http/middlewares/azuread"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 const (
@@ -30,7 +33,8 @@ func newClient(cred azuread.Credential, scope string, skipTLSVerify bool) (*comm
 	if scope == "" {
 		return nil, errors.New("azure: token scope is required")
 	}
-	client := commonshttp.NewClient().
+	// None of the services redirects, and bodies have secrets.
+	client := commonshttp.NewClient().RedirectPolicy(0).
 		RetryStrategy(commonshttp.RetryOnStatus(retryAttempts, retryDelay, 408, 429, 500, 502, 503, 504))
 	if _, err := client.TLSConfig(commonshttp.TLSConfig{InsecureSkipVerify: skipTLSVerify}); err != nil {
 		return nil, fmt.Errorf("azure: configuring TLS: %w", err)
@@ -49,14 +53,14 @@ func postJSON(ctx context.Context, client *commonshttp.Client, rawURL string, qu
 	}
 	resp, err := req.Post(rawURL, in)
 	if err != nil {
-		return fmt.Errorf("POST %s: %w", rawURL, err)
+		return fmt.Errorf("azure: %w", endpoint.CleanError(err))
 	}
 	defer resp.Body.Close()
 	if !resp.IsOK() {
 		return newAPIError(resp)
 	}
 	if err := resp.Into(out); err != nil {
-		return fmt.Errorf("decoding response from %s: %w", rawURL, err)
+		return fmt.Errorf("decoding response from %s: %w", endpoint.Redact(rawURL), err)
 	}
 	return nil
 }

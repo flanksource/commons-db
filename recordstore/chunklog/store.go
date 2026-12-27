@@ -16,6 +16,7 @@
 package chunklog
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -42,7 +43,8 @@ type Store interface {
 	// Put writes key atomically: a reader sees the whole object or none.
 	Put(ctx context.Context, key string, body io.Reader) error
 	// PutIfAbsent writes key only if it does not exist, reporting whether it
-	// did. A store that cannot returns ErrConditionalUnsupported.
+	// did. A store that cannot returns ErrConditionalUnsupported. When a reply
+	// is lost, false or an error can follow a write that happened: Commit tells.
 	PutIfAbsent(ctx context.Context, key string, body io.Reader) (bool, error)
 	// Get returns ErrNotFound (wrapped or not) for a missing key.
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
@@ -50,6 +52,27 @@ type Store interface {
 	List(ctx context.Context, prefix string) ([]string, error)
 	// Delete removes key; a missing key is not an error.
 	Delete(ctx context.Context, key string) error
+}
+
+// Commit creates key only if absent, reporting whether key now holds data. A
+// write whose reply was lost looks like a failure, or, sent again, like a
+// rival's object, so key is read back first. False without an error means that
+// another object holds key, and only then may the caller delete what data names.
+func Commit(ctx context.Context, store Store, key string, data []byte) (bool, error) {
+	created, err := store.PutIfAbsent(ctx, key, bytes.NewReader(data))
+	if created || errors.Is(err, ErrConditionalUnsupported) {
+		return created, err
+	}
+	stored, readErr := read(ctx, store, key)
+	switch {
+	case readErr == nil && bytes.Equal(stored, data):
+		return true, nil
+	case err != nil:
+		return false, err
+	case readErr != nil:
+		return false, fmt.Errorf("chunklog: %s exists, but not whether this commit made it: %w", key, readErr)
+	}
+	return false, nil
 }
 
 // DirStore keeps objects as files under a directory, on a local or shared disk.

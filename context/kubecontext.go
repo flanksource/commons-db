@@ -1,3 +1,5 @@
+//go:build !wasm
+
 package context
 
 import (
@@ -10,13 +12,6 @@ import (
 	"github.com/flanksource/commons/logger"
 	"k8s.io/client-go/kubernetes"
 )
-
-const KubeContextProperty = "kubecontext"
-const KubeconfigProperty = "kubeconfig"
-
-// KubeNamespaceProperty scopes every read through a Kubernetes connection to
-// one namespace: a connection standing for one environment of a shared cluster.
-const KubeNamespaceProperty = "namespace"
 
 type KubeContextClients func(options dutyKubernetes.Options) (*dutyKubernetes.Client, error)
 type kubeContextClientsKey struct{}

@@ -3,37 +3,13 @@ package aws
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"net/url"
 	"time"
 )
 
-// The operations in this file provision fixtures — buckets, keys, log events,
-// metric datapoints — in emulators and integration tests. No commons-db caller
+// The operations in this file provision fixtures — log events and metric
+// datapoints — in emulators and integration tests. No commons-db caller
 // reads through them in production.
-
-// CreateBucket creates a bucket in the session region.
-func (c *S3) CreateBucket(ctx context.Context, bucket string) error {
-	base, path := c.target(bucket, "")
-	op := call{Operation: "CreateBucket", Method: http.MethodPut, BaseURL: base, Path: path}
-	if region := c.session.Region(); region != "us-east-1" {
-		op.Body = `<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>` + region + `</LocationConstraint></CreateBucketConfiguration>`
-	}
-	return c.svc.do(ctx, op, nil, nil)
-}
-
-// CreateKey creates a symmetric encryption key and returns its id.
-func (c *KMS) CreateKey(ctx context.Context) (string, error) {
-	var out struct {
-		KeyMetadata struct {
-			KeyID string `json:"KeyId"`
-		} `json:"KeyMetadata"`
-	}
-	if err := c.svc.jsonRPC(ctx, kmsProtocol, "CreateKey", struct{}{}, &out); err != nil {
-		return "", err
-	}
-	return out.KeyMetadata.KeyID, nil
-}
 
 // CreateLogGroup creates a log group.
 func (c *Logs) CreateLogGroup(ctx context.Context, group string) error {

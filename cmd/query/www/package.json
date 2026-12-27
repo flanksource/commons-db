@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsrs --noEmit",
     "test": "vitest run",
     "preview": "vite preview"
   },
@@ -35,6 +35,7 @@
     "jsdom": "catalog:",
     "react-grab": "catalog:",
     "tailwindcss": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "^5.7.0",
     "vite": "^8.2.1",
     "vitest": "catalog:"

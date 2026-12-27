@@ -153,6 +153,21 @@ var _ = Describe("Storage client", func() {
 		Expect(api.Requests()[0].Query["ifGenerationMatch"]).To(ConsistOf("0"))
 	})
 
+	It("does not take its own object for another writer's when the answer is lost", func() {
+		tries := 0
+		api = newFakeAPI(func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			if tries++; tries > 1 {
+				writeJSON(w, 412, `{"error":{"code":412}}`)
+				return
+			}
+			writeJSON(w, 502, `{}`)
+		})
+		_, err := newClient(api.URL).WriteObject(ctx, gcp.WriteObjectOptions{Bucket: "bkt", Name: "k", Body: strings.NewReader("mine"), IfAbsent: true})
+		Expect(err).To(HaveOccurred())
+		Expect(gcp.IsPreconditionFailed(err)).To(BeFalse(), "%v", err)
+		Expect(tries).To(Equal(1))
+	})
+
 	It("streams a body larger than one chunk through a resumable session", func() {
 		const chunk = 256 * 1024
 		payload := bytes.Repeat([]byte("x"), 2*chunk+100)
@@ -167,7 +182,7 @@ var _ = Describe("Storage client", func() {
 					writeJSON(w, 200, fmt.Sprintf(`{"name":"big.bin","size":"%d"}`, len(payload)))
 					return
 				}
-				w.WriteHeader(308)
+				acknowledge(w, r)
 			}
 		})
 		session = api.URL + "/upload/session/abc"
@@ -190,6 +205,84 @@ var _ = Describe("Storage client", func() {
 			sent = append(sent, request.Body...)
 		}
 		Expect(sent).To(Equal(payload))
+	})
+
+	DescribeTable("sends again what the server does not have, and never leaves a gap", func(size int) {
+		const unit = 256 * 1024
+		payload := make([]byte, size)
+		for index := range payload {
+			payload[index] = byte(index / unit)
+		}
+		var stored []byte
+		partial := true
+		var session string
+		api = newFakeAPI(func(w http.ResponseWriter, r *http.Request, body []byte) {
+			if r.Method == http.MethodPost {
+				w.Header().Set("Location", session)
+				return
+			}
+			var first, last int
+			sent := r.Header.Get("Content-Range")
+			if _, err := fmt.Sscanf(sent, "bytes %d-%d/", &first, &last); err == nil {
+				Expect(first).To(Equal(len(stored)), "a gap or an overlap")
+				// Every other request loses all but the first unit.
+				if partial && len(body) > unit {
+					body = body[:unit]
+				}
+				partial = !partial
+				stored = append(stored, body...)
+			}
+			if strings.HasSuffix(sent, fmt.Sprintf("/%d", len(payload))) && len(stored) == len(payload) {
+				writeJSON(w, 200, fmt.Sprintf(`{"name":"k","size":"%d"}`, len(stored)))
+				return
+			}
+			w.Header().Set("Range", fmt.Sprintf("bytes=0-%d", len(stored)-1))
+			w.WriteHeader(308)
+		})
+		session = api.URL + "/session?upload_id=secret"
+		object, err := newClient(api.URL).WriteObject(ctx, gcp.WriteObjectOptions{Bucket: "b", Name: "k", Body: bytes.NewReader(payload), ChunkSize: 2 * unit, IfAbsent: true})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(object.Size).To(Equal(int64(size)))
+		Expect(bytes.Equal(stored, payload)).To(BeTrue())
+	},
+		Entry("exactly one chunk", 512*1024),
+		Entry("several chunks", 5*512*1024),
+		Entry("a last chunk that is no whole unit", 3*512*1024+300*1024),
+	)
+
+	It("gives up on a server that takes nothing", func() {
+		api = newFakeAPI(func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			if r.Method == http.MethodPost {
+				w.Header().Set("Location", api.URL+"/session")
+				return
+			}
+			w.WriteHeader(308)
+		})
+		_, err := newClient(api.URL).WriteObject(ctx, gcp.WriteObjectOptions{Bucket: "b", Name: "k", Body: bytes.NewReader(make([]byte, 256*1024)), ChunkSize: 256 * 1024})
+		Expect(err).To(MatchError(ContainSubstring("takes no more")))
+	})
+
+	It("keeps the session of an upload, and its own token, to itself", func() {
+		var session string
+		api = newFakeAPI(func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			w.Header().Set("Location", session)
+			if r.Method == http.MethodPut {
+				writeJSON(w, 200, `{"name":"k","size":"262144"}`)
+			}
+		})
+		write := func() error {
+			_, err := newClient(api.URL).WriteObject(ctx, gcp.WriteObjectOptions{Bucket: "b", Name: "k", Body: bytes.NewReader(make([]byte, 256*1024)), ChunkSize: 256 * 1024})
+			return err
+		}
+		session = api.URL + "/session?upload_id=secret"
+		Expect(write()).To(Succeed())
+		Expect(api.Requests()[0].Header.Get("Authorization")).To(Equal("Bearer " + testToken))
+		Expect(api.Requests()[1].Header.Get("Authorization")).To(BeEmpty())
+
+		session = "http://127.0.0.1:1/session?upload_id=secret"
+		err := write()
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).NotTo(ContainSubstring("secret"))
 	})
 
 	It("deletes an object", func() {
@@ -222,3 +315,11 @@ var _ = Describe("Storage client", func() {
 		Expect(err).To(HaveOccurred())
 	})
 })
+
+// acknowledge says that a chunk of a resumable upload was stored whole.
+func acknowledge(w http.ResponseWriter, r *http.Request) {
+	sent, _, _ := strings.Cut(strings.TrimPrefix(r.Header.Get("Content-Range"), "bytes "), "/")
+	_, last, _ := strings.Cut(sent, "-")
+	w.Header().Set("Range", "bytes=0-"+last)
+	w.WriteHeader(308)
+}

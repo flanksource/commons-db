@@ -1,7 +1,10 @@
+//go:build !wasm
+
 package connection
 
 import (
 	"fmt"
+	"net/http"
 
 	cloudaws "github.com/flanksource/commons-db/cloud/aws"
 	"github.com/flanksource/commons-db/context"
@@ -155,12 +158,18 @@ func (t *AWSConnection) Client(ctx context.Context) (*cloudaws.Session, error) {
 }
 
 // traceHTTP adds request/response logging to each service client when the
-// context is tracing.
-func traceHTTP(ctx context.Context) func(*commonshttp.Client) *commonshttp.Client {
+// context is tracing. It shows no bodies of KMS, which have secrets in plain text.
+func traceHTTP(ctx context.Context) func(string, *commonshttp.Client) *commonshttp.Client {
 	if !ctx.IsTrace() {
 		return nil
 	}
-	return func(c *commonshttp.Client) *commonshttp.Client {
-		return c.WithLogger(ctx.Logger).WithHttpLogging(logger.Trace, logger.Trace2)
+	return func(service string, c *commonshttp.Client) *commonshttp.Client {
+		if service != cloudaws.ServiceKMS {
+			return c.WithLogger(ctx.Logger).WithHttpLogging(logger.Trace, logger.Trace2)
+		}
+		// Not WithLogger, which logs bodies too when the level is high.
+		return c.Use(func(next http.RoundTripper) http.RoundTripper {
+			return logger.NewHttpLoggerWithLevels(ctx.Logger, next, logger.Trace, logger.Silent)
+		})
 	}
 }

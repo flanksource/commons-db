@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	commonshttp "github.com/flanksource/commons/http"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 // call describes one HTTP exchange with an AWS service.
@@ -51,7 +53,7 @@ func (s *service) send(ctx context.Context, c call) (*commonshttp.Response, erro
 	}
 	resp, err := req.Do(c.Method, base+c.Path)
 	if err != nil {
-		return nil, fmt.Errorf("aws %s %s: %w", s.name, c.Operation, err)
+		return nil, fmt.Errorf("aws %s %s: %w", s.name, c.Operation, endpoint.CleanError(err))
 	}
 	if !resp.IsOK() {
 		defer resp.Body.Close()

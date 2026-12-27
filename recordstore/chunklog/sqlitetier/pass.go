@@ -1,7 +1,6 @@
 package sqlitetier
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -152,10 +151,7 @@ func (b *Builder) write(ctx context.Context, gen int64, current Manifest, table 
 		if err = errors.Join(err, removeIfExists(from)); err != nil {
 			return written, err
 		}
-		key, err := dbKey(b.options.Prefix, b.tier.Name, start, gen, b.options.Now())
-		if err != nil {
-			return written, errors.Join(err, removeIfExists(sealed))
-		}
+		key := dbKey(b.options.Prefix, b.tier.Name, start, gen, b.options.Now())
 		if err := upload(ctx, b.options.Store, sealed, key); err != nil {
 			return written, err
 		}
@@ -196,8 +192,8 @@ func (b *Builder) next(current Manifest, ref chunklog.StreamRef, watermark int64
 }
 
 // commit creates next's manifest only if absent, then deletes what it
-// replaced. A rival that created it first leaves this pass deleting its own
-// uploads and failing with ErrLostRace.
+// replaced. It fails with ErrLostRace when a rival created it first, or is
+// already past it: the name of an old generation is free again.
 func (b *Builder) commit(ctx context.Context, held lease.Lease, ref chunklog.StreamRef, current, next Manifest, written []Partition, removed []string) error {
 	data, err := json.Marshal(next)
 	if err != nil {
@@ -206,20 +202,25 @@ func (b *Builder) commit(ctx context.Context, held lease.Lease, ref chunklog.Str
 	if err := errors.Join(ctx.Err(), held.Err()); err != nil {
 		return errors.Join(fmt.Errorf("sqlite tier %s: lease lost before commit: %w", b.tier.Name, err), b.discard(context.WithoutCancel(ctx), written))
 	}
-	created, err := b.options.Store.PutIfAbsent(ctx, manifestKey(b.options.Prefix, b.tier.Name, next.Gen), bytes.NewReader(data))
+	created, err := chunklog.Commit(ctx, b.options.Store, manifestKey(b.options.Prefix, b.tier.Name, next.Gen), data)
+	if errors.Is(err, chunklog.ErrConditionalUnsupported) {
+		return errors.Join(fmt.Errorf("sqlite tier %s: %w", b.tier.Name, err), b.discard(ctx, written))
+	}
 	if err != nil {
 		return fmt.Errorf("sqlite tier %s: commit generation %d: %w", b.tier.Name, next.Gen, err)
 	}
 	if !created {
-		return errors.Join(fmt.Errorf("sqlite tier %s generation %d: %w", b.tier.Name, next.Gen, ErrLostRace), b.discard(ctx, written))
+		latest, err := Latest(ctx, b.options.Store, b.options.Prefix, b.tier.Name)
+		if err == nil {
+			err = b.collect(ctx, latest)
+		}
+		return errors.Join(fmt.Errorf("sqlite tier %s generation %d: %w", b.tier.Name, next.Gen, ErrLostRace), err)
+	}
+	if err := b.collect(ctx, next); err != nil {
+		return err
 	}
 	if current.Gen > 0 {
 		removed = append(removed, manifestKey(b.options.Prefix, b.tier.Name, current.Gen))
-	}
-	for _, key := range removed {
-		if err := b.options.Store.Delete(ctx, key); err != nil {
-			return err
-		}
 	}
 	added := make([]string, len(written))
 	for index, partition := range written {
@@ -231,6 +232,7 @@ func (b *Builder) commit(ctx context.Context, held lease.Lease, ref chunklog.Str
 	return b.options.Events.Publish(ctx, chunklog.Event{Type: chunklog.SQLiteUpdated, Stream: ref, Added: added, Removed: removed, LastGseq: next.Watermarks[ref.String()]})
 }
 
+// discard deletes uploads that no manifest was written for.
 func (b *Builder) discard(ctx context.Context, written []Partition) error {
 	var errs []error
 	for _, partition := range written {
@@ -239,23 +241,27 @@ func (b *Builder) discard(ctx context.Context, written []Partition) error {
 	return errors.Join(errs...)
 }
 
-// collect deletes manifests below current and dbs current does not name that
-// are old enough to be a failed attempt's leftovers.
+// collect deletes what no generation can name again: the manifests below
+// current, and the dbs of generations up to current that it does not name. Those
+// were replaced or lost their commit, whatever their age. When there is a later
+// generation than current it deletes nothing and returns ErrLostRace, as that one
+// may name them.
 func (b *Builder) collect(ctx context.Context, current Manifest) error {
 	keys, err := b.options.Store.List(ctx, Dir(b.options.Prefix, b.tier.Name))
 	if err != nil {
 		return err
 	}
-	named := map[string]bool{manifestKey(b.options.Prefix, b.tier.Name, current.Gen): true}
+	last := manifestKey(b.options.Prefix, b.tier.Name, current.Gen)
+	if slices.ContainsFunc(keys, func(key string) bool { return strings.HasSuffix(key, manifestSuffix) && key > last }) {
+		return fmt.Errorf("sqlite tier %s: generation %d was replaced: %w", b.tier.Name, current.Gen, ErrLostRace)
+	}
+	named := map[string]bool{last: true}
 	for _, partition := range current.Partitions {
 		named[partition.Key] = true
 	}
-	orphanBefore := b.options.Now().Add(-b.options.OrphanAge).UnixNano()
 	for _, key := range keys {
-		writtenAt, isDB := dbWrittenAt(key)
-		stale := strings.HasSuffix(key, manifestSuffix) && key < manifestKey(b.options.Prefix, b.tier.Name, current.Gen)
-		orphan := isDB && writtenAt < orphanBefore
-		if named[key] || (!stale && !orphan) {
+		gen, isDB := dbGen(key)
+		if named[key] || !strings.HasSuffix(key, manifestSuffix) && (!isDB || gen > current.Gen) {
 			continue
 		}
 		if err := b.options.Store.Delete(ctx, key); err != nil {

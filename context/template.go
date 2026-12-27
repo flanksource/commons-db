@@ -1,3 +1,5 @@
+//go:build !wasm
+
 package context
 
 import (
@@ -5,6 +7,7 @@ import (
 	"strconv"
 
 	"cel.dev/cel-go/cel"
+	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons/collections"
 	"github.com/flanksource/gomplate/v4"
 )
@@ -89,4 +92,20 @@ func (k Context) NewStructTemplater(vals map[string]any, requiredTag string, fun
 			{Left: "$(", Right: ")"},
 		},
 	}
+}
+
+// templateConnection renders the connection's templated fields against data.
+func templateConnection(connection *models.Connection, data map[string]any) error {
+	templater := gomplate.StructTemplater{
+		Values: data,
+		// access go values in template requires prefix everything with .
+		// to support $(username) instead of $(.username) we add a function for each var
+		ValueFunctions: true,
+		DelimSets: []gomplate.Delims{
+			{Left: "{{", Right: "}}"},
+			{Left: "$(", Right: ")"},
+		},
+		RequiredTag: "template",
+	}
+	return templater.Walk(connection)
 }

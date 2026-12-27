@@ -1,7 +1,10 @@
+//go:build !wasm
+
 package connection
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -58,7 +61,7 @@ var azureKeyIDRE = regexp.MustCompile(`^(https://.+\.vault\.(?:[a-z\d-.]+)/)keys
 func parseAzureKeyID(keyID string) (keyVaultURI, keyName, keyVersion string, err error) {
 	matches := azureKeyIDRE.FindStringSubmatch(keyID)
 	if len(matches) != 3 {
-		return "", "", "", fmt.Errorf("invalid keyID %q", keyID)
+		return "", "", "", errors.New("invalid keyID: want https://<vault-name>.vault.azure.net/keys/<key-name>")
 	}
 
 	parts := strings.SplitN(matches[2], "/", 2)

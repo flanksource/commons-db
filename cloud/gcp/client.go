@@ -17,6 +17,8 @@ import (
 	"golang.org/x/oauth2"
 
 	chttp "github.com/flanksource/commons/http"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 // Options configures a service client.
@@ -47,8 +49,11 @@ type api struct {
 }
 
 // newAPI builds the HTTP client for a service rooted at defaultRoot, whose
-// versioned paths start with versionPath.
+// versioned paths start with versionPath. A token goes to no other machine over http.
 func newAPI(opts Options, defaultRoot, versionPath string) (*api, error) {
+	if opts.TokenSource != nil && opts.Endpoint != "" && !endpoint.Secure(opts.Endpoint) {
+		return nil, fmt.Errorf("gcp: invalid endpoint %q: want an https URL", endpoint.Redact(opts.Endpoint))
+	}
 	base, err := serviceBase(opts.Endpoint, defaultRoot, versionPath)
 	if err != nil {
 		return nil, err
@@ -61,7 +66,8 @@ func newAPI(opts Options, defaultRoot, versionPath string) (*api, error) {
 }
 
 func newHTTPClient(opts Options) (*chttp.Client, error) {
-	client := chttp.NewClient().
+	// The services do not redirect, and requests have a token or a secret.
+	client := chttp.NewClient().RedirectPolicy(0).
 		RetryStrategy(chttp.RetryOnStatus(retryAttempts, retryDelay, 429, 500, 502, 503, 504))
 	if _, err := client.TLSConfig(chttp.TLSConfig{InsecureSkipVerify: opts.SkipTLSVerify}); err != nil {
 		return nil, fmt.Errorf("gcp: configuring TLS: %w", err)
@@ -74,10 +80,10 @@ func newHTTPClient(opts Options) (*chttp.Client, error) {
 
 // serviceBase returns the URL requests are made under: the endpoint (or the
 // default root) with versionPath appended unless it is already there.
-func serviceBase(endpoint, defaultRoot, versionPath string) (string, error) {
+func serviceBase(address, defaultRoot, versionPath string) (string, error) {
 	root := defaultRoot
-	if endpoint != "" {
-		root = endpoint
+	if address != "" {
+		root = address
 	}
 	root, err := cleanRoot(root)
 	if err != nil {
@@ -92,7 +98,7 @@ func serviceBase(endpoint, defaultRoot, versionPath string) (string, error) {
 func cleanRoot(raw string) (string, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", fmt.Errorf("gcp: invalid endpoint %q: want an absolute http(s) URL", raw)
+		return "", fmt.Errorf("gcp: invalid endpoint %q: want an absolute http(s) URL", endpoint.Redact(raw))
 	}
 	parsed.RawQuery, parsed.Fragment = "", ""
 	return strings.TrimRight(parsed.String(), "/"), nil
@@ -135,7 +141,7 @@ func (a *api) send(ctx context.Context, c call) (*chttp.Response, error) {
 	}
 	resp, err := request.Do(c.Method, c.URL)
 	if err != nil {
-		return nil, fmt.Errorf("gcp: %s %s: %w", c.Method, redactQuery(c.URL), err)
+		return nil, fmt.Errorf("gcp: %s %s: %w", c.Method, redactQuery(c.URL), endpoint.CleanError(err))
 	}
 	if !resp.IsOK() && !slices.Contains(c.AcceptStatus, resp.StatusCode) {
 		defer resp.Body.Close()

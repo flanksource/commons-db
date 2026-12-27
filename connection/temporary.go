@@ -1,3 +1,5 @@
+//go:build !wasm
+
 package connection
 
 import (
@@ -49,16 +51,21 @@ type ServiceAccountToken struct {
 // holds only a new token of request's service account, and when the token
 // expires, which the cluster may choose to be sooner than asked.
 func (t KubernetesConnection) ServiceAccountKubeconfig(ctx context.Context, request ServiceAccountToken) ([]byte, time.Time, error) {
-	client, config, err := t.Populate(ctx, true)
+	config, err := t.RESTConfig(ctx, true)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	if client == nil {
+	if config == nil {
 		return nil, time.Time{}, fmt.Errorf("the kubernetes connection names no cluster")
 	}
+	api, err := KubernetesAPI(ctx, config)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
 	seconds := int64(request.TTL.Seconds())
-	token, err := client.CoreV1().ServiceAccounts(request.Namespace).CreateToken(ctx, request.ServiceAccount,
-		&authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: &seconds}}, metav1.CreateOptions{})
+	token, err := api.CoreV1().ServiceAccounts(request.Namespace).CreateToken(ctx, request.ServiceAccount, &authenticationv1.TokenRequest{
+		Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: &seconds},
+	}, metav1.CreateOptions{})
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("request a token for service account %s/%s: %w", request.Namespace, request.ServiceAccount, err)
 	}

@@ -1,6 +1,7 @@
 package context
 
 import (
+	"cmp"
 	gocontext "context"
 	"fmt"
 	"sync"
@@ -62,12 +63,13 @@ type envValue struct {
 }
 
 // envLookup resolves one value, cached under id. ttl is how long the process
-// cache keeps a value that does not expire by itself.
+// cache keeps a value that does not expire by itself, and timeout bounds
+// resolve: 0 is the timeout of any lookup.
 type envLookup struct {
-	id            string
-	ttl           time.Duration
-	ambientPrompt bool
-	resolve       func(Context) (value string, expires time.Time, err error)
+	id      string
+	ttl     time.Duration
+	timeout time.Duration
+	resolve func(Context) (value string, expires time.Time, err error)
 }
 
 // get is the value the context's secret scope holds, else the process cache's,
@@ -139,7 +141,7 @@ func (l envLookup) cachedValue(scope *secretScope) (envValue, bool) {
 func (l envLookup) resolveValue(ctx Context, pending *envResolution) (envValue, error) {
 	// The shared resolver has its own timeout, independent of its waiters.
 	ctx.Context.Context = gocontext.WithoutCancel(ctx.Context.Context)
-	resolver, cancel := ctx.WithTimeout(envLookupTimeout(ctx, l.ambientPrompt))
+	resolver, cancel := ctx.WithTimeout(cmp.Or(l.timeout, envLookupTimeout(ctx, false)))
 	defer cancel()
 	value, expires, err := l.resolve(resolver)
 

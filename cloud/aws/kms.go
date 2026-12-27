@@ -5,10 +5,16 @@ import "context"
 var kmsProtocol = jsonProtocol{Version: "1.1", TargetPrefix: "TrentService"}
 
 // KMS is the Key Management Service client (JSON 1.1).
-type KMS struct{ svc *service }
+type KMS struct {
+	svc *service
+	// creating is for what would be there twice if it were repeated.
+	creating *service
+}
 
 // KMS returns the KMS client.
-func (s *Session) KMS() *KMS { return &KMS{svc: s.newService("kms", "kms", "kms")} }
+func (s *Session) KMS() *KMS {
+	return &KMS{svc: s.newService("kms", "kms", "kms"), creating: s.newService("kms", "kms", "kms").once()}
+}
 
 // KMSEncryptInput names the key (id, ARN or alias) and the plaintext to encrypt.
 type KMSEncryptInput struct {

@@ -7,9 +7,10 @@
 // commits a new generation of the tier's Manifest.
 //
 // Fencing: every db is uploaded under a name no other attempt uses, and the
-// generation's manifest is created only if absent (Store.PutIfAbsent). Of two
+// generation's manifest is created only if absent (chunklog.Commit). Of two
 // compactors folding from the same generation, exactly one creates the next;
-// the other deletes its uploads and fails with ErrLostRace. The lease is also
+// the other deletes its uploads and fails with ErrLostRace, unless both made the
+// same manifest, without a db, and nothing sets them apart. The lease is also
 // checked just before the manifest is written, so a compactor that knows it
 // lost the lease never tries.
 //
@@ -67,13 +68,9 @@ type Options struct {
 	// Reader reads the committed rows; it must read Store under Prefix.
 	Reader *chunklog.Reader
 	// Dir holds the dbs being built.
-	Dir string
-	// OrphanAge is how old an uploaded db no manifest names must be before it
-	// is taken for a failed attempt's leftovers and deleted; zero is ten
-	// minutes.
-	OrphanAge time.Duration
-	Events    chunklog.Publisher
-	Now       func() time.Time
+	Dir    string
+	Events chunklog.Publisher
+	Now    func() time.Time
 }
 
 // Builder folds streams into a tier.
@@ -90,9 +87,6 @@ type Builder struct {
 func New(ctx context.Context, options Options, tier Tier) (*Builder, error) {
 	if err := validate(options, tier); err != nil {
 		return nil, err
-	}
-	if options.OrphanAge == 0 {
-		options.OrphanAge = 10 * time.Minute
 	}
 	if options.Now == nil {
 		options.Now = time.Now
@@ -118,8 +112,8 @@ func validate(options Options, tier Tier) error {
 		return fmt.Errorf("sqlite tier %s: a schema resolver is required", tier.Name)
 	case len(tier.Fields.Keep) > 0 && len(tier.Fields.Drop) > 0:
 		return fmt.Errorf("sqlite tier %s: sets both Fields.Keep and Fields.Drop", tier.Name)
-	case tier.Partition < 0 || tier.Retain < 0 || options.OrphanAge < 0:
-		return fmt.Errorf("sqlite tier %s: Partition, Retain and OrphanAge cannot be negative", tier.Name)
+	case tier.Partition < 0 || tier.Retain < 0:
+		return fmt.Errorf("sqlite tier %s: Partition and Retain cannot be negative", tier.Name)
 	case tier.Retain > 0 && tier.Partition == 0:
 		return fmt.Errorf("sqlite tier %s: Retain drops whole partitions, so it needs a Partition", tier.Name)
 	}

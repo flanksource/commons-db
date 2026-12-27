@@ -9,7 +9,6 @@ import (
 	"github.com/samber/oops"
 	"go.opentelemetry.io/otel/trace"
 	"gorm.io/gorm"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
 
@@ -40,7 +39,7 @@ type DutyContext interface {
 	Transaction(fn func(ctx DutyContext, span trace.Span) error, opts ...any) error
 	DB() *gorm.DB
 	Pool() *pgxpool.Pool
-	Kubernetes() kubernetes.Interface
+	Kubernetes() KubernetesClientset
 	KubernetesRestConfig() *rest.Config
 	StartSpan(name string) (DutyContext, trace.Span)
 	GetLoggingDutyContext() map[string]any

@@ -315,7 +315,7 @@ var _ = Describe("fencing", func() {
 		Expect(keys).To(HaveLen(2))
 	})
 
-	It("refuses a store without conditional create unless fencing is lease-only", func(ctx SpecContext) {
+	It("refuses a store without conditional create, and leaves nothing in it", func(ctx SpecContext) {
 		clk, base := newClock(), newStore()
 		writer := newWriter(base, "n1", clk.Now, nil)
 		appendRows(ctx, writer, 1, 1)
@@ -323,12 +323,10 @@ var _ = Describe("fencing", func() {
 		store := unconditionalStore{Store: base}
 		_, err := newCompactor(store, newLocker(), "c1", clk.Now, sequencingOnly).Pass(ctx)
 		Expect(err).To(MatchError(chunklog.ErrConditionalUnsupported))
-		Expect(err).To(MatchError(ContainSubstring(string(chunklog.LeaseOnly))))
-
-		_, err = newCompactor(store, newLocker(), "c1", clk.Now, sequencingOnly, func(o *chunklog.CompactorOptions) { o.Fencing = chunklog.LeaseOnly }).Pass(ctx)
-		Expect(err).NotTo(HaveOccurred())
 		rows, _ := read(ctx, newReader(base), chunklog.Cursor{})
-		Expect(rows[0].Seq.Global).To(Equal(int64(1)))
+		Expect(identities(rows)).To(Equal([]string{"n1/1"}))
+		Expect(rows[0].Seq.Global).To(BeZero())
+		Expect(base.List(ctx, prefix)).To(HaveEach(ContainSubstring("/t0/")))
 	})
 })
 

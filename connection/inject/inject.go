@@ -1,3 +1,5 @@
+//go:build !wasm
+
 // Package inject turns connections into what a command needs to use them: its
 // environment, private files, or the headers a proxy adds for it.
 package inject

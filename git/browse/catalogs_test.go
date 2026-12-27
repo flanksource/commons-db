@@ -30,7 +30,7 @@ var _ = Describe("CatalogCache", func() {
 		cache *CatalogCache
 		now   time.Time
 		mu    sync.Mutex
-		calls int
+		calls *atomic.Int32 // of one spec: a refresh can outlive the spec that started it
 	)
 	outage := errors.New("Request failed with status code 502")
 	list := func(names ...string) []git.RepositoryInfo {
@@ -41,20 +41,17 @@ var _ = Describe("CatalogCache", func() {
 		return out
 	}
 	loader := func(repositories []git.RepositoryInfo, err error) func(context.Context) ([]git.RepositoryInfo, error) {
+		calls := calls
 		return func(context.Context) ([]git.RepositoryInfo, error) {
-			mu.Lock()
-			calls++
-			mu.Unlock()
+			calls.Add(1)
 			return repositories, err
 		}
 	}
-	loads := func() int {
+	loads := func() int { return int(calls.Load()) }
+	BeforeEach(func() {
 		mu.Lock()
 		defer mu.Unlock()
-		return calls
-	}
-	BeforeEach(func() {
-		now, calls = time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC), 0
+		now, calls = time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC), new(atomic.Int32)
 		cache = NewCatalogCache(fresh)
 		cache.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 	})
