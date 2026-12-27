@@ -1,7 +1,7 @@
 import { Button, Checkbox, Select, StatusDot } from "@flanksource/clicky-ui";
 import { DataTable, TimeseriesPanel, type DataTableColumn } from "@flanksource/clicky-ui/data";
 import { formatDuration } from "@flanksource/clicky-ui/utils";
-import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { RecordingTarget } from "./recordings";
 import { plotMetrics, seenRequests, type ActivityRow, type PlottedPanel, type SeenRequest } from "./serverMetrics";
 import { useRecording } from "./useRecording";
@@ -75,11 +75,13 @@ function MetricChart({ panel }: { panel: PlottedPanel }) {
   const id = useId();
   // The chart asks its loaders again on an interval; they answer with the latest rows.
   const latest = useRef(panel);
-  latest.current = panel;
+  useLayoutEffect(() => {
+    latest.current = panel;
+  });
   const names = panel.series.map(({ metric }) => metric).join(",");
   const series = useMemo(
     () =>
-      latest.current.series.map(({ metric, label }) => ({
+      panel.series.map(({ metric, label }) => ({
         id: `${id}/${metric}`, label,
         load: async () => ({ id: `${id}/${metric}`, points: latest.current.series.find((item) => item.metric === metric)?.points ?? [] }),
       })),
