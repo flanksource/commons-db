@@ -7,7 +7,7 @@
 // commits a new generation of the tier's Manifest.
 //
 // Fencing: every db is uploaded under a name no other attempt uses, and the
-// generation's manifest is created only if absent (Store.PutIfAbsent). Of two
+// generation's manifest is created only if absent (chunklog.Commit). Of two
 // compactors folding from the same generation, exactly one creates the next;
 // the other deletes its uploads and fails with ErrLostRace. The lease is also
 // checked just before the manifest is written, so a compactor that knows it

@@ -1,7 +1,6 @@
 package sqlitetier
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -206,7 +205,7 @@ func (b *Builder) commit(ctx context.Context, held lease.Lease, ref chunklog.Str
 	if err := errors.Join(ctx.Err(), held.Err()); err != nil {
 		return errors.Join(fmt.Errorf("sqlite tier %s: lease lost before commit: %w", b.tier.Name, err), b.discard(context.WithoutCancel(ctx), written))
 	}
-	created, err := b.options.Store.PutIfAbsent(ctx, manifestKey(b.options.Prefix, b.tier.Name, next.Gen), bytes.NewReader(data))
+	created, err := chunklog.Commit(ctx, b.options.Store, manifestKey(b.options.Prefix, b.tier.Name, next.Gen), data)
 	if err != nil {
 		return fmt.Errorf("sqlite tier %s: commit generation %d: %w", b.tier.Name, next.Gen, err)
 	}

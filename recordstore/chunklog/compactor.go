@@ -19,7 +19,7 @@ import (
 type Fencing string
 
 const (
-	// Conditional commits each manifest with Store.PutIfAbsent: of two
+	// Conditional commits each manifest with Commit: of two
 	// compactors racing for a gseq range exactly one commits. The default.
 	Conditional Fencing = "conditional"
 	// LeaseOnly trusts the lease alone, for a store that cannot create only
@@ -505,7 +505,7 @@ func (c *Compactor) cleanupInputs(ctx context.Context, inputs []string) error {
 // putIfAbsent creates key only if absent; with LeaseOnly fencing, a store that
 // cannot is written unconditionally.
 func (c *Compactor) putIfAbsent(ctx context.Context, key string, data []byte) (bool, error) {
-	created, err := c.options.Store.PutIfAbsent(ctx, key, bytes.NewReader(data))
+	created, err := Commit(ctx, c.options.Store, key, data)
 	switch {
 	case errors.Is(err, ErrConditionalUnsupported) && c.options.Fencing == LeaseOnly:
 		return true, c.options.Store.Put(ctx, key, bytes.NewReader(data))
