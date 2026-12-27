@@ -56,7 +56,7 @@ var _ = Describe("Importing a key", func() {
 		Expect(err).NotTo(HaveOccurred())
 		public, err := x509.MarshalPKIXPublicKey(&wrapping.PublicKey)
 		Expect(err).NotTo(HaveOccurred())
-		active, err := json.Marshal(map[string]any{"name": job, "state": gcp.ImportJobActive, "protectionLevel": gcp.KeyHSM,
+		active, err := json.Marshal(map[string]any{"name": job, "state": gcp.ImportJobActive, "importMethod": "RSA_OAEP_3072_SHA256_AES_256", "protectionLevel": gcp.KeyHSM,
 			"publicKey": map[string]string{"pem": string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: public}))}})
 		Expect(err).NotTo(HaveOccurred())
 		answers["POST /v1/"+ring+"/importJobs"] = `{"name":"` + job + `","state":"PENDING_GENERATION"}`
@@ -75,6 +75,11 @@ var _ = Describe("Importing a key", func() {
 			To(Equal(&gcp.CryptoKeyVersion{Name: version, State: gcp.VersionPendingImport}))
 		Expect(client.GetCryptoKeyVersion(ctx, version)).To(Equal(&gcp.CryptoKeyVersion{Name: version, State: gcp.VersionImportFailed, ImportFailureReason: "why"}))
 
+		other := *ready
+		other.ImportMethod = "RSA_OAEP_3072_SHA1_AES_256"
+		_, err = client.ImportCryptoKeyVersion(ctx, gcp.KeyImport{Key: key, Job: &other, Algorithm: gcp.KeyRS256, PKCS8: secret})
+		Expect(err).To(MatchError(ContainSubstring("SHA1")))
+
 		requests := api.Requests()
 		Expect(requests).To(HaveLen(4))
 		Expect(requests[0].Query).To(HaveKeyWithValue("importJobId", []string{"first"}))
@@ -90,8 +95,27 @@ var _ = Describe("Importing a key", func() {
 		Expect(wrapped[wrapping.Size():]).To(HaveLen(len(secret) + 8))
 	})
 
+	It("lists the versions of a key, on every page", func(ctx SpecContext) {
+		answers["GET /v1/"+key+"/cryptoKeyVersions"] = `{"cryptoKeyVersions":[{"name":"` + version + `","state":"ENABLED"}],"nextPageToken":"more"}`
+		pages := 0
+		paged := newFakeAPI(func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			if pages++; r.URL.Query().Get("pageToken") == "more" {
+				writeJSON(w, 200, `{"cryptoKeyVersions":[{"name":"2"}]}`)
+				return
+			}
+			writeJSON(w, 200, answers[r.Method+" "+r.URL.Path])
+		})
+		DeferCleanup(paged.Close)
+		client, err := gcp.NewKMSClient(options(paged))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(client.ListCryptoKeyVersions(ctx, key)).To(Equal([]gcp.CryptoKeyVersion{{Name: version, State: gcp.VersionEnabled}, {Name: "2"}}))
+		Expect(pages).To(Equal(2))
+	})
+
 	It("asks nothing about a name that is not one", func(ctx SpecContext) {
-		_, err := client.CreateImportJob(ctx, ring, gcp.KeyHSM)
+		_, err := client.ListCryptoKeyVersions(ctx, ring)
+		Expect(err).To(HaveOccurred())
+		_, err = client.CreateImportJob(ctx, ring, gcp.KeyHSM)
 		Expect(err).To(HaveOccurred())
 		_, err = client.GetImportJob(ctx, key)
 		Expect(err).To(HaveOccurred())
