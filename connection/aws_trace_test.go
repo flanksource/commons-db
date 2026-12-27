@@ -24,13 +24,18 @@ func TestTraceShowsNoKMSPlaintext(t *testing.T) {
 	}))
 	defer server.Close()
 
-	stdout, stderr := os.Stdout, os.Stderr
+	stdout, stderr, output := os.Stdout, os.Stderr, logger.GetOutput()
 	read, write, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The logger keeps the output it started with, and HTTP logging has its own.
 	os.Stdout, os.Stderr = write, write
-	defer func() { os.Stdout, os.Stderr = stdout, stderr }()
+	logger.SetOutput(write)
+	defer func() {
+		os.Stdout, os.Stderr = stdout, stderr
+		logger.SetOutput(output)
+	}()
 
 	log := logger.New("aws-trace-test")
 	log.SetLogLevel(logger.Trace4)

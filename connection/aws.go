@@ -4,6 +4,7 @@ package connection
 
 import (
 	"fmt"
+	"net/http"
 
 	cloudaws "github.com/flanksource/commons-db/cloud/aws"
 	"github.com/flanksource/commons-db/context"
@@ -163,10 +164,12 @@ func traceHTTP(ctx context.Context) func(string, *commonshttp.Client) *commonsht
 		return nil
 	}
 	return func(service string, c *commonshttp.Client) *commonshttp.Client {
-		bodies := logger.Trace2
-		if service == cloudaws.ServiceKMS {
-			bodies = logger.Silent
+		if service != cloudaws.ServiceKMS {
+			return c.WithLogger(ctx.Logger).WithHttpLogging(logger.Trace, logger.Trace2)
 		}
-		return c.WithLogger(ctx.Logger).WithHttpLogging(logger.Trace, bodies)
+		// Not WithLogger, which logs bodies too when the level is high.
+		return c.Use(func(next http.RoundTripper) http.RoundTripper {
+			return logger.NewHttpLoggerWithLevels(ctx.Logger, next, logger.Trace, logger.Silent)
+		})
 	}
 }
