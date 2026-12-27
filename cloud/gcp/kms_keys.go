@@ -60,6 +60,8 @@ type CryptoKey struct {
 	// encrypts can have it.
 	RotationPeriod   string     `json:"rotationPeriod,omitempty"`
 	NextRotationTime *time.Time `json:"nextRotationTime,omitempty"`
+	// ImportOnly makes a key whose versions are all imported. It has none at first.
+	ImportOnly bool `json:"importOnly,omitempty"`
 }
 
 // CryptoKeyVersion is the material of a CryptoKey.
@@ -68,9 +70,12 @@ type CryptoKeyVersion struct {
 	State           string `json:"state,omitempty"`
 	Algorithm       string `json:"algorithm,omitempty"`
 	ProtectionLevel string `json:"protectionLevel,omitempty"`
+	// ImportFailureReason is there when State is VersionImportFailed.
+	ImportFailureReason string `json:"importFailureReason,omitempty"`
 }
 
-// CreateCryptoKey creates the key that key.Name names, with a first version. One
+// CreateCryptoKey creates the key that key.Name names, with a first version unless
+// it is ImportOnly. One
 // that is there is an error satisfying IsConflict, and the name of one that was
 // deleted can never be used again.
 func (k *KMSClient) CreateCryptoKey(ctx context.Context, key CryptoKey) (*CryptoKey, error) {
@@ -79,8 +84,12 @@ func (k *KMSClient) CreateCryptoKey(ctx context.Context, key CryptoKey) (*Crypto
 	}
 	parent, id := cutLast(key.Name)
 	key.Name, key.Primary = "", nil
+	query := url.Values{"cryptoKeyId": {id}}
+	if key.ImportOnly {
+		query.Set("skipInitialVersionCreation", "true")
+	}
 	var out CryptoKey
-	if err := k.do(ctx, call{Method: http.MethodPost, URL: withQuery(k.base+"/"+parent, url.Values{"cryptoKeyId": {id}}), Body: key, Out: &out}); err != nil {
+	if err := k.do(ctx, call{Method: http.MethodPost, URL: withQuery(k.base+"/"+parent, query), Body: key, Out: &out}); err != nil {
 		return nil, err
 	}
 	return &out, nil
