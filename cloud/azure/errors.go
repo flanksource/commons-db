@@ -36,6 +36,17 @@ func IsNotFound(err error) bool {
 type ErrorDetail struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Details are what went wrong inside, such as in one resource of a template.
+	Details []ErrorDetail `json:"details"`
+}
+
+// describe is the message followed by that of every detail.
+func (d ErrorDetail) describe() string {
+	text := d.Message
+	for _, detail := range d.Details {
+		text += "; " + detail.Code + ": " + detail.describe()
+	}
+	return text
 }
 
 const maxErrorBody = 512
@@ -51,7 +62,7 @@ func newAPIError(resp *commonshttp.Response) *APIError {
 		Error *ErrorDetail `json:"error"`
 	}
 	if json.Unmarshal([]byte(raw), &envelope) == nil && envelope.Error != nil {
-		apiErr.Code, apiErr.Message = envelope.Error.Code, envelope.Error.Message
+		apiErr.Code, apiErr.Message = envelope.Error.Code, envelope.Error.describe()
 		return apiErr
 	}
 	raw = strings.TrimSpace(raw)

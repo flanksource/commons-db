@@ -8,12 +8,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 
 	"github.com/flanksource/commons/http/middlewares/awssigv4"
 	"github.com/flanksource/deps/start"
 
 	cloudaws "github.com/flanksource/commons-db/cloud/aws"
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 const serviceName = "ministack"
@@ -30,14 +34,16 @@ type Emulator struct {
 	SecretKey string
 
 	instances map[string]*start.Instance
+	forwarder *httptest.Server
 }
 
 // Start launches an ephemeral ministack, unless EndpointEnv names one. It is an
 // error when Docker is unavailable; there is no fallback. Any instance that did
 // start is stopped before the error is returned.
 func Start(ctx context.Context) (*Emulator, error) {
-	if endpoint := os.Getenv(EndpointEnv); endpoint != "" {
-		return &Emulator{Endpoint: endpoint, Region: "us-east-1", AccessKey: "test", SecretKey: "test"}, nil
+	if address := os.Getenv(EndpointEnv); address != "" {
+		emulator := &Emulator{Endpoint: address, Region: "us-east-1", AccessKey: "test", SecretKey: "test"}
+		return emulator, emulator.forward()
 	}
 	// ministack keeps no data directory, so the spec defines no docker volume and
 	// start rejects any volume mode for it.
@@ -47,6 +53,9 @@ func Start(ctx context.Context) (*Emulator, error) {
 	}
 	emulator, err := fromInstance(instances[serviceName])
 	if err != nil {
+		return nil, errors.Join(err, start.StopServices(ctx, instances))
+	}
+	if err := emulator.forward(); err != nil {
 		return nil, errors.Join(err, start.StopServices(ctx, instances))
 	}
 	emulator.instances = instances
@@ -65,8 +74,26 @@ func fromInstance(instance *start.Instance) (*Emulator, error) {
 	return e, nil
 }
 
+// forward gives an emulator on another host an address on this one: the clients send
+// no credentials over http to anywhere else.
+func (e *Emulator) forward() error {
+	if endpoint.Secure(e.Endpoint) {
+		return nil
+	}
+	target, err := url.Parse(e.Endpoint)
+	if err != nil || target.Host == "" {
+		return fmt.Errorf("%s has an invalid endpoint %q", serviceName, e.Endpoint)
+	}
+	e.forwarder = httptest.NewServer(httputil.NewSingleHostReverseProxy(target))
+	e.Endpoint = e.forwarder.URL
+	return nil
+}
+
 // Stop stops the emulator, if Start launched it.
 func (e *Emulator) Stop(ctx context.Context) error {
+	if e.forwarder != nil {
+		e.forwarder.Close()
+	}
 	if e.instances == nil {
 		return nil
 	}
@@ -79,7 +106,7 @@ func (e *Emulator) SessionOptions() cloudaws.SessionOptions {
 		Region:   e.Region,
 		Endpoint: e.Endpoint,
 		ServiceEndpoints: map[string]string{
-			cloudaws.ServiceSTS: e.Endpoint, cloudaws.ServiceKMS: e.Endpoint, cloudaws.ServiceEKS: e.Endpoint, cloudaws.ServiceIAM: e.Endpoint, cloudaws.ServiceEC2: e.Endpoint,
+			cloudaws.ServiceSTS: e.Endpoint, cloudaws.ServiceKMS: e.Endpoint, cloudaws.ServiceEKS: e.Endpoint, cloudaws.ServiceIAM: e.Endpoint, cloudaws.ServiceEC2: e.Endpoint, cloudaws.ServiceCloudFormation: e.Endpoint,
 		},
 		Credentials: awssigv4.NewStaticCredentialsProvider(awssigv4.Credentials{
 			AccessKeyID: e.AccessKey, SecretAccessKey: e.SecretKey,
