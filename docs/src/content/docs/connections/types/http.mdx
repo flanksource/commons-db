@@ -1,0 +1,97 @@
+---
+title: HTTP
+description: The http connection type and the HTTP family it shares with Prometheus, Loki, OpenSearch and Jaeger, with basic, bearer, OAuth and mTLS authentication.
+sidebar:
+  label: HTTP
+  order: 40
+---
+
+An `http` connection is a base URL and the credentials for it. `connection.HTTPConnection` is also the shared core of the connection types that talk HTTP: `prometheus`, `loki`, `opensearch`, `elasticsearch` and `jaeger`. `NewHTTPConnection` builds it from a stored record of any of those types, and `PrometheusConnection` and `Loki` embed it.
+
+## Fields
+
+| Field | YAML key | Meaning | Default |
+| --- | --- | --- | --- |
+| `ConnectionName` | `connection` | A stored record to build the connection from | none |
+| `URL` | `url` | The base URL, a literal or a reference | none |
+| `Username`, `Password` | `username`, `password` | Basic authentication | none |
+| `Digest` | `digest` | Uses digest authentication in `CreateHTTPClient` | `false` |
+| `Bearer` | `bearer` | A bearer token | none |
+| `OAuth.ClientID` | `oauth.clientID` | The client id for the client credentials flow | none |
+| `OAuth.ClientSecret` | `oauth.clientSecret` | The client secret | none |
+| `OAuth.TokenURL` | `oauth.tokenURL` | The token endpoint | none |
+| `OAuth.Scopes` | `oauth.scope` | The requested scopes | none |
+| `OAuth.Params` | `oauth.params` | Extra parameters for the token request | none |
+| `TLS.CA` | `tls.ca` | A PEM CA certificate added to the system pool | system pool |
+| `TLS.Cert`, `TLS.Key` | `tls.cert`, `tls.key` | A PEM client certificate and key for mTLS. Both or neither | none |
+| `TLS.InsecureSkipVerify` | `tls.insecureSkipVerify` | Skips server certificate verification | `false` |
+| `TLS.HandshakeTimeout` | `tls.handshakeTimeout` | The TLS handshake timeout | 10 seconds |
+
+### Stored records
+
+A record's `url` is the base URL, and `insecure_tls` sets `tls.insecureSkipVerify`. The properties select the authentication, and the property `authType` limits which are read: `basic`, `oauth` or `mtls`. With no `authType`, all of them are read.
+
+| Property | Meaning |
+| --- | --- |
+| `username`, `password` | Basic credentials. The record's own `username` and `password` are used when these are empty |
+| `bearer` | The bearer token. Read only when `authType` is empty |
+| `clientID`, `clientSecret`, `tokenURL` | OAuth client credentials |
+| `scopes` | OAuth scopes, comma separated |
+| `params` | OAuth token request parameters, as a JSON object |
+| `ca`, `cert`, `key` | TLS material. With no `authType` and no `ca`, the record's `certificate` is the CA |
+
+## Example
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: status-api
+  namespace: acme
+spec:
+  http:
+    url: https://status.example.com
+    bearer:
+      valueFrom:
+        secretKeyRef:
+          name: status-api
+          key: token
+    tls:
+      ca:
+        valueFrom:
+          configMapKeyRef:
+            name: internal-ca
+            key: ca.pem
+```
+
+```go
+conn := connection.HTTPConnection{ConnectionName: "connection://acme/status-api"}
+hydrated, err := conn.Hydrate(ctx, "acme")
+if err != nil {
+	return err
+}
+client, err := connection.CreateHTTPClient(ctx, *hydrated)
+```
+
+`Transport()` returns an `http.RoundTripper` that applies the same authentication and TLS settings, for clients that take a transport, such as the Prometheus API client.
+
+## Authentication
+
+Exactly one method applies to a request, chosen in this order.
+
+1. **Basic.** When a username or password is set, the request carries them. `CreateHTTPClient` also honours `digest`. `Transport()` always sends basic authentication.
+2. **Bearer.** Otherwise a set `bearer` becomes `Authorization: Bearer <token>`.
+3. **OAuth.** Otherwise, when `clientID`, `clientSecret` and `tokenURL` are all set, a client credentials token is fetched and attached.
+
+TLS settings are independent of those methods. A CA is added to the system pool, and a client certificate without its key, or the reverse, fails with `mTLS requires both a client certificate and private key`.
+
+## Used by
+
+The `http` and `postgrest` profile providers run against `http` connections, `prometheus` against `prometheus`, `loki` against `loki`, `opensearch` against `opensearch` and `elasticsearch`, and `jaeger` against `jaeger`. See [Prometheus](/connections/types/prometheus/), [Loki](/connections/types/loki/) and [OpenSearch](/connections/types/opensearch/).
+
+## Gotchas
+
+- **`headers` and `awsSigV4` are stored, not applied.** A Connection resource's `spec.http.headers` and `spec.http.awsSigV4` are written to the properties `headers` and `awsSigV4` as JSON. `HTTPConnection` has no field that reads them.
+- **A named record replaces the whole struct.** `Hydrate` with a `ConnectionName` rebuilds the connection from the record, so fields set on the caller are discarded.
+- **An empty OAuth block does nothing.** `OAuth.IsEmpty` is true when the client id, secret or token URL is missing, so a partial block is ignored and not reported.
+- **Workload URLs through the apiserver.** A `proxy://` URL authenticates with the kubeconfig identity. A connection with basic, bearer or OAuth credentials or TLS settings on such a URL fails with an error and does not drop them silently. See [Kubernetes](/connections/types/kubernetes/#authentication-through-the-apiserver-proxy).

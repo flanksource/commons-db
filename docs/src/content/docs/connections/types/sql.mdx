@@ -1,0 +1,126 @@
+---
+title: SQL address building
+description: How a SQL connection turns a URL or a host, port and database into a driver address, applies stored credentials and opens a database/sql client for five databases.
+sidebar:
+  label: SQL address building
+  order: 20
+---
+
+import Figure from '../../../../components/docs/Figure.astro';
+
+`connection.SQLConnection` is the one typed connection behind five connection types: `postgres`, `mysql`, `sql_server`, `clickhouse` and `sqlite`. It reads a stored record or an inline URL, builds the address the driver expects, applies the credentials and returns a `*sql.DB`. This page covers what the five share. Each database has its own page for what differs: [PostgreSQL](/connections/types/postgres/), [MySQL](/connections/types/mysql/), [SQL Server](/connections/types/sql-server/), [ClickHouse](/connections/types/clickhouse/) and [SQLite](/connections/types/sqlite/).
+
+<Figure
+  name="connections-sql-address"
+  width={1200}
+  caption="A URL, or the host, port and database properties, becomes a driver address. A stored username or password replaces the one in the address, using the driver's own parser, and the driver opens the database."
+/>
+
+## Fields
+
+| Field | YAML key | Meaning | Default |
+| --- | --- | --- | --- |
+| `ConnectionName` | `connection` | A stored record to fill empty fields from | none |
+| `Type` | `type` | `postgres`, `mysql`, `sql_server`, `clickhouse` or `sqlite` | `postgres` |
+| `URL` | `url` | The database URL or driver address, a literal or a reference | none |
+| `Username` | `username` | The login, kept apart from the URL | none |
+| `Password` | `password` | The password | none |
+| `Properties` | `properties` | `host`, `port` and `database`, plus type-specific settings | none |
+
+`FromModel` refuses any other type with `connection of type X cannot be used with sql, expected one of postgres, mysql, sql_server, clickhouse, sqlite`.
+
+## Example
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: orders
+  namespace: acme
+spec:
+  type: postgres
+  username:
+    value: reader
+  password:
+    valueFrom:
+      secretKeyRef:
+        name: database-credentials
+        key: password
+  properties:
+    host: db.example.com
+    port: "5432"
+    database: orders
+```
+
+```go
+sqlConn := connection.SQLConnection{ConnectionName: "connection://acme/orders"}
+if err := sqlConn.HydrateConnection(ctx); err != nil {
+	return err
+}
+db, err := sqlConn.Client(ctx)
+if err != nil {
+	return err
+}
+defer db.Close()
+```
+
+Fields set on the `SQLConnection` win over the record's. `HydrateConnection` loads the record, keeps any non-empty `url`, `username`, `password`, `properties` or `type` the caller set, and resolves each reference in the context's namespace.
+
+## Address building
+
+`address()` is the driver address, and the rule is the same for every type.
+
+1. A non-empty `url` is used as given, and it takes precedence over `host` and `database`.
+2. Otherwise `host` and `database` are both required. The error is `a database URL or both Host and Database are required`.
+3. `host` is a host name or an IP address with no scheme, and must not contain `/`, `@`, `?`, `#`, a space or `://`.
+4. `port` is optional and must be between 1 and 65535. Without a port, the driver's default applies. An IPv6 host is bracketed.
+5. The address is built per type.
+
+| Type | Address from `host`, `port` and `database` |
+| --- | --- |
+| `postgres` | `postgres://host:port/database` |
+| `mysql` | `tcp(host:port)/database`, the go-sql-driver format |
+| `sql_server` | `sqlserver://host:port?database=database` |
+| `clickhouse` | `clickhouse://host:port/database` |
+| `sqlite` | No host form. A `url` is required |
+
+`Validate()` runs this check on its own, so a form can report a bad address before connecting.
+
+## Credentials
+
+`username` and `password` stay out of the URL so they can be references. The drivers receive only the string passed to `Open`, and otherwise fall back to process defaults such as the operating system user, so `connectionString()` applies them to the address with each driver's own parser.
+
+| Type | How they are applied |
+| --- | --- |
+| `postgres` with a URL | Replace the userinfo of the URL |
+| `postgres` with a keyword DSN | Appended as `user='…' password='…'`, with `\` and `'` escaped |
+| `mysql` | Set on the parsed DSN. The result is re-formatted |
+| `sql_server` | Set on the parsed DSN |
+| `clickhouse` | Replace the userinfo of the URL, then TLS is enabled for `https` |
+| `sqlite` | Not used |
+
+An empty username or password never replaces one already in the address.
+
+## Reading the target
+
+`Target()` returns an `SQLTarget{Host, Port, User, Database}` read through each driver's own parser, so defaults are the driver's. It never contains the password. `SQLTarget.String()` is `user@host:port/database`. SQL Server instances show as `host\instance`, and SQLite shows its file path as the database.
+
+## Other operations
+
+| Method | Behaviour |
+| --- | --- |
+| `UseDatabase(name)` | A copy scoped to another database. For `sqlite` it fails with `sqlite snapshots do not support database switching` |
+| `UseDefaultDatabase()` | A SQL Server copy with no initial database, so the login's default database is used. Other types fail |
+| `Client(ctx, SQLClientOptions{OnMessage})` | At most one options value. `OnMessage` receives PostgreSQL notices and is ignored by other types |
+| `connection.ProbeBackendCapabilities(ctx, db, backend)` | Reports capabilities such as array filters for the backend |
+
+## Used by
+
+The `sql` profile provider accepts all five types. `postgres`, `mysql`, `sqlserver`, `clickhouse` and `sqlite` providers each accept one. `ProbeModel` pings all five.
+
+## Gotchas
+
+- **The URL wins.** If a record has both a `url` and the `host` and `database` properties, the properties are ignored.
+- **Port is a string.** `properties.port` is `"5432"`, not a number.
+- **The default type is PostgreSQL.** A connection with no `type` opens as `postgres`.
+- **Keep the password out of the URL.** A `password` can be a `secret://` reference. A password written into the URL is a literal that is stored with the record.
