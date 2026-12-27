@@ -2,7 +2,6 @@ package observability
 
 import (
 	netHTTP "net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -146,17 +145,10 @@ func metadataHARMiddleware(collector *har.Collector) middlewares.Middleware {
 			started := time.Now()
 			entry := &har.Entry{
 				StartedDateTime: started.UTC().Format(time.RFC3339),
-				Request: har.Request{
-					Method:      req.Method,
-					URL:         req.URL.String(),
-					HTTPVersion: harHTTPVersion(req.Proto),
-					Cookies:     []har.Cookie{},
-					Headers:     toHARHeaders(logger.SanitizeHeaders(req.Header)),
-					QueryString: toHARQueryString(req.URL.Query()),
-					HeadersSize: -1,
-					BodySize:    -1,
-				},
+				Request:         har.RedactRequest(req.URL, req.Header, collector.Config),
 			}
+			entry.Request.Method, entry.Request.HTTPVersion = req.Method, harHTTPVersion(req.Proto)
+			entry.Request.Cookies, entry.Request.HeadersSize, entry.Request.BodySize = []har.Cookie{}, -1, -1
 
 			waitStart := time.Now()
 			resp, err := next.RoundTrip(req)
@@ -170,7 +162,7 @@ func metadataHARMiddleware(collector *har.Collector) middlewares.Middleware {
 					StatusText:  resp.Status,
 					HTTPVersion: harHTTPVersion(resp.Proto),
 					Cookies:     []har.Cookie{},
-					Headers:     toHARHeaders(logger.SanitizeHeaders(resp.Header)),
+					Headers:     har.RedactRequest(nil, resp.Header, collector.Config).Headers,
 					Content:     har.Content{Size: -1},
 					RedirectURL: "",
 					HeadersSize: -1,
@@ -190,26 +182,6 @@ func metadataHARMiddleware(collector *har.Collector) middlewares.Middleware {
 			return resp, err
 		})
 	}
-}
-
-func toHARHeaders(h netHTTP.Header) []har.Header {
-	headers := make([]har.Header, 0, len(h))
-	for name, vals := range h {
-		for _, v := range vals {
-			headers = append(headers, har.Header{Name: name, Value: v})
-		}
-	}
-	return headers
-}
-
-func toHARQueryString(q url.Values) []har.QueryString {
-	qs := make([]har.QueryString, 0, len(q))
-	for k, vs := range q {
-		for _, v := range vs {
-			qs = append(qs, har.QueryString{Name: k, Value: v})
-		}
-	}
-	return qs
 }
 
 func harHTTPVersion(proto string) string {

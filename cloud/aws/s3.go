@@ -22,7 +22,10 @@ type S3Options struct {
 
 // S3 is the Simple Storage Service client (REST-XML).
 type S3 struct {
-	svc       *service
+	svc *service
+	// once is for what must not be sent again when the first may have worked: it would
+	// change another version of an object, or find the one it made itself.
+	once      *service
 	session   *Session
 	pathStyle bool
 }
@@ -31,6 +34,7 @@ type S3 struct {
 func (s *Session) S3(options S3Options) *S3 {
 	return &S3{
 		svc:       s.newService("s3", "s3", "s3"),
+		once:      s.newService("s3", "s3", "s3").once(),
 		session:   s,
 		pathStyle: options.PathStyle,
 	}
@@ -96,10 +100,7 @@ func (c *S3) target(bucket, key string) (baseURL, path string) {
 // virtualHostBase is the bucket as a subdomain of the endpoint override, or of
 // the regional S3 endpoint without one.
 func (s *Session) virtualHostBase(bucket string) string {
-	if s.endpoint != "" {
-		return strings.Replace(s.endpoint, "://", "://"+bucket+".", 1)
-	}
-	return fmt.Sprintf("https://%s.s3.%s.%s", bucket, s.Region(), s.dnsSuffix())
+	return strings.Replace(s.serviceURL(ServiceS3, "s3"), "://", "://"+bucket+".", 1)
 }
 
 func (c *S3) objectCall(operation, method string, ref S3ObjectRef) call {
@@ -169,8 +170,17 @@ func (c *S3) GetObject(ctx context.Context, ref S3ObjectRef) (*S3ObjectBody, err
 type PutObjectOptions struct {
 	// IfAbsent writes the object only if the key does not exist
 	// (If-None-Match: *). An existing key fails with an error satisfying
-	// IsPreconditionFailed, and of several racing writers exactly one succeeds.
+	// IsPreconditionFailed, and of several racing writers exactly one succeeds. Any
+	// other error can mean that the object was written.
 	IfAbsent bool
+	// Retention and LegalHold keep the object from deletion as it is written. The
+	// bucket must have ObjectLock.
+	Retention *Retention
+	LegalHold bool
+	// Checksum sends one to a server that is not AWS too, for a bucket with a default
+	// retention. AWS and locked objects always get one, and not every other server
+	// knows it.
+	Checksum bool
 }
 
 // conditionalConflictRetries bounds the retries of a conditional upload S3
@@ -187,12 +197,20 @@ func (c *S3) PutObject(ctx context.Context, ref S3ObjectRef, body io.Reader, opt
 	}
 	op := c.objectCall("PutObject", http.MethodPut, ref)
 	op.Body = data
+	if op.Header, err = options.lockHeaders(); err != nil {
+		return err
+	}
+	// S3 refuses an upload without it when the bucket has a default retention, which
+	// is not known here.
+	if options.Checksum || len(op.Header) > 0 || c.session.isAWS(ServiceS3) {
+		op.Header[checksumHeader], op.Header[checksumAlgorithmHeader] = checksum(data), "SHA256"
+	}
 	if !options.IfAbsent {
 		return c.svc.do(ctx, op, nil, nil)
 	}
-	op.Header = map[string]string{"If-None-Match": "*"}
+	op.Header["If-None-Match"] = "*"
 	for attempt := 1; ; attempt++ {
-		err := c.svc.do(ctx, op, nil, nil)
+		err := c.once.do(ctx, op, nil, nil)
 		var apiErr *APIError
 		if attempt == conditionalConflictRetries || !errors.As(err, &apiErr) || apiErr.Code != "ConditionalRequestConflict" {
 			return err

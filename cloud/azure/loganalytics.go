@@ -3,11 +3,14 @@ package azure
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 
 	commonshttp "github.com/flanksource/commons/http"
 	"github.com/flanksource/commons/http/middlewares/azuread"
+
+	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
 const (
@@ -74,9 +77,12 @@ type queryBody struct {
 
 // NewLogAnalyticsClient builds a Log Analytics client.
 func NewLogAnalyticsClient(opts LogAnalyticsOptions) (*LogAnalyticsClient, error) {
-	endpoint, scope := opts.Endpoint, opts.Scope
-	if endpoint == "" {
-		endpoint = DefaultLogAnalyticsEndpoint
+	root, scope := opts.Endpoint, opts.Scope
+	if root == "" {
+		root = DefaultLogAnalyticsEndpoint
+	}
+	if !endpoint.SecureRoot(root) {
+		return nil, fmt.Errorf("azure: invalid Log Analytics endpoint %q: want an https URL", endpoint.Redact(root))
 	}
 	if scope == "" {
 		scope = DefaultLogAnalyticsScope
@@ -85,7 +91,7 @@ func NewLogAnalyticsClient(opts LogAnalyticsOptions) (*LogAnalyticsClient, error
 	if err != nil {
 		return nil, err
 	}
-	return &LogAnalyticsClient{client: client, endpoint: strings.TrimRight(endpoint, "/")}, nil
+	return &LogAnalyticsClient{client: client, endpoint: strings.TrimRight(root, "/")}, nil
 }
 
 // Query runs a KQL query against a workspace.
@@ -96,9 +102,9 @@ func (c *LogAnalyticsClient) Query(ctx context.Context, req QueryRequest) (*Quer
 	if req.Query == "" {
 		return nil, errors.New("azure: query is required")
 	}
-	endpoint := c.endpoint + "/workspaces/" + url.PathEscape(req.WorkspaceID) + "/query"
+	address := c.endpoint + "/workspaces/" + url.PathEscape(req.WorkspaceID) + "/query"
 	var out QueryResult
-	if err := postJSON(ctx, c.client, endpoint, nil, queryBody{Query: req.Query, Timespan: req.Timespan}, &out); err != nil {
+	if err := postJSON(ctx, c.client, address, nil, queryBody{Query: req.Query, Timespan: req.Timespan}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

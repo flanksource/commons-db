@@ -11,6 +11,7 @@ import (
 // Scopes the clients in this package request.
 const (
 	ScopeCloudPlatform  = "https://www.googleapis.com/auth/cloud-platform"
+	ScopeUserEmail      = "https://www.googleapis.com/auth/userinfo.email"
 	ScopeDevStorageFull = "https://www.googleapis.com/auth/devstorage.full_control"
 	ScopeBigQuery       = "https://www.googleapis.com/auth/bigquery"
 	ScopeLoggingRead    = "https://www.googleapis.com/auth/logging.read"
