@@ -55,7 +55,11 @@ var _ = Describe("OpenSearch trace search", func() {
 							doc["references"] = []any{map[string]any{"refType": "CHILD_OF", "spanID": "root"}}
 						}
 					}
-					hits = append(hits, map[string]any{"_index": "traces-example", "_id": id, "_source": doc, "sort": []any{started.UnixMilli(), id}})
+					sort := []any{started.UnixMilli(), id}
+					if body["_source"] == false {
+						sort = []any{started.UnixMilli(), "trace-search", id}
+					}
+					hits = append(hits, map[string]any{"matched_queries": []string{"0"}, "_index": "traces-example", "_id": id, "_source": doc, "sort": sort})
 				}
 			}
 			Expect(json.NewEncoder(w).Encode(map[string]any{"took": 1, "hits": map[string]any{"total": map[string]any{"value": len(hits), "relation": "eq"}, "hits": hits}})).To(Succeed())

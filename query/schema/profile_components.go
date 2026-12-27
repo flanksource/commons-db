@@ -29,7 +29,7 @@ var providerTypeIcons = map[string]string{
 	"cloudwatchmetrics": "aws",
 	"bigquery":          "google-cloud",
 	"gcpcloudlogging":   "google-cloud",
-	"k8s":               "kubernetes",
+	"k8s":               "k8s",
 	"azureloganalytics": "azure",
 	"exec":              "terminal",
 }

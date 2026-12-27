@@ -14,6 +14,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/kubernetes/workload"
 	"github.com/flanksource/commons-db/logs"
 	"github.com/flanksource/commons-db/types"
 )
@@ -32,6 +33,10 @@ type Request struct {
 
 	// Containers filters logs from only these containers.
 	Containers types.MatchExpressions `json:"containers,omitempty"`
+
+	// OnlyContainers narrows Containers further, for a reader's pick inside
+	// what the author chose.
+	OnlyContainers types.MatchExpressions `json:"-"`
 
 	// After resumes a forward walk immediately past a line already read.
 	//
@@ -66,19 +71,63 @@ func (p Position) reached(timestamp time.Time, id string) bool {
 	return id <= p.ID
 }
 
+// Unread is a container whose log could not be read, and why: one still
+// starting, evicted, or on a node that does not answer.
+type Unread struct {
+	Target Target
+	Err    error
+}
+
+func (u Unread) String() string {
+	return fmt.Sprintf("%s: %v", u.Target.stream(), u.Err)
+}
+
 // Fetch reads logs from the already-resolved pods. Target discovery belongs to
 // the query provider so one selector and one resource cap govern every kind.
-func Fetch(ctx context.Context, client kubernetes.Interface, pods []corev1.Pod, request Request) ([]logs.LogResult, error) {
-	var logGroups []logs.LogResult
-	for _, target := range Targets(pods, request) {
-		result, err := fetchContainerLogs(ctx, client, target, request)
-		if err != nil {
-			return nil, err
-		}
-		logGroups = append(logGroups, *result)
+//
+// A container that cannot be read does not cost the caller the others: it is
+// named in unread. Only when none can be read is that an error.
+func Fetch(ctx context.Context, client kubernetes.Interface, pods []corev1.Pod, request Request) (results []logs.LogResult, unread []Unread, err error) {
+	if err := request.validate(); err != nil {
+		return nil, nil, err
 	}
+	for _, target := range Targets(pods, request) {
+		if reason, waiting := workload.WaitingToStart(target.Pod, target.container()); waiting {
+			unread = append(unread, Unread{Target: target, Err: fmt.Errorf("container %q in pod %q is waiting to start: %s", target.container(), target.Pod.Name, reason)})
+			continue
+		}
+		result, err := fetchContainerLogs(ctx, client, target, request)
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		if err != nil {
+			unread = append(unread, Unread{Target: target, Err: err})
+			continue
+		}
+		results = append(results, *result)
+	}
+	if len(results) == 0 && len(unread) > 0 {
+		return nil, nil, allUnread(unread)
+	}
+	return results, unread, nil
+}
 
-	return logGroups, nil
+// allUnread is why nothing could be read: the first reason, with how many more
+// containers there were.
+func allUnread(unread []Unread) error {
+	if len(unread) == 1 {
+		return unread[0].Err
+	}
+	return fmt.Errorf("none of %d containers could be read; the first: %w", len(unread), unread[0].Err)
+}
+
+// validate refuses bounds nothing can resolve, which are no container's fault.
+func (r Request) validate() error {
+	if _, err := podLogOptions(Target{}, r); err != nil {
+		return err
+	}
+	_, err := parseLineBounds(r)
+	return err
 }
 
 // Follow tails one container, handing emit each line as the kubelet sends it.
@@ -138,17 +187,23 @@ func Targets(pods []corev1.Pod, request Request) []Target {
 		if len(request.Pods) > 0 && !request.Pods.Matches(podSelectable(pod)) {
 			continue
 		}
-		if len(request.Containers) == 0 {
+		// Only a pod's sole container may go unnamed: the API server refuses to
+		// choose between several.
+		if len(request.Containers) == 0 && len(request.OnlyContainers) == 0 && len(pod.Spec.Containers) < 2 {
 			targets = append(targets, Target{Pod: pod})
 			continue
 		}
 		for _, container := range pod.Spec.Containers {
-			if request.Containers.Match(container.Name) {
+			if matches(request.Containers, container.Name) && matches(request.OnlyContainers, container.Name) {
 				targets = append(targets, Target{Pod: pod, Container: container.Name})
 			}
 		}
 	}
 	return targets
+}
+
+func matches(names types.MatchExpressions, name string) bool {
+	return len(names) == 0 || names.Match(name)
 }
 
 // Metadata names where this target's lines came from. Without it a caller

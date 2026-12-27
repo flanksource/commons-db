@@ -2,6 +2,7 @@ package providers
 
 import (
 	stdcontext "context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -117,6 +118,10 @@ func (w openSearchWalk) walk(
 		return
 	}
 	stateful := req.Position.Scroll != "" || req.Position.PIT != ""
+	if !stateful && len(req.Position.Keys) > 0 {
+		w.byKeys(ctx, req, page, "", yield)
+		return
+	}
 	if stateful || page.Offset == 0 && (openSearchPagingPolicy{mode: w.paging, threshold: w.threshold}).usesCursor(page) {
 		if req.Position.PIT != "" && w.paging != openSearchPagingPIT {
 			yield(query.Page{}, fmt.Errorf(
@@ -129,7 +134,7 @@ func (w openSearchWalk) walk(
 			return
 		}
 		if w.paging == openSearchPagingPIT {
-			w.byCursor(ctx, req, page, yield)
+			w.byPIT(ctx, req, page, yield)
 			return
 		}
 		w.byScroll(ctx, req, page, yield)
@@ -162,6 +167,10 @@ func (w openSearchWalk) byScroll(
 
 	for {
 		hits, err := w.scroll(ctx, page.Limit, scrollID)
+		if scrollID == "" && w.readsWithoutSnapshot(ctx, req, err) {
+			w.byKeys(ctx, req, page, "", yield)
+			return
+		}
 		if err != nil {
 			releaseScroll = true
 			yield(query.Page{}, err)
@@ -274,7 +283,7 @@ func (h openSearchHits) full() bool { return h.size > 0 && len(h.rows) == h.size
 // byOffset serves from/size pages, bounded by the index result window.
 //
 // Its continuation carries the next offset and stays stateless. Reads beyond
-// the result window must start a new complete read using scroll or PIT.
+// the result window must start a new complete read using a cursor.
 func (w openSearchWalk) byOffset(
 	ctx context.Context,
 	req query.ProviderRequest,
@@ -340,27 +349,52 @@ func openSearchSortKeys(raw opensearch.Response, order query.Order) ([]any, erro
 	return last.Sort, nil
 }
 
-// byCursor serves search_after pages over a point-in-time, so every page of one
-// walk reads the same view of the index.
-func (w openSearchWalk) byCursor(
+// readsWithoutSnapshot reports whether a walk goes on by its sort keys because
+// err says the cluster has no room for the snapshot it asked for. Without an
+// order there are no keys to go on by, so the refusal stands.
+func (w openSearchWalk) readsWithoutSnapshot(ctx context.Context, req query.ProviderRequest, err error) bool {
+	var refused *opensearch.SnapshotRefusedError
+	if !errors.As(err, &refused) || len(req.Order) == 0 {
+		return false
+	}
+	ctx.Debugf("reading %s by sort keys, without a snapshot: %v", w.index, err)
+	return true
+}
+
+// byPIT serves pages over a point-in-time, so every page of one walk reads the
+// same view of the index.
+func (w openSearchWalk) byPIT(
 	ctx context.Context,
 	req query.ProviderRequest,
 	page query.PageRequest,
 	yield func(query.Page, error) bool,
 ) {
 	pit := req.Position.PIT
-	releasePIT := false
 	if pit == "" {
 		opened, err := w.searcher.OpenPIT(ctx, w.index, opensearch.DefaultPITKeepAlive)
-		if err != nil {
+		if err != nil && !w.readsWithoutSnapshot(ctx, req, err) {
 			yield(query.Page{}, err)
 			return
 		}
 		pit = opened
-
 	}
+	w.byKeys(ctx, req, page, pit, yield)
+}
+
+// byKeys serves search_after pages, over the point-in-time pit or, when it is
+// empty, over the live index. A live walk holds nothing in the cluster and
+// still never repeats a row, because the order is unique; it can miss one
+// indexed behind the position it has reached.
+func (w openSearchWalk) byKeys(
+	ctx context.Context,
+	req query.ProviderRequest,
+	page query.PageRequest,
+	pit string,
+	yield func(query.Page, error) bool,
+) {
+	releasePIT := false
 	defer func() {
-		if releasePIT {
+		if releasePIT && pit != "" {
 			cleanup, cancel := context.NewContext(stdcontext.WithoutCancel(ctx.Context)).WithTimeout(10 * time.Second)
 			defer cancel()
 			if err := w.searcher.ClosePIT(cleanup, pit); err != nil {
@@ -372,6 +406,9 @@ func (w openSearchWalk) byCursor(
 	after := req.Position.Keys
 	for {
 		hits, err := w.search(ctx, openSearchPage{size: page.Limit, after: after, pit: pit})
+		if err == nil && pit == "" {
+			err = hits.raw.Complete()
+		}
 		if err != nil {
 			releasePIT = true
 			yield(query.Page{}, err)

@@ -5,7 +5,7 @@ import { profileSlug, type ProfileDocument } from "./reconcileModel";
 /** The route segment the data sources page answers for. */
 export const SOURCES_PAGE = "sources";
 
-export type WorkspaceTool = "logs" | "traces" | "query" | "activity";
+export type WorkspaceTool = "logs" | "traces" | "query" | "activity" | "metrics" | "history" | "events";
 
 /** One connection into a workspace, as `GET /connections/workspaces` lists it. */
 export type WorkspaceScope = {
@@ -21,6 +21,8 @@ export type WorkspaceScope = {
 export type Workspace = {
   id: string;
   kind: string;
+  /** Runtime icon name of the kind. */
+  icon?: string;
   host: string;
   stage?: string;
   tools: WorkspaceTool[];
@@ -33,7 +35,14 @@ export type Workspace = {
 export type SavedView = { surfaceKey: string; name: string; connectionId: string };
 
 /** What the page shows: a tool, or a saved view, read through one connection. */
-export type SourceRoute = { connectionId: string; tool: WorkspaceTool } | { connectionId: string; view: string };
+export type SourceRoute =
+  | {
+      connectionId: string;
+      tool: WorkspaceTool;
+      /** The database, index or namespace the tool is pointed at. */
+      within?: string;
+    }
+  | { connectionId: string; view: string };
 
 /**
  * The route names a connection rather than a workspace: it is what a run needs,
@@ -42,26 +51,75 @@ export type SourceRoute = { connectionId: string; tool: WorkspaceTool } | { conn
  */
 export function sourceHref(route: SourceRoute): string {
   const base = `/${SOURCES_PAGE}/${encodeURIComponent(route.connectionId)}`;
-  return "view" in route ? `${base}/view/${encodeURIComponent(route.view)}` : `${base}/${route.tool}`;
+  if ("view" in route) return `${base}/view/${encodeURIComponent(route.view)}`;
+  return `${base}/${route.tool}${route.within ? `/in/${encodeURIComponent(route.within)}` : ""}`;
 }
 
-const TOOLS: readonly string[] = ["logs", "traces", "query", "activity"];
+const TOOLS: readonly string[] = ["logs", "traces", "query", "activity", "metrics", "history", "events"];
 
 export function sourceRoute(pathname: string): SourceRoute | undefined {
-  const [, page, connection, tool, view] = pathname.split("/");
+  const [, page, connection, tool, view, name] = pathname.split("/");
   if (page !== SOURCES_PAGE || !connection || !tool) return undefined;
   const connectionId = decodeURIComponent(connection);
   if (tool === "view") return view ? { connectionId, view: decodeURIComponent(view) } : undefined;
-  return TOOLS.includes(tool) ? { connectionId, tool: tool as WorkspaceTool } : undefined;
+  if (!TOOLS.includes(tool)) return undefined;
+  const within = view === "in" && name ? { within: decodeURIComponent(name) } : {};
+  return { connectionId, tool: tool as WorkspaceTool, ...within };
+}
+
+/** What a backend holds that its tools can be pointed at. */
+export type ContentKind = "database" | "index" | "namespace";
+
+export type WorkspaceContents = { kind: ContentKind; items: { name: string; description?: string }[] };
+
+const CONTENT_KIND: Record<string, ContentKind> = {
+  clickhouse: "database",
+  kubernetes: "namespace",
+  mysql: "database",
+  opensearch: "index",
+  postgres: "database",
+  sql_server: "database",
+};
+
+const CONTENT_PLURAL: Record<ContentKind, string> = { database: "databases", index: "indexes", namespace: "namespaces" };
+
+export const contentsNoun = (workspace: Workspace) => CONTENT_PLURAL[CONTENT_KIND[workspace.kind]!];
+
+/** Whether the workspace's contents can be listed: its host is known, and it has some. */
+export const listsContents = (workspace: Workspace) =>
+  workspace.kind in CONTENT_KIND && (workspace.resolved || workspace.kind === "kubernetes");
+
+/** The tools that can be pointed at each kind of content, the one it opens in first. */
+const CONTENT_TOOLS: Record<ContentKind, readonly WorkspaceTool[]> = {
+  database: ["query", "activity", "metrics", "history"],
+  index: ["query", "traces"],
+  namespace: ["logs", "query", "events"],
+};
+
+/** Where opening a workspace's content leads, keeping the tool being used when it can. */
+export function contentRoute(
+  workspace: Workspace,
+  name: string,
+  current: { connectionId: string; tool?: WorkspaceTool | undefined },
+): SourceRoute {
+  const tools = CONTENT_TOOLS[CONTENT_KIND[workspace.kind]!];
+  const own = workspace.scopes.find((scope) => scope.database === name || scope.index === name);
+  return {
+    connectionId: own?.connectionId ?? current.connectionId,
+    tool: tools.find((tool) => tool === current.tool) ?? tools[0]!,
+    within: name,
+  };
 }
 
 export const toolKey = (workspace: Workspace, tool: WorkspaceTool) => `${workspace.id}/${tool}`;
 export const viewKey = (workspace: Workspace, surfaceKey: string) => `${workspace.id}/view/${surfaceKey}`;
+export const contentKey = (workspace: Workspace, name: string) => `${workspace.id}/in/${name}`;
 
 /** The tree node a route selects within its workspace. */
 export function routeKey(workspace: Workspace | undefined, route: SourceRoute | undefined): string | undefined {
   if (!workspace || !route) return undefined;
-  return "view" in route ? viewKey(workspace, route.view) : toolKey(workspace, route.tool);
+  if ("view" in route) return viewKey(workspace, route.view);
+  return route.within ? contentKey(workspace, route.within) : toolKey(workspace, route.tool);
 }
 
 export function workspaceOf(workspaces: readonly Workspace[], connectionId: string): Workspace | undefined {
@@ -73,6 +131,29 @@ export function needsDiscovery(workspace: Workspace): boolean {
   // A Kubernetes connection with no context names no host to look up.
   if (workspace.kind === "kubernetes") return false;
   return !workspace.resolved || (workspace.kind === "opensearch" && !workspace.toolsDiscovered);
+}
+
+const KIND_LABEL: Record<string, string> = {
+  clickhouse: "ClickHouse",
+  kubernetes: "Kubernetes",
+  mysql: "MySQL",
+  opensearch: "OpenSearch",
+  postgres: "PostgreSQL",
+  prometheus: "Prometheus",
+  redis: "Redis",
+  sql_server: "SQL Server",
+  sqlite: "SQLite",
+};
+
+export const kindLabel = (kind: string) => KIND_LABEL[kind] ?? kind;
+
+export type WorkspaceGroup = { kind: string; label: string; workspaces: Workspace[] };
+
+/** The workspaces by connection type, in label order and keeping their own within each. */
+export function workspaceGroups(workspaces: readonly Workspace[]): WorkspaceGroup[] {
+  return [...new Set(workspaces.map(({ kind }) => kind))]
+    .map((kind) => ({ kind, label: kindLabel(kind), workspaces: workspaces.filter((workspace) => workspace.kind === kind) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
 }
 
 const SCOPE_NOUN: Record<string, string> = {
@@ -107,6 +188,9 @@ const TOOL_LABEL: Record<WorkspaceTool, string> = {
   traces: "Traces",
   query: "Query",
   activity: "Live activity",
+  metrics: "Metrics",
+  history: "History",
+  events: "Events",
 };
 
 export function toolLabel(tool: WorkspaceTool, kind: string): string {

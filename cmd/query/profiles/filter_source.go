@@ -35,7 +35,11 @@ func (source profileFilterSource) CountedOptions(fc entity.FilterContext, search
 	if err != nil {
 		return entity.FilterOptions{}, err
 	}
-	input := filterLookupParams(profile, fc.Params)
+	generated, err := profile.RuntimeFilterBindings()
+	if err != nil {
+		return entity.FilterOptions{}, err
+	}
+	input := filterLookupParams(profile, generated, fc.Params)
 	release, err := source.service.prepareRead(fc.Ctx(), profile, input)
 	if err != nil {
 		return entity.FilterOptions{}, prepareStatusError(err)
@@ -79,10 +83,14 @@ func toFilterOptions(options []query.FilterOption, total *query.Total) entity.Fi
 	return result
 }
 
-func filterLookupParams(profile query.Profile, values map[string]string) map[string]any {
+func filterLookupParams(profile query.Profile, generated []query.ColumnFilterBinding, values map[string]string) map[string]any {
 	allowed := make(map[string]bool, len(profile.Params))
 	for _, parameter := range profile.Params {
 		allowed[parameter.Name] = true
+	}
+	// The controls the provider generates narrow each other's values too.
+	for _, binding := range generated {
+		allowed[binding.Key] = true
 	}
 	params := make(map[string]any, len(values))
 	for key, value := range values {

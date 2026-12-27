@@ -121,7 +121,6 @@ func oldSearch(spans []Span, r Request) (SearchResult, error) {
 	if limit == 0 {
 		limit = 100
 	}
-	start := min(r.Offset, len(result.Traces))
-	result.Traces = result.Traces[start:min(start+limit, len(result.Traces))]
+	result.Traces = result.Traces[:min(limit, len(result.Traces))]
 	return result, nil
 }

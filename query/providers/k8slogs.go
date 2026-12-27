@@ -1,14 +1,15 @@
 package providers
 
 import (
+	"errors"
 	"fmt"
 	"iter"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
 	"time"
 
-	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 
@@ -115,7 +116,7 @@ func (p k8sLogsProvider) cursorPages(
 				// was already served.
 				request.Start = after.Timestamp.Truncate(time.Second).Format(time.RFC3339)
 			}
-			rows, err := target.read(ctx, request)
+			rows, partial, err := target.read(ctx, request)
 			if err != nil {
 				yield(query.Page{}, err)
 				return
@@ -127,7 +128,7 @@ func (p k8sLogsProvider) cursorPages(
 			capped := remaining > 0 && len(rows) >= remaining && more
 			result := query.Page{
 				Rows: rows, HasMore: more && !capped,
-				Truncated: target.truncated || capped,
+				Truncated: target.truncated || capped || partial,
 			}
 			if result.HasMore && len(rows) > 0 {
 				keys, err := providerkit.OrderKeys(rows[len(rows)-1], req.Order)
@@ -198,36 +199,31 @@ func (p k8sLogsProvider) Stream(ctx context.Context, req query.ProviderRequest, 
 	// connections held open at once rather than one read after another. They
 	// interleave into a single emit, which was handed over once and so is
 	// serialised here rather than at each caller.
-	tailCtx, cancel := ctx.WithCancel()
-	defer cancel()
 	var mu sync.Mutex
-	var group errgroup.Group
-	for _, container := range containers {
-		group.Go(func() error {
-			err := k8s.Follow(tailCtx, target.client, k8s.FollowOptions{Target: container, Request: request, Emit: func(result logs.LogResult) {
+	var group sync.WaitGroup
+	failures := make([]error, len(containers))
+	for i, container := range containers {
+		group.Go(func() {
+			failures[i] = k8s.Follow(ctx, target.client, k8s.FollowOptions{Target: container, Request: request, Emit: func(result logs.LogResult) {
 				mu.Lock()
 				defer mu.Unlock()
 				for _, row := range logResultsToRows([]logs.LogResult{result}) {
 					emit(row)
 				}
 			}})
-			if err != nil {
-				// One container failing ends the whole tail: its siblings are
-				// stopped here so none of them is still emitting rows after
-				// the caller has been told the stream is over. A container
-				// whose stream simply ended returns nil and leaves the others
-				// reading.
-				cancel()
+			// One container failing leaves the others tailing.
+			if failures[i] != nil && ctx.Err() == nil {
+				ctx.Warnf("stopped tailing %s/%s: %v", container.Pod.Namespace, container.Pod.Name, failures[i])
 			}
-			return err
 		})
 	}
 	// Stopping a tail is how every tail ends — a session's deadline, or an
 	// operator closing it — and the read failures cancellation raises are that
-	// stop rather than a fault. Anything reported while the context was still
-	// live is real, and is returned.
-	if err := group.Wait(); err != nil && ctx.Err() == nil {
-		return err
+	// stop rather than a fault. A tail that ended because no container could be
+	// followed is one, and is returned.
+	group.Wait()
+	if ctx.Err() == nil && !slices.Contains(failures, nil) {
+		return errors.Join(failures...)
 	}
 	return nil
 }
@@ -305,7 +301,7 @@ func (k8sLogsProvider) resolve(ctx context.Context, req query.ProviderRequest) (
 	if err != nil {
 		return nil, err
 	}
-	selected, err := workload.List(ctx, client, workload.ListOptions{Selector: selector, Limit: limit})
+	selected, err := kubernetesReadResources(ctx, client, workload.ListOptions{Selector: selector, Limit: limit}, req.Filters)
 	if err != nil {
 		return nil, err
 	}
@@ -317,8 +313,8 @@ func (k8sLogsProvider) resolve(ctx context.Context, req query.ProviderRequest) (
 	if err != nil {
 		return nil, err
 	}
-	pods = k8s.SelectPods(pods, podFilters)
-	request := k8s.Request{Pods: opts.Pods, Containers: opts.Containers}
+	pods = podsNamed(k8s.SelectPods(pods, podFilters), nameFilter(req.Filters, "pod"))
+	request := k8s.Request{Pods: opts.Pods, Containers: opts.Containers, OnlyContainers: nameFilter(req.Filters, "container")}
 	request.Start, request.End, request.Limit = opts.Start, opts.End, opts.Limit
 	// The time control is the operator's answer and the option is the author's, so
 	// a bound the request carries replaces the profile's default rather than
@@ -340,15 +336,27 @@ func (k8sLogsProvider) resolve(ctx context.Context, req query.ProviderRequest) (
 
 // read fetches the target's log lines under the request it carries and returns
 // them in the ascending order this provider declares.
-func (t *k8sLogTarget) read(ctx context.Context, request k8s.Request) ([]query.Row, error) {
-	t.diagnostics.RecordRequest(t.query, nil, kubernetesLogRequestDetails(t.pods, request))
-	results, err := k8s.Fetch(ctx, t.client, t.pods, request)
-	if err != nil {
-		return nil, err
+// partial reports that some containers could not be read, which the diagnostics
+// and the server's log name.
+func (t *k8sLogTarget) read(ctx context.Context, request k8s.Request) (rows []query.Row, partial bool, err error) {
+	results, unread, err := k8s.Fetch(ctx, t.client, t.pods, request)
+	details := kubernetesLogRequestDetails(t.pods, request)
+	if len(unread) > 0 {
+		reasons := make([]string, len(unread))
+		for i, container := range unread {
+			reasons[i] = container.String()
+			ctx.Warnf("skipped the log of %s", container)
+		}
+		details["unread_count"] = len(unread)
+		boundDiagnosticList(details, "unread", reasons)
 	}
-	rows := logResultsToRows(results)
+	t.diagnostics.RecordRequest(t.query, nil, details)
+	if err != nil {
+		return nil, false, err
+	}
+	rows = logResultsToRows(results)
 	sortLogRows(rows)
-	return rows, nil
+	return rows, len(unread) > 0, nil
 }
 
 func (p k8sLogsProvider) execute(ctx context.Context, req query.ProviderRequest) ([]query.Row, bool, error) {
@@ -356,11 +364,11 @@ func (p k8sLogsProvider) execute(ctx context.Context, req query.ProviderRequest)
 	if err != nil {
 		return nil, false, err
 	}
-	rows, err := target.read(ctx, target.request)
+	rows, partial, err := target.read(ctx, target.request)
 	if err != nil {
 		return nil, false, err
 	}
-	return rows, target.truncated, nil
+	return rows, target.truncated || partial, nil
 }
 
 // NaturalOrder is the order this provider returns rows in, and the one that

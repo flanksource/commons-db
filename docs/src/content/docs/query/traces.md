@@ -22,7 +22,9 @@ provider:
 
 ## Searching traces
 
-Discovered index groups use wildcard targets such as `jaeger-span-*` in the connection browser and in generated profiles. OpenSearch resolves matching indexes when a search starts, including rotations added after catalog discovery. Group counts describe discovered indexes, and selecting one index queries only that index. Scroll paging keeps its snapshot and sends the continuation and cleanup ids in JSON request bodies, so long ids do not enlarge request URLs.
+Discovered index groups use wildcard targets such as `jaeger-span-*` in the connection browser and in generated profiles. OpenSearch resolves matching indexes when a search starts, including rotations added after catalog discovery. Group counts describe discovered indexes, and selecting one index queries only that index.
+
+Trace searches and trace exports always read by sort keys. The end of the time range is fixed when the search starts, and each next page leaves out the traces already listed.
 
 A trace is found by one span that meets every filter, as in Jaeger. Filters met only on different spans of a trace do not find it, unless they are given in `and`.
 

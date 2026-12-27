@@ -190,6 +190,11 @@ var _ = Describe("trace summaries", func() {
 			}
 			got, err := service.Search(context.Background(), request)
 			Expect(err).NotTo(HaveOccurred())
+			if len(want.Traces) < want.Total {
+				Expect(got.NextToken).NotTo(BeEmpty())
+				want.NextToken = got.NextToken
+			}
+			want.AsOf = got.AsOf
 			Expect(got).To(Equal(want))
 			if len(request.filters()) == 0 {
 				Expect(reads).To(BeEmpty(), "only a filter on spans loads them")
@@ -206,10 +211,10 @@ var _ = Describe("trace summaries", func() {
 			Entry("services", Request{Services: Modes{"db": Include, "web": Exclude}}),
 			Entry("min spans", Request{MinSpans: 3}),
 			Entry("min and max duration", Request{MinDuration: "30ms", MaxDuration: "3700s"}),
-			Entry("offset and limit", Request{Offset: 1, Limit: 2}),
-			Entry("an out of range offset", Request{Offset: 50}),
+			Entry("limited batch", Request{Limit: 2}),
+			Entry("larger than the result", Request{Limit: 50}),
 			Entry("a single trace", Request{TraceID: "trace-2"}),
-			Entry("attributes with paging and a status", Request{Attributes: Modes{"http.status_code": Include}, Statuses: Modes{"error": Include}, Limit: 1, Offset: 1}),
+			Entry("attributes with paging and a status", Request{Attributes: Modes{"http.status_code": Include}, Statuses: Modes{"error": Include}, Limit: 1}),
 		)
 
 		It("fails loudly when a candidate trace has no spans to check attributes against", func() {
@@ -226,8 +231,8 @@ var _ = Describe("trace summaries", func() {
 			Expect(err).To(HaveOccurred())
 		})
 
-		It("checks attributes on the newest traces that fit the span limit, in reads within it, and reports the rest as truncated", func() {
-			const limit, perTrace = 7, 3
+		It("checks all attributes beyond the former span budget", func() {
+			const perTrace = 3
 			var traces []Span
 			for i := range 4 {
 				id := fmt.Sprintf("limited-%d", i)
@@ -251,16 +256,14 @@ var _ = Describe("trace summaries", func() {
 				reads = append(reads, loaded)
 				return result, nil
 			}
-			result, err := searchSummaries(summaries, Request{Attributes: Modes{"k=v": Include}}, load, limit)
+			result, err := searchSummaries(summaries, Request{Attributes: Modes{"k=v": Include}}, load)
 			Expect(err).NotTo(HaveOccurred())
-			Expect([]any{listedIDs(result.Traces), result.Truncated, reads}).To(Equal([]any{
-				[]string{"limited-3", "limited-2"},
-				&Truncation{SpanLimit: limit, CheckedTraces: 2, CandidateTraces: 4},
-				[]int{2 * perTrace},
+			Expect([]any{listedIDs(result.Traces), result.NextToken, reads}).To(Equal([]any{
+				[]string{"limited-3", "limited-2", "limited-1", "limited-0"}, "", []int{4 * perTrace},
 			}))
-			unfiltered, err := searchSummaries(summaries, Request{}, load, limit)
+			unfiltered, err := searchSummaries(summaries, Request{}, load)
 			Expect(err).NotTo(HaveOccurred())
-			Expect([]any{len(unfiltered.Traces), unfiltered.Truncated}).To(Equal([]any{4, (*Truncation)(nil)}))
+			Expect([]any{len(unfiltered.Traces), unfiltered.NextToken}).To(Equal([]any{4, ""}))
 		})
 	})
 })

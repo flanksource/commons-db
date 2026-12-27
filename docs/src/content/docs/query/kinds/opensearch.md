@@ -113,6 +113,8 @@ query: '{"query":{"match_all":{}}}'
 
 Omitted profile settings inherit from the connection. An offset continuation is stateless, and a scroll or PIT continuation retains its context, which the engine releases after the last page. Normal paging cannot pass the 10,000-row result window, so start a complete read to use scroll or PIT at greater depths. A scroll or point-in-time read reports `consistency: snapshot`.
 
+A scroll or point-in-time holds one search context for every shard of the index, whether or not it can match, and a node allows only so many (by default 500 for scrolls and 300 for points in time). When the cluster cannot open one on every shard, the partial one is released and the read continues by its sort keys, which holds nothing in the cluster. Such a read never repeats a row, but it reads the live index: rows indexed behind the position already reached are missed. It fails if any shard does not answer. A profile without an order has no keys to continue by, so it reports the refusal instead.
+
 The tiebreaker is `_id` and not OpenSearch's own `_shard_doc`, because `_shard_doc` is numbered inside a point in time, which would oblige every page of every profile to open one. A point in time over a dated wildcard pins a search context per shard, so a fifty-day span pins 55 against a cluster default of 300, and paging would exhaust the cluster after a handful of views.
 
 A page's total is exact up to OpenSearch's tracking threshold, then a lower bound. It reads `gte`, never `eq`, once the count is capped, and must not be rendered as the real count.

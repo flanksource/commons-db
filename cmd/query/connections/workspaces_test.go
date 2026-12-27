@@ -136,7 +136,7 @@ var _ = Describe("connection workspaces", func() {
 		Expect(workspaces[0].ID).NotTo(BeEmpty())
 		workspaces[0].ID = ""
 		Expect(workspaces[0]).To(Equal(Workspace{
-			Kind: "sql_server", Host: "prod-db.example.com", Tools: []string{"query", "activity"}, Resolved: true,
+			Kind: "sql_server", Icon: "sqlserver", Host: "prod-db.example.com", Tools: []string{"query", "activity", "metrics", "history"}, Resolved: true,
 			Scopes: []WorkspaceScope{{
 				ConnectionID: connection.ID.String(), Reference: "connection://uat-a/sql", Label: "uat-a",
 				Type: sqlServer, Database: "OIPA_A",
@@ -211,10 +211,10 @@ var _ = Describe("connection workspaces", func() {
 				return []string{strings.TrimLeft(connection.Name, "123-")}, nil
 			}
 			for range 2 {
-				Expect(serve(http.MethodPost, `{}`, logs, traces, spare)[0].Tools).To(Equal([]string{"logs", "traces", "query"}))
+				Expect(serve(http.MethodPost, `{}`, logs, traces, spare)[0].Tools).To(Equal([]string{"logs", "traces", "query", "metrics", "history"}))
 				Expect(detected).To(Equal([]string{"1-logs", "2-traces"}))
 			}
-			Expect(serve(http.MethodGet, "", logs, traces, spare)[0].Tools).To(Equal([]string{"logs", "traces", "query"}))
+			Expect(serve(http.MethodGet, "", logs, traces, spare)[0].Tools).To(Equal([]string{"logs", "traces", "query", "metrics", "history"}))
 		})
 
 		It("forgets the tools of the cluster a secret address led to before", func() {
@@ -230,7 +230,7 @@ var _ = Describe("connection workspaces", func() {
 			for _, listed := range [][]Workspace{serve(http.MethodPost, `{"refresh":true}`, moving), serve(http.MethodGet, "", moving)} {
 				Expect(listed[0].Host).To(Equal("other.example.com"))
 				Expect(listed[0].ToolsDiscovered).To(BeFalse())
-				Expect(listed[0].Tools).To(Equal([]string{"logs", "traces", "query"}))
+				Expect(listed[0].Tools).To(Equal([]string{"logs", "traces", "query", "metrics", "history"}))
 			}
 		})
 
@@ -274,19 +274,19 @@ var _ = Describe("connection workspaces", func() {
 
 			before := serve(http.MethodGet, "", denied, allowed)[0]
 			Expect(before.ToolsDiscovered).To(BeFalse())
-			Expect(before.Tools).To(Equal([]string{"logs", "traces", "query"}))
+			Expect(before.Tools).To(Equal([]string{"logs", "traces", "query", "metrics", "history"}))
 
 			after := serve(http.MethodPost, `{}`, denied, allowed)[0]
 			Expect(after.ToolsDiscovered).To(BeTrue())
-			Expect(after.Tools).To(Equal([]string{"logs", "query"}))
+			Expect(after.Tools).To(Equal([]string{"logs", "query", "metrics", "history"}))
 			Expect(after.DiscoveredAt).NotTo(BeNil())
 			Expect(detected).To(Equal([]string{"1-denied", "2-allowed"}))
 
-			Expect(serve(http.MethodPost, `{}`, denied, allowed)[0].Tools).To(Equal([]string{"logs", "query"}))
+			Expect(serve(http.MethodPost, `{}`, denied, allowed)[0].Tools).To(Equal([]string{"logs", "query", "metrics", "history"}))
 			Expect(detected).To(Equal([]string{"1-denied", "2-allowed", "1-denied"}), "a remembered answer is not asked for again, a failure is")
 
 			detection = func(*models.Connection) ([]string, error) { return []string{"traces"}, nil }
-			Expect(serve(http.MethodPost, `{"refresh":true}`, denied, allowed)[0].Tools).To(Equal([]string{"traces", "query"}),
+			Expect(serve(http.MethodPost, `{"refresh":true}`, denied, allowed)[0].Tools).To(Equal([]string{"traces", "query", "metrics", "history"}),
 				"the newest answers replace the earlier ones")
 			Expect(refreshed).To(Equal([]bool{false, false, false, true, true}))
 		})

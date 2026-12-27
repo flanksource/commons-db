@@ -30,6 +30,7 @@ var _ = Describe("ReadSQLPage", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(first.Rows).To(HaveLen(2))
 		Expect(first.HasMore).To(BeTrue())
+		Expect(resultColumnNames(first.ColumnTypes)).To(Equal([]string{"id", "message"}))
 		Expect(first.Total).To(Equal(&query.Total{Value: 3, Exact: true}))
 		snapshot := diagnostics.Snapshot()
 		Expect(snapshot.Request.Query).To(HaveSuffix("LIMIT 3"))
@@ -43,6 +44,38 @@ var _ = Describe("ReadSQLPage", func() {
 		Expect(second.Rows).To(ConsistOf(query.Row{"id": int64(3), "message": "three"}))
 		Expect(second.HasMore).To(BeFalse())
 		Expect(second.Total).To(Equal(&query.Total{Value: 3, Exact: true}))
+	})
+
+	It("hands rows over as it reads them instead of keeping them, and stops when told to", func() {
+		database, err := sql.Open("sqlite", ":memory:")
+		Expect(err).ToNot(HaveOccurred())
+		DeferCleanup(database.Close)
+		_, err = database.Exec(`CREATE TABLE events (id INTEGER PRIMARY KEY); INSERT INTO events (id) VALUES (1), (2), (3);`)
+		Expect(err).ToNot(HaveOccurred())
+		read := func(limit, take int) (SQLPageResult, []any) {
+			var ids []any
+			result, err := ReadSQLPage(context.Background(), database, models.ConnectionTypeSQLite, SQLPageRequest{
+				Query: "SELECT id FROM events ORDER BY id", Page: query.PageRequest{Limit: limit},
+				Each: func(columns []string, row query.Row) bool {
+					Expect(columns).To(Equal([]string{"id"}))
+					ids = append(ids, row["id"])
+					return len(ids) < take
+				},
+			})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(result.Rows).To(BeEmpty())
+			return result, ids
+		}
+
+		limited, ids := read(2, 10)
+		Expect(ids).To(Equal([]any{int64(1), int64(2)}))
+		Expect(limited.HasMore).To(BeTrue())
+		Expect(limited.Read).To(Equal(2))
+		whole, ids := read(5, 10)
+		Expect(ids).To(HaveLen(3))
+		Expect(whole.HasMore).To(BeFalse())
+		_, ids = read(5, 1)
+		Expect(ids).To(HaveLen(1))
 	})
 
 	It("publishes each statement it runs to the observers of its connection", func() {

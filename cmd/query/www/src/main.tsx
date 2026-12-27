@@ -14,6 +14,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ErrorWrapper,
+  FollowDownloadContext,
   setFallbackIconProvider,
 } from "@flanksource/clicky-ui";
 import { clickyIconProvider } from "@flanksource/clicky-ui/icons";
@@ -28,6 +29,7 @@ import "@flanksource/clicky-ui/styles.css";
 import { App } from "./App";
 import { formExtensions } from "./appFormExtensions";
 import { mountPath } from "./mount";
+import { followProfileDownload } from "./profileDownloads";
 
 // The profile editor ships in clicky-ui, but the schema it renders is generated
 // from this repo's Go types — so we hand it ours rather than let the library
@@ -52,7 +54,9 @@ if (!el) {
 createRoot(el).render(
   <ErrorWrapper>
     <StrictMode>
-      <App />
+      <FollowDownloadContext.Provider value={followProfileDownload}>
+        <App />
+      </FollowDownloadContext.Provider>
     </StrictMode>
   </ErrorWrapper>,
 );

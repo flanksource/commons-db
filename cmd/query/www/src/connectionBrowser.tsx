@@ -12,6 +12,7 @@ import {
   type ConnectionProfileActionRenderer,
 } from "@flanksource/clicky-ui/profiles";
 import { ConnectionQueryBrowser } from "./connectionQueryBrowser";
+import { queryStart } from "./connectionQueryStart";
 import { ConnectionTrace } from "./connectionTrace";
 import { ConnectionOtel } from "./connectionOtel";
 import { useConnectionTools, type BrowserTab } from "./connectionTools";
@@ -26,6 +27,12 @@ export type ConnectionLogsView = {
   resultRenderer: ResultRenderer;
 };
 
+type BrowserPlace = {
+  /** The database, index or namespace every tool starts at. */
+  within?: string;
+  onDatabaseChange?: (database: string) => void;
+};
+
 export function ConnectionBrowser({
   id,
   connectionName,
@@ -34,6 +41,8 @@ export function ConnectionBrowser({
   renderProfileAction,
   logs,
   tool,
+  within,
+  onDatabaseChange,
 }: {
   id: string;
   connectionName: string;
@@ -43,7 +52,7 @@ export function ConnectionBrowser({
   logs: ConnectionLogsView;
   /** Shows this tool alone, for a host with its own way to pick one. */
   tool?: BrowserTab;
-}) {
+} & BrowserPlace) {
   const baseUrl = browserBaseUrl(id);
   const descriptor = useQuery({
     queryKey: ["connection-browser", id],
@@ -79,8 +88,8 @@ export function ConnectionBrowser({
   if (!descriptor.data) return fallback;
   if (descriptor.data.kind === "cache") {
     return (
-      <div className="flex min-h-[32rem] flex-col gap-3">
-        <div className="h-[calc(100vh-15rem)] min-h-[32rem] overflow-hidden rounded-xl border bg-card">
+      <div className={`flex min-h-[32rem] flex-col gap-3 ${tool ? "h-full" : ""}`}>
+        <div className={`${tool ? "flex-1" : "h-[calc(100vh-15rem)]"} min-h-[32rem] overflow-hidden rounded-xl border bg-card`}>
           <CacheBrowser baseUrl={baseUrl} />
         </div>
       </div>
@@ -96,6 +105,8 @@ export function ConnectionBrowser({
       renderProfileAction={renderProfileAction}
       logs={logs}
       {...(tool ? { tool } : {})}
+      {...(within ? { within } : {})}
+      {...(onDatabaseChange ? { onDatabaseChange } : {})}
     />
   );
 }
@@ -109,6 +120,8 @@ function ConnectionBrowserBody({
   renderProfileAction,
   logs,
   tool,
+  within,
+  onDatabaseChange,
 }: {
   id: string;
   baseUrl: string;
@@ -118,49 +131,54 @@ function ConnectionBrowserBody({
   renderProfileAction: ConnectionProfileActionRenderer | undefined;
   logs: ConnectionLogsView;
   tool?: BrowserTab;
-}) {
+} & BrowserPlace) {
   // The target the browser is pointed at, so "Build profile" starts where the
   // author left off. It is reported by the browser rather than picked here —
   // the picker lives in the browser's navigator.
+  const [start] = useState(() => queryStart(descriptor, within));
   const [selectedOptions, setSelectedOptions] = useState<
     Record<string, unknown>
-  >({});
-  const [selectedQuery, setSelectedQuery] = useState<string>();
+  >(start.options ?? {});
+  const [selectedQuery, setSelectedQuery] = useState<string | undefined>(start.query);
   const all = useConnectionTools(descriptor.provider);
   const { activeTab, tabs, selectTab } = tool ? { activeTab: tool, tabs: [tool], selectTab: all.selectTab } : all;
   return (
-    <div className="flex min-w-0 flex-col gap-3">
-      {tabs.includes("browser") ? (
-        <ConnectionProfileAction
-          connectionName={connectionName}
-          descriptor={descriptor}
-          selectedOptions={selectedOptions}
-          query={selectedQuery ?? descriptor.defaultQuery}
-          render={renderProfileAction}
-        />
-      ) : null}
+    <div className="flex h-full min-w-0 flex-col gap-3">
       <ConnectionToolTabs activeTab={activeTab} tabs={tabs} onSelect={selectTab} />
       {activeTab === "logs" ? (
-        <ConnectionLogs connection={{ name: connectionName, namespace }} {...logs} />
+        <ConnectionLogs connection={{ name: connectionName, namespace }} within={within} {...logs} />
       ) : null}
       {activeTab === "browser" && !tool && descriptor.provider === "opensearch" ? (
         <DetectedFormats id={id} client={logs.client} />
       ) : null}
       {tabs.includes("browser") ? (
-        <div hidden={activeTab !== "browser"}>
+        <div hidden={activeTab !== "browser"} className={tool ? "min-h-0 flex-1" : undefined}>
           <ConnectionQueryBrowser
+            // A host showing one tool gives it the whole pane.
+            className={tool ? "h-full" : undefined}
             id={id}
             baseUrl={baseUrl}
             descriptor={descriptor}
+            start={start}
+            {...(onDatabaseChange ? { onDatabaseChange } : {})}
             onOptionsChange={setSelectedOptions}
             onQueryChange={setSelectedQuery}
+            runActions={
+              <ConnectionProfileAction
+                connectionName={connectionName}
+                descriptor={descriptor}
+                selectedOptions={selectedOptions}
+                query={selectedQuery ?? descriptor.defaultQuery}
+                render={renderProfileAction}
+              />
+            }
           />
         </div>
       ) : null}
-      {activeTab === "traces" && <ConnectionOtel id={id} name={connectionName} embedded={!!tool} />}
+      {activeTab === "traces" && <ConnectionOtel id={id} name={connectionName} embedded={!!tool} {...(within ? { index: within } : {})} />}
       {tabs.includes("trace") ? (
-        <div hidden={activeTab !== "trace"}>
-          <ConnectionTrace id={id} defaultDatabase={initialDatabase(descriptor)} />
+        <div hidden={activeTab !== "trace"} className="min-h-0 flex-1">
+          <ConnectionTrace id={id} defaultDatabase={within ?? initialDatabase(descriptor)} />
         </div>
       ) : null}
     </div>
@@ -196,7 +214,7 @@ function ConnectionProfileAction({
     ...(providerOptions ? { providerOptions } : {}),
     ...(query ? { profileQuery: query } : {}),
   });
-  return action ? <div className="flex flex-wrap items-center gap-2">{action}</div> : null;
+  return action ?? null;
 }
 
 function ConnectionToolTabs({
@@ -232,10 +250,16 @@ function ConnectionToolTabs({
 
 function ConnectionLogs({
   connection,
+  within,
   client,
   resultRenderer,
-}: ConnectionLogsView & { connection: { name: string; namespace: string | undefined } }) {
+}: ConnectionLogsView & {
+  connection: { name: string; namespace: string | undefined };
+  /** The namespace the logs are held to. */
+  within: string | undefined;
+}) {
   const profiles = useProfiles();
+  const lockedValues = useMemo(() => (within ? { namespace: within } : undefined), [within]);
   if (profiles.isPending) {
     return <div className="text-sm text-muted-foreground">Loading logs…</div>;
   }
@@ -250,5 +274,12 @@ function ConnectionLogs({
       </div>
     );
   }
-  return <EntitySurface client={client} surfaceKey={surfaceKey} resultRenderer={resultRenderer} />;
+  return (
+    <EntitySurface
+      client={client}
+      surfaceKey={surfaceKey}
+      resultRenderer={resultRenderer}
+      {...(lockedValues ? { lockedValues } : {})}
+    />
+  );
 }

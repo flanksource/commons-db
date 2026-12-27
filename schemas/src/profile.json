@@ -1541,7 +1541,7 @@
             "gcpcloudlogging": "google-cloud",
             "http": "globe",
             "jaeger": "activity",
-            "k8s": "kubernetes",
+            "k8s": "k8s",
             "loki": "grafana",
             "mysql": "mysql",
             "opensearch": "opensearch",

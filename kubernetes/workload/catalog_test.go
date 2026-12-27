@@ -179,6 +179,44 @@ var _ = Describe("Workload catalog", func() {
 		Expect(result.Resources[0].Namespace).To(Equal("payments"))
 	})
 
+	It("does not let pods that never ran take the places of those that did", func() {
+		stuck := func(name string) *corev1.Pod {
+			return &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: name, UID: types.UID(name)},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "app", State: corev1.ContainerState{
+					Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"},
+				}}}},
+			}
+		}
+		running := stuck("running")
+		running.Namespace, running.Status = "z", corev1.PodStatus{}
+
+		result, err := workload.List(context.Background(), fake.NewSimpleClientset(stuck("stuck-1"), stuck("stuck-2"), running), workload.ListOptions{Limit: 1})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(result.Truncated).To(BeTrue())
+		Expect(result.Resources).To(HaveExactElements(HaveField("Name", "running")))
+	})
+
+	It("lists the pods of the selected controllers from the same read", func() {
+		selector, err := workload.ParseSelector("(kind=Deployment name=api) | (kind=Pod name=api-1)")
+		Expect(err).ToNot(HaveOccurred())
+		controllers, err := workload.ParseSelector("kind=Deployment")
+		Expect(err).ToNot(HaveOccurred())
+		names := func(selector workload.Selector) []string {
+			result, err := workload.List(context.Background(), client, workload.ListOptions{Selector: selector, Pods: true})
+			Expect(err).ToNot(HaveOccurred())
+			names := make([]string, len(result.Resources))
+			for i, resource := range result.Resources {
+				names[i] = resource.Kind + "/" + resource.Name
+			}
+			return names
+		}
+
+		Expect(names(controllers)).To(ConsistOf("Deployment/api", "Deployment/web", "Pod/api-1"))
+		Expect(names(selector)).To(ConsistOf("Deployment/api", "Pod/api-1"))
+	})
+
 	It("expands controllers and direct pod matches without duplicate pods", func() {
 		selector, err := workload.ParseSelector(
 			"(kind=Deployment name=api) | (kind=Pod name=api-1)",

@@ -2,7 +2,10 @@ package providers
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/flanksource/commons-db/connection"
 	"github.com/flanksource/commons-db/context"
@@ -57,7 +60,13 @@ func scopeToConnectionNamespace(ctx context.Context, connectionName string, sele
 // workload at all and would return an empty result for a pod that plainly
 // exists; it narrows the pods the scope resolves to instead — see
 // kubernetesPodSelectors.
+//
+// Neither is a filter on the pod or container a line came from: it applies to
+// the pods and containers the scope resolves to.
 func narrowsTarget(filter query.ColumnFilterValue) bool {
+	if filter.Field == "pod" || filter.Field == "container" {
+		return false
+	}
 	switch filter.Kind {
 	case query.ColumnFilterKindTime:
 		return false
@@ -66,6 +75,31 @@ func narrowsTarget(filter query.ColumnFilterValue) bool {
 	default:
 		return true
 	}
+}
+
+// nameFilter is what the request includes and excludes of field, which is the
+// pod or the container. Empty matches every name.
+func nameFilter(filters []query.ColumnFilterValue, field string) types.MatchExpressions {
+	var names types.MatchExpressions
+	for _, filter := range filters {
+		if filter.Field != field {
+			continue
+		}
+		for _, name := range filter.Include {
+			names = append(names, types.MatchExpression(name))
+		}
+		for _, name := range filter.Exclude {
+			names = append(names, types.MatchExpression("!"+name))
+		}
+	}
+	return names
+}
+
+func podsNamed(pods []corev1.Pod, names types.MatchExpressions) []corev1.Pod {
+	if len(names) == 0 {
+		return pods
+	}
+	return slices.DeleteFunc(slices.Clone(pods), func(pod corev1.Pod) bool { return !names.Match(pod.Name) })
 }
 
 func selectsPod(filter query.ColumnFilterValue) bool {

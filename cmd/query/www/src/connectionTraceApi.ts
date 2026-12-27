@@ -31,15 +31,22 @@ export type TraceRow = {
 
 export type TraceSnapshot = { session: SessionInfo; rows: TraceRow[] };
 
-export type TraceFilters = {
-  database: string;
-  users: string;
-  apps: string;
-  hosts: string;
-  events: string;
-  minDuration: string;
-  maxDuration: string;
+/** What a trace is started with, by property of its schema; an unset one is left out. */
+export type TraceFilters = Record<string, string | string[]>;
+
+export type TraceProperty = {
+  type?: string;
+  title?: string;
+  description?: string;
+  format?: string;
+  default?: string;
+  items?: { enum?: string[] };
+  /** Where the choices come from when the schema cannot name them. */
+  "x-options"?: "databases";
+  "x-suggestions"?: string[];
 };
+
+export type TraceSchema = { properties: Record<string, TraceProperty>; "x-order"?: string[] };
 
 const TERMINAL_STATES = new Set([
   "completed",
@@ -52,18 +59,6 @@ const TERMINAL_STATES = new Set([
   "cancelled",
   "canceled",
 ]);
-
-export function emptyTraceFilters(database: string): TraceFilters {
-  return {
-    database,
-    users: "",
-    apps: "",
-    hosts: "",
-    events: "",
-    minDuration: "",
-    maxDuration: "5m",
-  };
-}
 
 async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
@@ -85,39 +80,23 @@ export async function stopSession(sessionID: string): Promise<void> {
     );
 }
 
-function list(value: string): string[] | undefined {
-  const values = value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-  return values.length ? values : undefined;
-}
+const sessionsURL = (connectionID: string) =>
+  `${mountPath}/api/v1/connection/${encodeURIComponent(connectionID)}/trace/sessions`;
 
-function startBody(filters: TraceFilters) {
-  const { database, minDuration, maxDuration } = filters;
-  return {
-    ...(database.trim() ? { database: database.trim() } : {}),
-    ...(list(filters.users) ? { users: list(filters.users) } : {}),
-    ...(list(filters.apps) ? { apps: list(filters.apps) } : {}),
-    ...(list(filters.hosts) ? { hosts: list(filters.hosts) } : {}),
-    ...(list(filters.events) ? { events: list(filters.events) } : {}),
-    ...(minDuration.trim() ? { minDuration: minDuration.trim() } : {}),
-    duration: maxDuration.trim() || "5m",
-  };
+/** What a trace of the connection can be started with. */
+export function fetchTraceSchema(connectionID: string): Promise<TraceSchema> {
+  return requestJSON<TraceSchema>(sessionsURL(connectionID), { headers: { Accept: "application/schema+json" } });
 }
 
 export function createTraceSession(
   connectionID: string,
   filters: TraceFilters,
 ): Promise<SessionInfo> {
-  return requestJSON<SessionInfo>(
-    `${mountPath}/api/v1/connection/${encodeURIComponent(connectionID)}/trace/sessions`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(startBody(filters)),
-    },
-  );
+  return requestJSON<SessionInfo>(sessionsURL(connectionID), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(Object.fromEntries(Object.entries(filters).filter(([, value]) => value.length > 0))),
+  });
 }
 
 /** Reads a trace session's state together with the events captured so far. */

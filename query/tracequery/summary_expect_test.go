@@ -33,6 +33,11 @@ func searchBoth(spans []Span, request Request) SearchResult {
 	Expect(err).NotTo(HaveOccurred())
 	viaSummaries, err := summaryService(spans).Search(context.Background(), request)
 	Expect(err).NotTo(HaveOccurred())
+	if len(inMemory.Traces) < inMemory.Total {
+		Expect(viaSummaries.NextToken).NotTo(BeEmpty())
+		inMemory.NextToken = viaSummaries.NextToken
+	}
+	inMemory.AsOf = viaSummaries.AsOf
 	Expect(viaSummaries).To(Equal(inMemory))
 	return inMemory
 }
@@ -90,8 +95,8 @@ var _ = Describe("trace search expectations computed by hand", func() {
 			Entry("a span of at least 250ms: the roots of A and C", func(r *Request) { r.MinDuration = "250ms" }, []string{"C", "A"}, 2),
 			Entry("an error status: only A has a failed span", func(r *Request) { r.Statuses = Modes{"error": Include} }, []string{"A"}, 1),
 			Entry("an ok status: every trace has a span that did not fail", func(r *Request) { r.Statuses = Modes{"ok": Include} }, []string{"C", "B", "A"}, 3),
-			Entry("an offset past the end keeps the total", func(r *Request) { r.Offset = 5 }, []string{}, 3),
-			Entry("an offset of one with a limit of one", func(r *Request) { r.Offset, r.Limit = 1, 1 }, []string{"B"}, 3),
+			Entry("a short batch keeps the total", func(r *Request) { r.Limit = 1 }, []string{"C"}, 3),
+			Entry("an exact batch keeps the total", func(r *Request) { r.Limit = 3 }, []string{"C", "B", "A"}, 3),
 		)
 
 		It("reports C's duration and span count as computed by hand", func() {

@@ -33,6 +33,7 @@ var _ = Describe("trace reader orchestration", func() {
 		Expect(windows[0].Until).To(Equal(request.Until))
 		expected, err := Search(spans, request)
 		Expect(err).NotTo(HaveOccurred())
+		expected.AsOf = result.AsOf
 		Expect(result).To(Equal(expected))
 		Expect(result.Traces).To(HaveExactElements(And(HaveField("Operation", "root"), HaveField("SpanCount", 2), HaveField("DurationMs", float64(100)))))
 	})

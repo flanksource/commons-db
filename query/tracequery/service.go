@@ -10,9 +10,6 @@ import (
 
 const (
 	maxSpans = 100000
-	// maxPageSpans is the most spans an OpenSearch search reads to list the
-	// traces of a page, few enough to answer within handlerTimeout.
-	maxPageSpans = 20000
 	// defaultLookback is the window of a request that names none.
 	defaultLookback = "1h"
 	// traceSlack is how far outside a search's window the spans of its traces
@@ -43,24 +40,36 @@ func (s Service) Sources() ([]Source, error) {
 }
 
 func (s Service) Search(ctx context.Context, r Request) (SearchResult, error) {
-	if err := r.validate(); err != nil {
-		return SearchResult{}, err
-	}
-	var err error
-	r, err = r.window(time.Now())
-	if err != nil {
-		return SearchResult{}, err
-	}
 	if s.Summaries != nil && s.Read == nil {
 		return SearchResult{}, fmt.Errorf("summaries need a host Read to load spans by ID")
 	}
-	if s.Read == nil {
-		source, err := s.source(ctx, r)
-		if err != nil {
-			return SearchResult{}, err
-		}
-		return source.search(r)
+	if r.ContinuationToken != "" {
+		return s.resume(ctx, r)
 	}
+	if err := r.validate(); err != nil {
+		return SearchResult{}, err
+	}
+	if r.AsOf == "" {
+		r.AsOf = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	asOf, err := time.Parse(time.RFC3339Nano, r.AsOf)
+	if err != nil {
+		return SearchResult{}, fmt.Errorf("asOf: %w", err)
+	}
+	if r, err = r.window(asOf); err != nil {
+		return SearchResult{}, err
+	}
+	result, err := s.begin(ctx, r)
+	result.AsOf = r.AsOf
+	return result, err
+}
+
+// searchWindow is Search over the window r has been given.
+func (s Service) searchWindow(ctx context.Context, r Request) (SearchResult, error) {
+	if s.Summaries != nil && s.Read == nil {
+		return SearchResult{}, fmt.Errorf("summaries need a host Read to load spans by ID")
+	}
+
 	if s.Summaries != nil {
 		return s.searchHostSummaries(ctx, r)
 	}

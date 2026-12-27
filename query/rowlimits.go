@@ -26,7 +26,8 @@ const (
 	// Exporting more than this is what MaxExportRows is for.
 	DefaultMaxPageSize = 1000
 
-	// DefaultMaxExportRows is where an all-row export stops.
+	// DefaultMaxExportRows is where a read of every row stops when it holds them
+	// all. The query server sizes a file it streams by its format instead.
 	DefaultMaxExportRows = 100_000
 
 	// DefaultSampleLimit is how many rows column inference reads.
@@ -44,7 +45,9 @@ type RowLimits struct {
 	// MaxPageSize is the largest page a caller may ask this profile for.
 	MaxPageSize int `json:"maxPageSize,omitempty" yaml:"maxPageSize,omitempty"`
 
-	// MaxExportRows is where an all-row export of this profile stops.
+	// MaxExportRows is where an all-row export of this profile stops. Unset, a
+	// file stops where its format, the width of its rows and the memory free
+	// leave no room for more.
 	MaxExportRows int `json:"maxExportRows,omitempty" yaml:"maxExportRows,omitempty"`
 }
 

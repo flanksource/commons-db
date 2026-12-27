@@ -14,6 +14,7 @@ import (
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
+	"github.com/flanksource/commons-db/query/schema"
 )
 
 const (
@@ -62,6 +63,7 @@ type connectionDashboardItem struct {
 	Name             string             `json:"name"`
 	Namespace        string             `json:"namespace"`
 	Type             string             `json:"type"`
+	Icon             string             `json:"icon,omitempty"`
 	Source           string             `json:"source,omitempty"`
 	Layer            string             `json:"layer,omitempty"`
 	Endpoint         *dashboardEndpoint `json:"endpoint,omitempty"`
@@ -185,7 +187,7 @@ func dashboardItems(connections []*models.Connection, usage map[string]int) []co
 	for index, connection := range connections {
 		items[index] = connectionDashboardItem{
 			ID: connection.ID.String(), Name: connection.Name, Namespace: connection.Namespace,
-			Type: connection.Type, Source: connection.Source, Layer: connectionLayer(connection), Endpoint: dashboardEndpointFor(connection),
+			Type: connection.Type, Icon: schema.ConnectionTypeIcon(connection.Type), Source: connection.Source, Layer: connectionLayer(connection), Endpoint: dashboardEndpointFor(connection),
 			SecretCount:      dashboardSecretCount(connection),
 			InlineCredential: hasInlineConnectionCredential(connection.URL),
 			InsecureTLS:      connection.InsecureTLS,

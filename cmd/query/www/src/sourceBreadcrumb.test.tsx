@@ -16,7 +16,7 @@ vi.mock("@flanksource/clicky-ui", async (importOriginal) => ({
 
 let root: Root;
 let container: HTMLDivElement;
-afterEach(async () => { await act(async () => root?.unmount()); container?.remove(); vi.unstubAllGlobals(); window.history.replaceState(null, "", "/"); });
+afterEach(async () => { await act(async () => root?.unmount()); container?.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); window.history.replaceState(null, "", "/"); });
 
 it("holds the host, the tool and the open trace's title, leading back to the search", async () => {
   window.history.replaceState(null, "", "/sources/search/traces?tab=traces&minSpans=2");
@@ -25,6 +25,9 @@ it("holds the host, the tool and the open trace's title, leading back to the sea
     summary, spans: [{ traceId: summary.traceId, spanId: "root", operation: summary.operation, service: "checkout", startedAt: summary.startedAt, durationMs: 100, status: "ok" }], missingParents: [],
   } : { traces: [summary], total: 1, services: ["checkout"], attributes: [], rootOperations: [{ operation: summary.operation, count: 1, p50Ms: 100, p95Ms: 100 }] })))));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  // The results list renders the rows its height has room for, and jsdom has no layout.
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
   // The waterfall scrolls to the selected span through CSS.escape, which jsdom lacks.
   vi.stubGlobal("CSS", { escape: (value: string) => value });
   container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
@@ -38,7 +41,10 @@ it("holds the host, the tool and the open trace's title, leading back to the sea
   const nav = () => container.querySelector<HTMLElement>("nav[aria-label=Breadcrumb]")!;
   const crumbLink = () => Array.from(nav().querySelectorAll("a")).find((link) => link.textContent === "Traces");
 
-  expect({ parent: nav().dataset.parent, text: nav().textContent, link: crumbLink() }).toEqual({ parent: "/sources", text: "db.acme.test, prodTracesuat-a", link: undefined });
+  expect({ parent: nav().dataset.parent, text: nav().textContent, link: crumbLink() }).toEqual({ parent: "/sources", text: "db.acme.test, prodTracesOpenuat-a", link: undefined });
+
+  expect(container.querySelectorAll("[aria-label='Trace ID']")).toHaveLength(1);
+  expect(nav().querySelector("[aria-label='Trace ID']")).not.toBeNull();
 
   await vi.waitFor(() => expect(container.querySelector("tbody a")).not.toBeNull());
   await act(async () => { container.querySelector<HTMLAnchorElement>("tbody a")!.click(); });

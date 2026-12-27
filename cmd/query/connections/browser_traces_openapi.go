@@ -25,5 +25,8 @@ func addBrowserTracePaths(spec *rpc.OpenAPISpec) {
 			params = append(params, tracequery.ExportParameter(), rpc.OpenAPIParameter{Name: "traceId", In: "path", Required: true, Schema: &rpc.OpenAPISchema{Type: "string"}})
 		}
 		spec.Paths["/api/v1/connection/{id}/browser/traces"+suffix] = rpc.OpenAPIPath{"get": {Summary: "Search or inspect OpenSearch traces", Tags: []string{"Connections"}, Parameters: params, Responses: map[string]rpc.OpenAPIResponse{"200": response, "400": {Description: "Invalid trace query or unavailable source"}, "404": {Description: "Connection or trace not found"}}}}
+		if suffix == "" {
+			spec.Paths["/api/v1/connection/{id}/browser/traces"]["post"] = tracequery.LoadedExportOperation("Connections", params[0])
+		}
 	}
 }

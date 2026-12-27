@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -38,6 +39,16 @@ type RawClientMixin interface {
 
 func (t *Searcher) GetRawClient() *opensearch.Client {
 	return t.client
+}
+
+// Address is the cluster's URL without the credentials it may carry.
+func (t *Searcher) Address() string {
+	address, err := url.Parse(t.config.Address)
+	if err != nil {
+		return ""
+	}
+	address.User, address.RawQuery = nil, ""
+	return address.String()
 }
 
 func (t *Searcher) InspectionKey() string {
@@ -170,7 +181,8 @@ func (t *Searcher) SearchRaw(ctx context.Context, q Request) (Response, error) {
 	})
 }
 
-// OpenScroll starts a scroll-backed snapshot read.
+// OpenScroll starts a scroll-backed snapshot read, or returns a
+// *SnapshotRefusedError.
 func (t *Searcher) OpenScroll(ctx context.Context, request ScrollRequest) (Response, error) {
 	if request.Index == "" {
 		return Response{}, ctx.Oops().Errorf("index is empty")
@@ -182,7 +194,7 @@ func (t *Searcher) OpenScroll(ctx context.Context, request ScrollRequest) (Respo
 	if request.KeepAlive <= 0 {
 		request.KeepAlive = DefaultScrollKeepAlive
 	}
-	return RetryTooManyRequests(ctx, func() (Response, error) {
+	response, err := RetryTooManyRequests(ctx, func() (Response, error) {
 		options := []func(*opensearchapi.SearchRequest){
 			t.client.Search.WithContext(ctx),
 			t.client.Search.WithIndex(request.Index),
@@ -199,6 +211,14 @@ func (t *Searcher) OpenScroll(ctx context.Context, request ScrollRequest) (Respo
 		}
 		return t.decodeSearchResponse(ctx, "open scroll", request.Index, res)
 	})
+	if err != nil {
+		return Response{}, snapshotRefusal("open scroll", err)
+	}
+	if response.Shards.Failed > 0 {
+		refused := &SnapshotRefusedError{Operation: "open scroll", Shards: response.Shards}
+		return Response{}, refusePartial(ctx, refused, func(ctx context.Context) error { return t.ClearScroll(ctx, response.ScrollID) })
+	}
+	return response, nil
 }
 
 // ScrollNext continues a scroll-backed snapshot read.
@@ -281,7 +301,8 @@ var DefaultFieldMappingConfig = logs.FieldMappingConfig{
 	Severity:  []string{"log"},
 }
 
-// OpenPIT opens a point-in-time over index and returns its id.
+// OpenPIT opens a point-in-time over index and returns its id, or a
+// *SnapshotRefusedError.
 //
 // A PIT is what makes a walk a walk rather than a series of unrelated searches:
 // every page reads the same frozen view, so a document written or merged
@@ -294,22 +315,34 @@ func (t *Searcher) OpenPIT(ctx context.Context, index string, keepAlive time.Dur
 	if keepAlive <= 0 {
 		keepAlive = DefaultPITKeepAlive
 	}
-	res, created, err := t.client.PointInTime.Create(
+	res, _, err := t.client.PointInTime.Create(
 		t.client.PointInTime.Create.WithContext(ctx),
 		t.client.PointInTime.Create.WithIndex(index),
 		t.client.PointInTime.Create.WithKeepAlive(keepAlive),
+		// Without a filter the client reads the body itself, a refusal's
+		// included, and the reason for it is lost.
+		t.client.PointInTime.Create.WithFilterPath("pit_id", "_shards", "error", "status"),
 	)
 	if err != nil {
 		return "", ctx.Oops().Wrapf(err, "error opening point-in-time")
 	}
-	if res != nil {
-		defer func() { _ = res.Body.Close() }()
-		if res.IsError() {
-			return "", t.readError("open point-in-time", res)
-		}
+	defer func() { _ = res.Body.Close() }()
+	if res.IsError() {
+		return "", snapshotRefusal("open point-in-time", t.readError("open point-in-time", res))
 	}
-	if created == nil || created.PitID == "" {
+	var created struct {
+		PitID  string     `json:"pit_id"`
+		Shards ShardsInfo `json:"_shards"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&created); err != nil {
+		return "", ctx.Oops().Wrapf(err, "error parsing open point-in-time response")
+	}
+	if created.PitID == "" {
 		return "", ctx.Oops().Errorf("opensearch returned an empty point-in-time id")
+	}
+	if created.Shards.Failed > 0 {
+		refused := &SnapshotRefusedError{Operation: "open point-in-time", Shards: created.Shards}
+		return "", refusePartial(ctx, refused, func(ctx context.Context) error { return t.ClosePIT(ctx, created.PitID) })
 	}
 	return created.PitID, nil
 }

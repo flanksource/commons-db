@@ -124,6 +124,7 @@ func (s *Service) Handler(prefix string, next http.Handler) (http.Handler, error
 //
 //	POST {prefix}/profile/{name}/sessions        start (?interval samples, ?follow tails)
 //	POST {prefix}/connection/{id}/trace/sessions start a connection trace
+//	GET  {prefix}/connection/{id}/trace/sessions the JSON schema of that start's body
 //	GET  {prefix}/traces/kinds                   the trace plugin kinds served
 //	POST {prefix}/traces/{kind}/sessions         start a trace plugin capture
 //	GET  {prefix}/traces/{kind}/export           download a window (?stream, ?afterSeq, ?toSeq, ?format)
@@ -182,6 +183,9 @@ func (h *sessionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case post && len(parts) == 4 && parts[0] == "connection" && parts[2] == "trace" && parts[3] == "sessions":
 		h.startConnectionTrace(w, r, parts[1])
+	case get && len(parts) == 4 && parts[0] == "connection" && parts[2] == "trace" && parts[3] == "sessions":
+		w.Header().Set("Content-Type", "application/schema+json")
+		_ = json.NewEncoder(w).Encode(connectionTraceSchema())
 	case post && len(parts) == 3 && parts[0] == "profile" && parts[2] == "sessions":
 		h.start(w, r, parts[1])
 	case h.traces != nil && get && len(parts) == 2 && parts[0] == "traces" && parts[1] == "kinds":

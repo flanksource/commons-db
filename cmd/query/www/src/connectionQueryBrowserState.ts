@@ -1,4 +1,5 @@
 import type {
+  QueryBrowserExport,
   QueryBrowserRequest,
   QueryBrowserResult,
 } from "@flanksource/clicky-ui";
@@ -9,8 +10,10 @@ import {
   type BrowserDescriptor,
   type EsSearch,
 } from "@flanksource/clicky-ui/profiles";
-import { useCallback, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { makeBrowserFilterLookup } from "./browserFilterValues";
+import { downloadExport } from "./connectionQueryExport";
+import type { QueryStart } from "./connectionQueryStart";
 import type { SQLCatalog } from "./sqlCatalogNavigator";
 
 export type QuerySelection = {
@@ -57,22 +60,26 @@ function useBrowserInspection({
 }
 
 function useBrowserExecute(baseUrl: string, sqlDatabase: string | undefined) {
-  return useCallback(
-    (request: QueryBrowserRequest) =>
-      fetchJSON<QueryBrowserResult>(`${baseUrl}/query`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...request,
-          options: mergeProviderOptions({
-            layers: [request.options],
-            database: sqlDatabase,
-            keepTargetKind: true,
-          }),
-        }),
+  return useMemo(() => {
+    const onDatabase = <T extends QueryBrowserRequest>(request: T): T => ({
+      ...request,
+      options: mergeProviderOptions({
+        layers: [request.options],
+        database: sqlDatabase,
+        keepTargetKind: true,
       }),
-    [baseUrl, sqlDatabase],
-  );
+    });
+    return {
+      execute: (request: QueryBrowserRequest) =>
+        fetchJSON<QueryBrowserResult>(`${baseUrl}/query`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(onDatabase(request)),
+        }),
+      onExport: ((request, onProgress) =>
+        downloadExport(`${baseUrl}/export`, onDatabase(request), onProgress)) satisfies QueryBrowserExport,
+    };
+  }, [baseUrl, sqlDatabase]);
 }
 
 /** Everything the SQL and generic query workspaces share for one connection. */
@@ -80,14 +87,16 @@ export function useConnectionQueryState({
   id,
   baseUrl,
   descriptor,
+  start = {},
 }: {
   id: string;
   baseUrl: string;
   descriptor: BrowserDescriptor;
+  start?: QueryStart;
 }) {
-  const [selection, setSelection] = useState<QuerySelection>({});
+  const [selection, setSelection] = useState<QuerySelection>({ query: start.query, options: start.options });
   const [liveOptions, setLiveOptions] = useState<Record<string, unknown>>({});
-  const [selectedDatabase, setSelectedDatabase] = useState("");
+  const [selectedDatabase, setSelectedDatabase] = useState(start.database ?? "");
   const [runToken, setRunToken] = useState<number>();
   // Exploration is not saved anywhere, so the specification lives here for as
   // long as the browser is open. "Build profile" carries the options forward.
@@ -119,7 +128,8 @@ export function useConnectionQueryState({
   // SQLite's "snapshot" name is a display label, not a database override.
   const sqlDatabase =
     sqlCatalog?.driver === "sqlite" ? "" : inspection.sqlDatabase;
-  const execute = useBrowserExecute(baseUrl, sqlDatabase);
+  // The catalog confirms the database, and a run may not wait for it.
+  const { execute, onExport } = useBrowserExecute(baseUrl, sqlDatabase || selectedDatabase);
   return {
     selection,
     setSelection,
@@ -136,6 +146,7 @@ export function useConnectionQueryState({
     lookupFilterValues,
     sqlCatalog,
     execute,
+    onExport,
   };
 }
 

@@ -25,24 +25,26 @@ type Span = span.Span
 // Request searches for traces with a span that meets the services, operations,
 // statuses, attributes and durations here all at once, and one for each of And.
 type Request struct {
-	Source      string         `json:"source" clicky:"title=Source,required"`
-	Run         string         `json:"run,omitempty" clicky:"title=Run,desc=Optional recorded run ID"`
-	Index       string         `json:"index,omitempty" clicky:"title=Index,desc=OpenSearch index pattern (default otel-traces-*)"`
-	Format      DocumentFormat `json:"format,omitempty" clicky:"title=Document format"`
-	Services    Modes          `json:"services,omitempty" clicky:"title=Services,desc=The span's service: each included or excluded"`
-	Operations  Modes          `json:"operations,omitempty" clicky:"title=Operations,desc=The span's operation: each included or excluded"`
-	Statuses    Modes          `json:"statuses,omitempty" clicky:"title=Statuses,desc=error or ok: each included or excluded"`
-	Attributes  Modes          `json:"attributes,omitempty" clicky:"title=Attributes,desc=Span or resource attributes: key, key=value or a value with * wildcards, each included or excluded"`
-	And         []SpanFilter   `json:"and,omitempty" clicky:"title=And another span,desc=More filters, each met by a span of the trace: the same one as the others or another"`
-	MinSpans    int            `json:"minSpans,omitempty" clicky:"title=Minimum spans,desc=Traces of at least this many spans"`
-	TraceID     string         `json:"traceId,omitempty" clicky:"title=Trace ID"`
-	Lookback    string         `json:"lookback,omitempty" clicky:"title=Lookback,desc=Duration such as 15m or 24h; used when From is empty"`
-	From        string         `json:"from,omitempty" clicky:"title=From,desc=Inclusive RFC3339 timestamp"`
-	Until       string         `json:"until,omitempty" clicky:"title=Until,desc=Exclusive RFC3339 timestamp"`
-	MinDuration string         `json:"minDuration,omitempty" clicky:"title=Minimum span duration,desc=Duration such as 100ms or 2s"`
-	MaxDuration string         `json:"maxDuration,omitempty" clicky:"title=Maximum span duration,desc=Duration such as 100ms or 2s"`
-	Limit       int            `json:"limit,omitempty" clicky:"title=Trace limit,desc=Maximum traces (1 to 1000); spans of a trace stay together"`
-	Offset      int            `json:"offset,omitempty" clicky:"title=Trace offset,desc=Matching traces to skip, newest first, before the limit applies"`
+	all               bool
+	Source            string         `json:"source" clicky:"title=Source,required"`
+	Run               string         `json:"run,omitempty" clicky:"title=Run,desc=Optional recorded run ID"`
+	Index             string         `json:"index,omitempty" clicky:"title=Index,desc=OpenSearch index pattern (default otel-traces-*)"`
+	Format            DocumentFormat `json:"format,omitempty" clicky:"title=Document format"`
+	Services          Modes          `json:"services,omitempty" clicky:"title=Services,desc=The span's service: each included or excluded"`
+	Operations        Modes          `json:"operations,omitempty" clicky:"title=Operations,desc=The span's operation: each included or excluded"`
+	Statuses          Modes          `json:"statuses,omitempty" clicky:"title=Statuses,desc=error or ok: each included or excluded"`
+	Attributes        Modes          `json:"attributes,omitempty" clicky:"title=Attributes,desc=Span or resource attributes: key, key=value or a value with * wildcards, each included or excluded"`
+	And               []SpanFilter   `json:"and,omitempty" clicky:"title=And another span,desc=More filters, each met by a span of the trace: the same one as the others or another"`
+	MinSpans          int            `json:"minSpans,omitempty" clicky:"title=Minimum spans,desc=Traces of at least this many spans"`
+	TraceID           string         `json:"traceId,omitempty" clicky:"title=Trace ID"`
+	Lookback          string         `json:"lookback,omitempty" clicky:"title=Lookback,desc=Duration such as 15m or 24h; used when From is empty"`
+	From              string         `json:"from,omitempty" clicky:"title=From,desc=Inclusive RFC3339 timestamp"`
+	Until             string         `json:"until,omitempty" clicky:"title=Until,desc=Exclusive RFC3339 timestamp"`
+	MinDuration       string         `json:"minDuration,omitempty" clicky:"title=Minimum span duration,desc=Duration such as 100ms or 2s"`
+	MaxDuration       string         `json:"maxDuration,omitempty" clicky:"title=Maximum span duration,desc=Duration such as 100ms or 2s"`
+	Limit             int            `json:"limit,omitempty" clicky:"title=Batch size,desc=Traces per batch (1 to 1000); spans of a trace stay together"`
+	ContinuationToken string         `json:"continuationToken,omitempty" clicky:"title=Continuation token,desc=Opaque nextToken returned by the previous trace search"`
+	AsOf              string         `json:"asOf,omitempty" clicky:"title=As of,desc=Anchor the relative time window to this snapshot time"`
 }
 
 type Source struct {
@@ -69,30 +71,22 @@ type Summary struct {
 	ProcessTags map[string]string `json:"processTags,omitempty"`
 }
 type SearchResult struct {
-	Traces []Summary `json:"traces"`
-	Total  int       `json:"total"`
+	NextToken string    `json:"nextToken,omitempty"`
+	Traces    []Summary `json:"traces"`
+	Total     int       `json:"total"`
 	// TotalIsMinimum is set when at least Total traces match, as the search
 	// stopped once its page was full.
 	TotalIsMinimum bool `json:"totalIsMinimum,omitempty"`
-	// Truncated is set when the search left out traces the page asked for.
-	Truncated *Truncation `json:"truncated,omitempty"`
-}
-
-// Truncation is how far a search got.
-type Truncation struct {
-	// SpanLimit is the most spans read for one search, zero when it stopped
-	// before reading any.
-	SpanLimit int `json:"spanLimit"`
-	// CheckedTraces of CandidateTraces, newest first, were read or checked. The
-	// two are equal when there are more candidates than could be counted.
-	CheckedTraces   int `json:"checkedTraces"`
-	CandidateTraces int `json:"candidateTraces"`
+	// AsOf is when the search was made. Exports use the same time window.
+	AsOf string `json:"asOf"`
 }
 
 type Detail struct {
 	Summary        Summary  `json:"summary"`
 	Spans          []Span   `json:"spans"`
 	MissingParents []string `json:"missingParents"`
+	// origin is where the spans were read, for the "ai" export.
+	origin *origin
 }
 
 // Service searches the spans of a profile, of an OpenSearch or opentelemetry

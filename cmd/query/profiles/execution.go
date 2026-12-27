@@ -21,6 +21,7 @@ import (
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/profilestore"
+	"github.com/google/uuid"
 )
 
 // maxPDFRows is a format ceiling, not a paging one: a PDF stops being readable
@@ -40,7 +41,12 @@ type execHandler struct {
 	// prepare runs before the rows are read; nil when the service has no
 	// BeforeExecute hook.
 	prepare profilestore.BeforeExecuteFunc
+	exports ExportDownloads[struct{}]
 }
+
+// ExportIDParam names a download by an id of the page's choosing, whose
+// progress is then at {prefix}/profile-export/{id}.
+const ExportIDParam = "__export"
 
 var registerExportFormats = sync.OnceFunc(func() {
 	excel.Use()
@@ -59,11 +65,22 @@ func (h *execHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if r.Method == http.MethodGet {
+	if r.Method == http.MethodGet || r.Method == http.MethodPost {
 		if name, tail, ok := h.tracesPath(r.URL.EscapedPath()); ok {
 			h.serveTraces(w, r, name, tail)
 			return
 		}
+	}
+	if id, ok := strings.CutPrefix(r.URL.Path, h.prefix+"/profile-export/"); ok && r.Method == http.MethodGet {
+		// The page may ask before its download arrives, or has got this far.
+		status, known := h.exports.Status(id, "")
+		if !known {
+			status.State = ExportWaiting
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(status)
+		return
 	}
 	// HEAD answers the same question as GET and is how a caller reads the paging
 	// headers — the total above all — without paying for the rows. The body is
@@ -74,7 +91,11 @@ func (h *execHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodHead {
 				w = headResponseWriter{w}
 			}
-			h.execute(w, r, name)
+			if id := r.URL.Query().Get(ExportIDParam); id != "" && r.Method == http.MethodGet {
+				h.executeTracked(w, r, name, id)
+				return
+			}
+			h.execute(w, r, name, nil)
 			return
 		}
 	}
@@ -83,7 +104,7 @@ func (h *execHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// rather than swallowed here.
 	if r.Method == http.MethodPost {
 		if name, ok := h.profileName(r.URL.EscapedPath()); ok && name != sampleProfileName {
-			h.execute(w, r, name)
+			h.execute(w, r, name, nil)
 			return
 		}
 	}
@@ -228,6 +249,12 @@ func (h *execHandler) resolveExecution(w http.ResponseWriter, r *http.Request, n
 		return executionRequest{}, false
 	}
 	export.maxRows = p.RowLimits().MaxExportRows
+	// A ceiling the profile sets is its author's to answer for. A PDF is metered
+	// where it is rendered, since it is refused rather than cut.
+	if export.scope == "all" && export.format != "pdf" && !p.SetsExportRows() {
+		export.meter = newExportMeter(export.format, currentExportBudget())
+		export.maxRows = export.meter.MaxRows()
+	}
 	return executionRequest{profile: p, params: params, export: export}, true
 }
 
@@ -269,7 +296,30 @@ func liftTimings(execCtx stdcontext.Context, r *http.Request) {
 	}
 }
 
-func (h *execHandler) execute(w http.ResponseWriter, r *http.Request, name string) {
+// executeTracked is execute for a download whose page follows its progress.
+func (h *execHandler) executeTracked(w http.ResponseWriter, r *http.Request, name, id string) {
+	if _, err := uuid.Parse(id); err != nil {
+		writeExecError(w, http.StatusBadRequest, "invalid_export_id", err)
+		return
+	}
+	if err := h.exports.Add(id, "", struct{}{}); err != nil {
+		writeExecError(w, http.StatusConflict, "export_not_started", err)
+		return
+	}
+	_, track, ok := h.exports.Claim(id, "")
+	if !ok {
+		writeExecError(w, http.StatusConflict, "export_not_started", errors.New("this export was already started"))
+		return
+	}
+	defer track.Close()
+	sent := &SentWriter{ResponseWriter: w}
+	h.execute(sent, r, name, track)
+	if reason, refused := sent.refusal(); refused {
+		track.Fail(reason)
+	}
+}
+
+func (h *execHandler) execute(w http.ResponseWriter, r *http.Request, name string, track *ExportTrack) {
 	// Before anything that can fail: every error below is one a browser has to
 	// be able to read to act on.
 	setCORSHeaders(w)
@@ -313,6 +363,9 @@ func (h *execHandler) execute(w http.ResponseWriter, r *http.Request, name strin
 
 	response, err := exportRows(execCtx, p, params, export)
 	liftTimings(execCtx, r)
+	if response.maxRows > 0 {
+		export.maxRows = response.maxRows
+	}
 	if err != nil {
 		// A stale cursor is the caller's to fix by starting the walk again, so
 		// it is a 400 rather than a 500 — and it says which input moved.
@@ -361,14 +414,18 @@ func (h *execHandler) execute(w http.ResponseWriter, r *http.Request, name strin
 		columns = query.ExcelColumns(columns)
 	}
 	clickyRows := newProfileClickyRows(rows, columns, response.ceiling)
-	opts := formatters.StreamOptions{Format: export.format}
+	clickyRows.track = track
+	opts := formatters.StreamOptions{Format: export.format, FlushEvery: flushRows}
+	if response.mode == "streaming" {
+		clickyRows.meter = export.meter
+	}
 	if export.format == "pdf" {
+		clickyRows.meter, clickyRows.refusing = newExportMeter("pdf", currentExportBudget()), true
 		opts.MaxRows = maxPDFRows
 		// A PDF's ceiling is its own and lower than the profile's, so the profile's
-		// is not the number to report. Overshooting it is refused below rather
-		// than truncated: a PDF that silently drops four fifths of its rows looks
+		// is not the number to report. Overshooting it is refused rather than
+		// truncated: a PDF that silently drops four fifths of its rows looks
 		// exactly like a complete one.
-		export.maxRows = maxPDFRows
 		var output bytes.Buffer
 		if _, err := formatters.WriteTableStream(r.Context(), &output, clickyRows, opts); err != nil {
 			writeExecError(w, http.StatusUnprocessableEntity, "render_failed", err)
@@ -378,18 +435,27 @@ func (h *execHandler) execute(w http.ResponseWriter, r *http.Request, name strin
 		// written and belongs in the headers rather than a trailer.
 		response.truncated = response.truncated || clickyRows.overflowed
 		response.ceiling = 0
+		export.maxRows = clickyRows.meter.Estimate()
 		setExportHeaders(w, r, p.Name, export, response)
 		_, _ = w.Write(output.Bytes())
+		track.Done(export.scope == "all" && response.truncated)
 		return
 	}
 
 	setExportHeaders(w, r, p.Name, export, response)
-	if _, err := formatters.WriteTableStream(r.Context(), w, clickyRows, opts); err != nil {
-		// Headers may already be committed for a true stream; cancellation and
-		// backend cursor errors therefore terminate the response at that point.
+	sent := &SentWriter{ResponseWriter: w}
+	if _, err := formatters.WriteTableStream(r.Context(), sent, clickyRows, opts); err != nil {
+		if !sent.Started {
+			w.Header().Del("Content-Disposition")
+			w.Header().Del("Trailer")
+			writeExecError(w, http.StatusUnprocessableEntity, "query_failed", err)
+			return
+		}
 		execCtx.Warnf("profile %q export failed after streaming began: %v", p.Name, err)
-		return
+		track.Fail(ExportFailure(r, err))
+		panic(http.ErrAbortHandler)
 	}
+	track.Done(export.scope == "all" && (response.truncated || clickyRows.overflowed))
 	// Whether the ceiling bit is only knowable now, which is why it was
 	// declared as a trailer: an export that stopped short and said nothing is
 	// indistinguishable from one that finished.
@@ -597,7 +663,7 @@ func parseExportRequest(r *http.Request, profile query.Profile) (exportRequest, 
 // format, content-negotiation) rather than a profile filter param.
 func IsReservedParam(key string) bool {
 	switch key {
-	case "format", "scope", "page", "limit", "offset", "sort", "order", "filename", "_download", "args", "__schema", "__lookup", "__lookup_filter", "__lookup_q", ConnectionParam, devtools.LevelParam:
+	case "format", "scope", "page", "limit", "offset", "sort", "order", "filename", "_download", ExportIDParam, "args", "__schema", "__lookup", "__lookup_filter", "__lookup_q", ConnectionParam, devtools.LevelParam:
 		return true
 	default:
 		return false

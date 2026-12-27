@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,10 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flanksource/clicky/rpc"
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/tracing/sqlserver/xeprovider"
+	"github.com/flanksource/commons-db/tracing/sqlserver/xetrace"
 	"github.com/flanksource/commons-db/types"
 	"github.com/google/uuid"
 )
@@ -29,6 +32,8 @@ type connectionTraceInput struct {
 	Apps        []string `json:"apps"`
 	Hosts       []string `json:"hosts"`
 	Events      []string `json:"events"`
+	Types       []string `json:"types"`
+	Tables      []string `json:"tables"`
 	MinDuration string   `json:"minDuration"`
 	Duration    string   `json:"duration"`
 }
@@ -40,12 +45,55 @@ func (input connectionTraceInput) providerOptions(sessionName string) map[string
 	options := map[string]any{
 		"sessionName": sessionName,
 		"users":       input.Users, "apps": input.Apps, "hosts": input.Hosts,
-		"events": input.Events, "minDuration": input.MinDuration,
+		"events": input.Events, "types": input.Types, "tables": input.Tables, "minDuration": input.MinDuration,
 	}
 	if database := strings.TrimSpace(input.Database); database != "" {
 		options["databases"] = []string{database}
 	}
 	return options
+}
+
+const defaultTraceDuration = "5m"
+
+// connectionTraceSchema describes connectionTraceInput to the form that starts
+// a trace, in the order its properties are shown.
+func connectionTraceSchema() *rpc.OpenAPISchema {
+	schema := rpc.SchemaForStruct(connectionTraceInput{})
+	events := make([]any, len(xetrace.SupportedEvents))
+	for i, event := range xetrace.SupportedEvents {
+		events[i] = event
+	}
+	fields := []struct {
+		name, title, description string
+		set                      func(*rpc.OpenAPISchema)
+	}{
+		{"database", "Database", "The connection's own when none is chosen", func(p *rpc.OpenAPISchema) { p.Extensions = map[string]any{"x-options": "databases"} }},
+		{"minDuration", "Min duration", "Leave out statements faster than this", func(p *rpc.OpenAPISchema) {
+			p.Format, p.Extensions = "duration", map[string]any{"x-suggestions": []string{"10ms", "100ms", "500ms", "1s", "5s", "30s"}}
+		}},
+		{"events", "Events", "Which events to capture; statements, calls, batches and errors when none is chosen", func(p *rpc.OpenAPISchema) { p.Items.Enum = events }},
+		{"users", "Users", "Logins, with * as a wildcard", nil},
+		{"apps", "Applications", "Client application names, with * as a wildcard", nil},
+		{"hosts", "Hosts", "Client hosts, with * as a wildcard", nil},
+		{"types", "Statement types", "Kinds of statement to keep", func(p *rpc.OpenAPISchema) {
+			p.Items.Enum = []any{"SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "EXEC", "DML"}
+		}},
+		{"tables", "Tables", "Tables referenced, or a procedure's name, with * as a wildcard", nil},
+		{"duration", "Capture for", "How long the trace runs unless it is stopped", func(p *rpc.OpenAPISchema) {
+			p.Format, p.Default, p.Extensions = "duration", defaultTraceDuration, map[string]any{"x-suggestions": []string{"1m", "5m", "15m", "1h"}}
+		}},
+	}
+	order := make([]string, len(fields))
+	for i, field := range fields {
+		property := schema.Properties[field.name]
+		property.Title, property.Description = field.title, field.description
+		if field.set != nil {
+			field.set(property)
+		}
+		order[i] = field.name
+	}
+	schema.Extensions = map[string]any{"x-order": order}
+	return schema
 }
 
 // startConnectionTrace creates an ephemeral profile in the shared session
@@ -58,14 +106,10 @@ func (h *sessionHandler) startConnectionTrace(w http.ResponseWriter, r *http.Req
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	duration := 5 * time.Minute
-	if input.Duration != "" {
-		var err error
-		duration, err = time.ParseDuration(input.Duration)
-		if err != nil || duration <= 0 {
-			http.Error(w, "duration must be positive (for example 5m)", http.StatusBadRequest)
-			return
-		}
+	duration, err := time.ParseDuration(cmp.Or(input.Duration, defaultTraceDuration))
+	if err != nil || duration <= 0 {
+		http.Error(w, "duration must be positive (for example 5m)", http.StatusBadRequest)
+		return
 	}
 	reference, conn, ok := h.traceableConnection(w, r, id)
 	if !ok {

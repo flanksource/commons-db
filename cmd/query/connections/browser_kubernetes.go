@@ -1,6 +1,7 @@
 package connections
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,13 +12,13 @@ import (
 )
 
 func (h *connectionBrowserHandler) kubernetesCatalogClient(
-	r *http.Request,
+	ctx context.Context,
 	connection *models.Connection,
 ) (kubernetes.Interface, error) {
 	if connection.Type != models.ConnectionTypeKubernetes {
 		return nil, fmt.Errorf("connection type %q does not provide a Kubernetes catalog", connection.Type)
 	}
-	client, err := h.kubernetesClient(r.Context(), connection)
+	client, err := h.kubernetesClient(ctx, connection)
 	if err != nil {
 		return nil, err
 	}
@@ -32,7 +33,7 @@ func (h *connectionBrowserHandler) serveKubernetesNamespaces(
 	r *http.Request,
 	connection *models.Connection,
 ) {
-	client, err := h.kubernetesCatalogClient(r, connection)
+	client, err := h.kubernetesCatalogClient(r.Context(), connection)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
@@ -55,7 +56,7 @@ func (h *connectionBrowserHandler) serveKubernetesWorkloads(
 		http.Error(w, "namespace is required", http.StatusBadRequest)
 		return
 	}
-	client, err := h.kubernetesCatalogClient(r, connection)
+	client, err := h.kubernetesCatalogClient(r.Context(), connection)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return

@@ -356,9 +356,12 @@ var _ = Describe("k8s logs provider", func() {
 	var server *httptest.Server
 	var ctx dbcontext.Context
 	var logRequests []string
+	// containers are billing-1's; billing-2 has only app.
+	var containers []string
+	var statefulSets []any
 
 	BeforeEach(func() {
-		logRequests = nil
+		logRequests, containers, statefulSets = nil, []string{"app"}, []any{}
 		mux := http.NewServeMux()
 
 		mux.HandleFunc("/apis/apps/v1/deployments", func(w http.ResponseWriter, r *http.Request) {
@@ -371,17 +374,18 @@ var _ = Describe("k8s logs provider", func() {
 				}},
 			})
 		})
-		for _, resource := range []string{"statefulsets", "daemonsets"} {
-			mux.HandleFunc("/apis/apps/v1/"+resource, func(w http.ResponseWriter, r *http.Request) {
-				writeJSON(w, map[string]any{"apiVersion": "apps/v1", "items": []any{}})
-			})
-		}
+		mux.HandleFunc("/apis/apps/v1/statefulsets", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, map[string]any{"apiVersion": "apps/v1", "items": statefulSets})
+		})
+		mux.HandleFunc("/apis/apps/v1/daemonsets", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, map[string]any{"apiVersion": "apps/v1", "items": []any{}})
+		})
 
 		mux.HandleFunc("/api/v1/pods", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, map[string]any{
 				"apiVersion": "v1", "kind": "PodList",
 				"items": []any{
-					podJSON("billing-1", map[string]any{"app": "billing", "role": "worker"}, "app", "sidecar"),
+					podJSON("billing-1", map[string]any{"app": "billing", "role": "worker"}, containers...),
 					podJSON("billing-2", map[string]any{"app": "billing", "role": "canary"}, "app"),
 				},
 			})
@@ -391,7 +395,7 @@ var _ = Describe("k8s logs provider", func() {
 			writeJSON(w, map[string]any{
 				"apiVersion": "v1", "kind": "PodList",
 				"items": []any{
-					podJSON("billing-1", map[string]any{"app": "billing", "role": "worker"}, "app", "sidecar"),
+					podJSON("billing-1", map[string]any{"app": "billing", "role": "worker"}, containers...),
 					podJSON("billing-2", map[string]any{"app": "billing", "role": "canary"}, "app"),
 				},
 			})
@@ -442,7 +446,7 @@ var _ = Describe("k8s logs provider", func() {
 		Expect(rows[0]).To(HaveKeyWithValue("message", "settlement gateway rejected batch 88213"))
 		Expect(rows[0]).To(HaveKeyWithValue("namespace", "prod"))
 		Expect(rows[0]).To(HaveKeyWithValue("pod", "billing-1"))
-		// No container was asked for, so the kubelet served the pod's first —
+		// No container was asked for, so the kubelet served the pod's only one —
 		// the row names it rather than leaving the column blank.
 		Expect(rows[0]).To(HaveKeyWithValue("container", "app"))
 		// The pod's own labels ride along, so a profile can column them.
@@ -678,7 +682,35 @@ var _ = Describe("k8s logs provider", func() {
 		Expect(order.Pageable()).To(Succeed())
 	})
 
+	It("names each container of a pod that has several, as the API requires", func() {
+		containers = []string{"app", "sidecar"}
+		_, err := execute("kind=Deployment namespace=prod name=billing", map[string]any{})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(logRequests).To(ConsistOf(ContainSubstring("container=app"), ContainSubstring("container=sidecar"), ContainSubstring("billing-2")))
+	})
+
+	It("narrows and offers values by pod and container", func() {
+		containers = []string{"app", "sidecar"}
+		provider, err := query.GetProvider("k8s")
+		Expect(err).ToNot(HaveOccurred())
+		request := query.ProviderRequest{Connection: "connection://kube", Query: "kind=Deployment namespace=prod name=billing", Options: map[string]any{"start": fixtureLogStart}, Filters: []query.ColumnFilterValue{
+			{Key: "pod", Field: "pod", Kind: query.ColumnFilterKindTerms, Include: []string{"billing-1"}},
+		}}
+		offered := func(field string) []query.FilterOption {
+			options, _, err := provider.(query.FilterLookupProvider).LookupFilterValues(ctx, request, query.FilterValueSearch{Binding: query.ColumnFilterBinding{Key: field, Field: field, Kind: query.ColumnFilterKindTerms}})
+			Expect(err).ToNot(HaveOccurred())
+			return options
+		}
+		Expect(offered("container")).To(Equal([]query.FilterOption{{Value: "app", Count: 1}, {Value: "sidecar", Count: 1}}))
+
+		request.Filters = append(request.Filters, query.ColumnFilterValue{Key: "container", Field: "container", Kind: query.ColumnFilterKindTerms, Exclude: []string{"app"}})
+		_, err = provider.Execute(ctx, request)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(logRequests).To(HaveExactElements(And(ContainSubstring("billing-1"), ContainSubstring("container=sidecar"))))
+	})
+
 	It("reads only the containers asked for", func() {
+		containers = []string{"app", "sidecar"}
 		_, err := execute("kind=Deployment namespace=prod name=billing", map[string]any{
 			"containers": []any{"sidecar"},
 		})
@@ -893,19 +925,69 @@ var _ = Describe("k8s logs provider", func() {
 		))
 	})
 
-	It("marks a broad result truncated when the connection resource cap selects the first match", func() {
+	limitedProfile := func() (dbcontext.Context, query.Profile) {
 		limited := dbcontext.New().WithDB(connectionsDB(models.Connection{
 			ID: uuid.New(), Name: "limited-kube", Type: models.ConnectionTypeKubernetes,
 			Certificate: kubeconfigFor(server.URL),
 			Properties:  types.JSONStringMap{"max_resources": "1"},
 		}), nil)
-		result, err := query.Execute(limited, query.Profile{
+		return limited, query.Profile{
 			Name: "Limited pod logs",
 			Provider: query.ProviderConfig{
 				Type: "k8s", Connection: "connection://limited-kube",
 			},
 			Query: "kind=Pod namespace=prod",
-		}, map[string]any{"time": fixtureLogWindow})
+		}
+	}
+
+	DescribeTable("finds a workload past the connection resource cap", func(search string, limit int, expected []query.FilterOption, total int64) {
+		limited, profile := limitedProfile()
+		options, found, err := query.LookupFilterValues(limited, query.FilterValueLookupRequest{
+			Profile: profile, Key: "workload", Search: search, Limit: limit,
+		})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(options).To(Equal(expected))
+		Expect(found).To(Equal(&query.Total{Value: total, Exact: true}))
+	},
+		Entry("by name", "BILLING-2", 50, []query.FilterOption{{Value: "prod/Pod/billing-2", Count: 1}}, int64(1)),
+		Entry("counting those not listed", "", 1, []query.FilterOption{{Value: "prod/Pod/billing-1", Count: 1}}, int64(2)),
+	)
+
+	It("lists controllers ahead of pods when the lookup cannot list both", func() {
+		statefulSets = []any{map[string]any{
+			"metadata": map[string]any{"name": "ledger", "namespace": "prod", "uid": "uid-ledger"},
+			"spec":     map[string]any{"selector": map[string]any{"matchLabels": map[string]any{"app": "ledger"}}},
+		}}
+		options, _, err := query.LookupFilterValues(ctx, query.FilterValueLookupRequest{
+			Profile: k8sProfile("namespace=prod"), Key: "workload", Limit: 2,
+		})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(options).To(Equal([]query.FilterOption{
+			{Value: "prod/Deployment/billing", Count: 1}, {Value: "prod/StatefulSet/ledger", Count: 1},
+		}))
+	})
+
+	It("reads a picked pod the connection resource cap would leave out", func() {
+		limited, profile := limitedProfile()
+		picked := map[string]any{"time": fixtureLogWindow, "workload": "prod/Pod/billing-2"}
+		result, err := query.Execute(limited, profile, picked)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(result.Truncated).To(BeFalse())
+		Expect(result.Rows).To(HaveLen(2))
+		for _, row := range result.Rows {
+			Expect(row).To(HaveKeyWithValue("pod", "billing-2"))
+		}
+
+		containers, _, err := query.LookupFilterValues(limited, query.FilterValueLookupRequest{
+			Profile: profile, Input: picked, Key: "container", Limit: 50,
+		})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(containers).To(Equal([]query.FilterOption{{Value: "app", Count: 1}}))
+	})
+
+	It("marks a broad result truncated when the connection resource cap selects the first match", func() {
+		limited, profile := limitedProfile()
+		result, err := query.Execute(limited, profile, map[string]any{"time": fixtureLogWindow})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(result.Truncated).To(BeTrue())
 		Expect(result.Rows).To(HaveLen(2))

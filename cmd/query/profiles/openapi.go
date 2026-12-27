@@ -256,7 +256,7 @@ func addProfileToSpec(spec *rpc.OpenAPISpec, profile query.Profile) error {
 		parameters = append(parameters,
 			rpc.OpenAPIParameter{
 				Name: "limit", In: "query",
-				Description: fmt.Sprintf("Rows per page (maximum %d); export up to %d rows with scope=all", limits.MaxPageSize, limits.MaxExportRows),
+				Description: fmt.Sprintf("Rows per page (maximum %d); export every row with scope=all", limits.MaxPageSize),
 				Schema:      &rpc.OpenAPISchema{Type: "integer", Default: limits.PageSize},
 				Clicky:      &rpc.ClickyParameterMeta{Role: "limit"},
 			})
@@ -433,11 +433,14 @@ func ensureProfileFilterComponent(spec *rpc.OpenAPISpec, filter entity.FilterSpe
 	spec.Components.ClickyFilters[filter.Name] = filter
 }
 
+// undeclaredColumns stands in for the columns of a profile that declares none.
+const undeclaredColumns = 10
+
 func profileExportMeta(profile query.Profile) *rpc.ExportMeta {
 	meta := &rpc.ExportMeta{
 		Formats:       []string{"json", "ndjson", "csv", "yaml", "markdown", "html", "excel", "pdf"},
 		Scopes:        []string{"page"},
-		FormatMaxRows: map[string]int{"pdf": maxPDFRows},
+		FormatMaxRows: map[string]int{},
 	}
 	// Every provider can serve every row now — one without native paging is
 	// paged by slicing a buffered result. What differs is the cost, which is
@@ -447,6 +450,20 @@ func profileExportMeta(profile query.Profile) *rpc.ExportMeta {
 		meta.AllRowsMode = "streaming"
 	} else {
 		meta.AllRowsMode = "buffered"
+	}
+	columns := len(profile.Columns)
+	if columns == 0 {
+		columns = undeclaredColumns
+	}
+	for _, format := range meta.Formats {
+		limit := estimateExportRows(format, columns)
+		if format != "pdf" && (profile.SetsExportRows() || meta.AllRowsMode == "buffered") {
+			most := profile.RowLimits().MaxExportRows
+			if profile.SetsExportRows() || most < limit {
+				limit = most
+			}
+		}
+		meta.FormatMaxRows[format] = limit
 	}
 	return meta
 }

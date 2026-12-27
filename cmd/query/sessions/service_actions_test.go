@@ -2,8 +2,11 @@ package sessions
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,6 +63,24 @@ var _ = ginkgo.Describe("session actions", func() {
 		Expect(response.Code).To(Equal(http.StatusNotFound))
 		Expect(response.Body.String()).To(Equal(`connection "` + connection + `" not found` + "\n"))
 		Expect(h.callsFor(profile, ActionControl)).To(Equal(1))
+	})
+
+	ginkgo.It("describes every field a connection trace is started with", func() {
+		response := h.do(http.MethodGet, "/api/v1/connection/any/trace/sessions")
+		Expect(response.Code).To(Equal(http.StatusOK))
+		var schema struct {
+			Order      []string `json:"x-order"`
+			Properties map[string]struct {
+				Title   string
+				Default string
+				Items   struct{ Enum []string }
+			}
+		}
+		Expect(json.Unmarshal(response.Body.Bytes(), &schema)).To(Succeed())
+		Expect(schema.Order).To(ConsistOf(slices.Collect(maps.Keys(schema.Properties))))
+		Expect(schema.Properties).To(HaveEach(HaveField("Title", Not(BeEmpty()))))
+		Expect(schema.Properties["events"].Items.Enum).To(ContainElement("rpc_completed"))
+		Expect(schema.Properties["duration"].Default).To(Equal("5m"))
 	})
 
 	ginkgo.It("stops a live session under control authorization only", func() {

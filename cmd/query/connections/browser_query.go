@@ -6,6 +6,7 @@ package connections
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/flanksource/commons-db/cmd/query/devtools"
+	"github.com/flanksource/commons-db/cmd/query/profiles"
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
@@ -35,24 +37,9 @@ func (h *connectionBrowserHandler) serveQuery(w http.ResponseWriter, r *http.Req
 		http.Error(w, "decode browser query: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	// A structured OpenSearch search stands in for the query text: the builder
-	// sends the specification and lets the server compile it.
-	structured := (descriptor.Provider == "opensearch" || descriptor.Provider == "opentelemetry") && request.Options["search"] != nil
-	// k8s has no query language at all; jaeger's is optional.
-	queryless := descriptor.Provider == "jaeger" || descriptor.Provider == "k8s"
-	if strings.TrimSpace(request.Query) == "" && !queryless && !structured {
-		http.Error(w, "query is required", http.StatusBadRequest)
+	if err := request.prepare(descriptor); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-	for _, key := range []string{"url", "address", "type", "endpoint"} {
-		delete(request.Options, key)
-	}
-	if descriptor.Provider == "http" {
-		parsed, err := url.Parse(request.Query)
-		if err != nil || parsed.IsAbs() || parsed.Host != "" {
-			http.Error(w, "HTTP browser queries must be relative to the selected connection", http.StatusBadRequest)
-			return
-		}
 	}
 	// The console decides how much this query explains about itself, through the
 	// level it armed the request at. A `debug` flag in the body used to say the
@@ -66,6 +53,47 @@ func (h *connectionBrowserHandler) serveQuery(w http.ResponseWriter, r *http.Req
 		})
 	}
 
+	started := time.Now()
+	result, err := h.runQuery(r, conn, descriptor, request, recorder)
+	if err != nil {
+		writeBrowserQueryError(w, err, request.diagnostics, http.StatusUnprocessableEntity)
+		return
+	}
+	result.DurationMS = float64(time.Since(started).Microseconds()) / 1000
+	if result.Pagination != nil && len(result.Rows) > 0 {
+		result.ExportRows = profiles.EstimateExports(result.Rows)
+	}
+	result.Diagnostics = request.diagnostics.Snapshot()
+	writeJSON(w, result)
+}
+
+// prepare refuses a request no provider could run, and drops the options that
+// would point one away from its connection.
+func (r *browserQueryRequest) prepare(descriptor browserDescriptor) error {
+	// A structured OpenSearch search stands in for the query text: the builder
+	// sends the specification and lets the server compile it.
+	structured := (descriptor.Provider == "opensearch" || descriptor.Provider == "opentelemetry") && r.Options["search"] != nil
+	// k8s has no query language at all; jaeger's is optional.
+	queryless := descriptor.Provider == "jaeger" || descriptor.Provider == "k8s"
+	if strings.TrimSpace(r.Query) == "" && !queryless && !structured {
+		return errors.New("query is required")
+	}
+	for _, key := range []string{"url", "address", "type", "endpoint"} {
+		delete(r.Options, key)
+	}
+	if descriptor.Provider == "http" {
+		parsed, err := url.Parse(r.Query)
+		if err != nil || parsed.IsAbs() || parsed.Host != "" {
+			return errors.New("HTTP browser queries must be relative to the selected connection")
+		}
+	}
+	return nil
+}
+
+// runQuery runs request through its provider, filing the run with recorder.
+func (h *connectionBrowserHandler) runQuery(
+	r *http.Request, conn *models.Connection, descriptor browserDescriptor, request browserQueryRequest, recorder *query.Recorder,
+) (browserQueryResult, error) {
 	started := time.Now()
 	var result browserQueryResult
 	var err error
@@ -87,17 +115,10 @@ func (h *connectionBrowserHandler) serveQuery(w http.ResponseWriter, r *http.Req
 		queryContext := withBrowserConnection(h.ctx.Wrap(r.Context()), conn)
 		result, err = h.executeProvider(query.WithRecorder(queryContext, recorder), conn, descriptor, request)
 	}
-	elapsed := time.Since(started)
-	result.DurationMS = float64(elapsed.Microseconds()) / 1000
 	operation.Complete(query.OperationResult{
-		Diagnostics: request.diagnostics, Duration: elapsed, Rows: len(result.Rows), Err: err,
+		Diagnostics: request.diagnostics, Duration: time.Since(started), Rows: len(result.Rows), Err: err,
 	})
-	if err != nil {
-		writeBrowserQueryError(w, err, request.diagnostics, http.StatusUnprocessableEntity)
-		return
-	}
-	result.Diagnostics = request.diagnostics.Snapshot()
-	writeJSON(w, result)
+	return result, err
 }
 
 // executeProvider runs a query through its registered provider. A timeseries
@@ -173,7 +194,7 @@ func (h *connectionBrowserHandler) executeSQL(
 	if err := readOnlyStatementError(conn, statement); err != nil {
 		return browserQueryResult{}, err
 	}
-	pageRequest, err := request.Pagination.PageRequest()
+	pageRequest, err := request.pageRequest()
 	if err != nil {
 		return browserQueryResult{}, err
 	}
@@ -228,7 +249,7 @@ func (h *connectionBrowserHandler) executeSQL(
 	}
 
 	page, err := sqlite.ReadSQLPage(r.Context(), client, conn.Type, sqlite.SQLPageRequest{
-		Connection: conn.ID.String(), Query: statement, Filters: filters, Page: pageRequest, Diagnostics: request.diagnostics,
+		Connection: conn.ID.String(), Query: statement, Filters: filters, Page: pageRequest, Diagnostics: request.diagnostics, Each: request.each,
 	})
 	if err != nil {
 		return browserQueryResult{}, err

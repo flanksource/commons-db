@@ -1,9 +1,20 @@
+import { Button, FilterBar, StatusDot, type StatusDotStatus } from "@flanksource/clicky-ui";
 import { browserBaseUrl, useInspection } from "@flanksource/clicky-ui/profiles";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { emptyTraceFilters, type TraceFilters } from "./connectionTraceApi";
-import { TraceFilterFields } from "./connectionTraceFilters";
+import { errorMessage, fetchTraceSchema, type TraceFilters, type TraceState } from "./connectionTraceApi";
+import { traceFilters } from "./connectionTraceFilters";
 import { TraceTable } from "./connectionTraceTable";
 import { useTraceSession } from "./useTraceSession";
+
+const STATE_STATUS: Record<TraceState, StatusDotStatus> = {
+  idle: "neutral",
+  starting: "info",
+  running: "success",
+  stopping: "info",
+  stopped: "neutral",
+  error: "error",
+};
 
 /** Owns one SQL Server trace session and tears it down with its connection view. */
 export function ConnectionTrace({
@@ -13,9 +24,15 @@ export function ConnectionTrace({
   id: string;
   defaultDatabase?: string;
 }) {
-  const [filters, setFilters] = useState<TraceFilters>(() =>
-    emptyTraceFilters(defaultDatabase ?? ""),
+  const [filters, setFilters] = useState<TraceFilters>((): TraceFilters =>
+    defaultDatabase ? { database: defaultDatabase } : {},
   );
+  const schema = useQuery({
+    queryKey: ["trace-schema", id],
+    queryFn: () => fetchTraceSchema(id),
+    staleTime: Infinity,
+    retry: false,
+  });
   const inspection = useInspection({
     cacheKey: "connection-browser-inspection",
     id,
@@ -32,43 +49,44 @@ export function ConnectionTrace({
   const canStart = !busy && !hasActiveSession;
   const canStop = state === "starting" || hasActiveSession;
   return (
-    <div className="flex min-h-[32rem] flex-col gap-3 rounded-xl border bg-card p-4">
-      <div className="flex flex-wrap items-end gap-3">
-        <TraceFilterFields
-          filters={filters}
-          onChange={(change) => setFilters((current) => ({ ...current, ...change }))}
-          disabled={busy}
-          inspection={inspection}
-        />
-        <button
-          className="h-8 rounded-md bg-primary px-4 text-sm text-primary-foreground disabled:opacity-50"
-          disabled={!canStart}
-          onClick={() => void trace.start(filters)}
-        >
-          Start
-        </button>
-        <button
-          className="h-8 rounded-md border px-4 text-sm disabled:opacity-50"
-          disabled={!canStop}
-          onClick={() => void trace.stop()}
-        >
-          Stop
-        </button>
-        {state === "error" && hasActiveSession ? (
-          <button
-            className="h-8 rounded-md border px-4 text-sm"
-            onClick={trace.retryPolling}
-          >
-            Retry polling
-          </button>
-        ) : null}
-      </div>
-      <div className="flex items-center gap-2 text-sm">
-        <span className="font-medium capitalize">{state}</span>
-        {sessionID ? (
-          <span className="text-muted-foreground">Session {sessionID}</span>
-        ) : null}
-      </div>
+    <div className="flex h-full min-h-0 flex-col gap-3">
+      <FilterBar
+        overflowMode="wrap"
+        filters={
+          schema.data
+            ? traceFilters({
+                schema: schema.data,
+                filters,
+                onChange: (change) => setFilters((current) => ({ ...current, ...change })),
+                disabled: busy,
+                databases: inspection.databases,
+              })
+            : []
+        }
+        trailing={
+          <>
+            <StatusDot
+              status={STATE_STATUS[state]}
+              title={sessionID ? `Trace ${state}, session ${sessionID}` : `Trace ${state}`}
+            />
+            {state === "error" && hasActiveSession ? (
+              <Button size="sm" variant="outline" onClick={trace.retryPolling}>Retry polling</Button>
+            ) : null}
+            <Button size="sm" disabled={!canStart} onClick={() => void trace.start(filters)}>Start</Button>
+            <Button size="sm" variant="outline" disabled={!canStop} onClick={() => void trace.stop()}>Stop</Button>
+          </>
+        }
+      />
+      {schema.error ? (
+        <p role="alert" className="text-sm text-destructive">
+          Could not load the filters: {errorMessage(schema.error, "unknown error")}. Start still traces with the defaults.
+        </p>
+      ) : null}
+      {inspection.error ? (
+        <p role="alert" className="text-sm text-destructive">
+          Could not load databases. Type one, or keep the connection's default.
+        </p>
+      ) : null}
       {error ? (
         <div
           role="alert"

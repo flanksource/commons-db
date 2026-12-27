@@ -1,14 +1,17 @@
 package workload
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -17,6 +20,8 @@ var LogKinds = []string{"Pod", "Deployment", "StatefulSet", "DaemonSet"}
 type ListOptions struct {
 	Selector Selector
 	Limit    int
+	// Pods adds the pods the selected controllers run.
+	Pods bool
 }
 
 type ListResult struct {
@@ -26,18 +31,86 @@ type ListResult struct {
 }
 
 func List(ctx context.Context, client kubernetes.Interface, options ListOptions) (ListResult, error) {
-	resources, err := listResources(ctx, client)
+	all, err := listResources(ctx, client)
 	if err != nil {
 		return ListResult{}, err
 	}
-	resources = options.Selector.Filter(resources)
+	resources := options.Selector.Filter(all)
+	if options.Pods {
+		if resources, err = withPods(resources, all); err != nil {
+			return ListResult{}, err
+		}
+	}
 	sortResources(resources)
 	result := ListResult{Resources: resources, Total: len(resources)}
 	if options.Limit > 0 && len(result.Resources) > options.Limit {
+		// One stuck rollout can leave more pods than the limit, and would crowd
+		// out every workload that runs.
+		slices.SortStableFunc(result.Resources, func(left, right Resource) int {
+			return cmp.Compare(neverStartedRank(left), neverStartedRank(right))
+		})
 		result.Resources = result.Resources[:options.Limit]
 		result.Truncated = true
 	}
 	return result, nil
+}
+
+// withPods adds to selected the pods in all that its controllers run, each once.
+func withPods(selected, all []Resource) ([]Resource, error) {
+	listed := map[string]bool{}
+	podSelectors := map[string][]labels.Selector{}
+	for _, resource := range selected {
+		if resource.pod != nil {
+			listed[resourceID(resource.pod)] = true
+			continue
+		}
+		podSelector, err := labels.Parse(resource.podSelector)
+		if err != nil {
+			return nil, fmt.Errorf("pod selector of %s %s/%s: %w", resource.Kind, resource.Namespace, resource.Name, err)
+		}
+		if podSelector.Empty() {
+			return nil, fmt.Errorf("selected %s %s/%s has no pod selector", resource.Kind, resource.Namespace, resource.Name)
+		}
+		podSelectors[resource.Namespace] = append(podSelectors[resource.Namespace], podSelector)
+	}
+	for _, resource := range all {
+		if resource.pod == nil || listed[resourceID(resource.pod)] {
+			continue
+		}
+		if slices.ContainsFunc(podSelectors[resource.Namespace], func(podSelector labels.Selector) bool {
+			return podSelector.Matches(labels.Set(resource.Labels))
+		}) {
+			selected = append(selected, resource)
+		}
+	}
+	return selected, nil
+}
+
+func neverStartedRank(resource Resource) int {
+	if resource.pod == nil || len(resource.pod.Spec.Containers) == 0 {
+		return 0
+	}
+	for _, container := range resource.pod.Spec.Containers {
+		if _, waiting := WaitingToStart(*resource.pod, container.Name); !waiting {
+			return 0
+		}
+	}
+	return 1
+}
+
+// WaitingToStart is why a container that has never run is not running yet. Such
+// a container has written no log.
+func WaitingToStart(pod corev1.Pod, container string) (reason string, waiting bool) {
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name == container {
+			never := status.State.Waiting != nil && status.RestartCount == 0 && status.LastTerminationState.Terminated == nil
+			if !never {
+				return "", false
+			}
+			return status.State.Waiting.Reason, true
+		}
+	}
+	return "", false
 }
 
 func ResolvePods(
