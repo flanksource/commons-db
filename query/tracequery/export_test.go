@@ -3,9 +3,11 @@ package tracequery
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,6 +44,13 @@ var _ = Describe("exporting an opened trace", func() {
 		Entry("markdown", "markdown", "text/markdown; charset=utf-8", "md"),
 		Entry("html", "html", "text/html; charset=utf-8", "html"),
 	)
+
+	It("documents a response for each media type it downloads", func() {
+		content := DetailResponse("Trace result").Content
+		Expect(slices.Sorted(maps.Keys(content))).To(Equal([]string{"application/json", "application/pdf", "text/html", "text/markdown"}))
+		Expect(content["application/json"].Schema.Properties).To(HaveKey("spans"))
+		Expect(content["application/pdf"].Schema.Format).To(Equal("binary"))
+	})
 
 	It("lists spans under their parents, with each value once and on one table row", func() {
 		text := export("markdown").Body.String()

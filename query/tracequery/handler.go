@@ -27,7 +27,8 @@ const handlerTimeout = 30 * time.Second
 // Handler serves service's traces of source relative to where it is mounted
 // (behind http.StripPrefix): GET / searches with the query parameters
 // ParseRequest reads, and GET /{traceId} opens one trace, as a file with
-// ?__export=json|markdown|html|pdf. An Accept of
+// ?__export=json|markdown|html|pdf, a PDF only once the program has called Use
+// from clicky's formatters/pdf. An Accept of
 // application/schema+json returns the Request schema instead, and clicky's
 // ?__lookup=filters&__lookup_filter=<name> the values that filter offers.
 func Handler(service Service, source string) http.Handler {

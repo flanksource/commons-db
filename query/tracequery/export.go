@@ -44,7 +44,9 @@ func ExportParameter() rpc.OpenAPIParameter {
 	return rpc.OpenAPIParameter{Name: exportParam, In: "query", Description: "Download the trace as a file in this format", Schema: &rpc.OpenAPISchema{Type: "string", Enum: names}}
 }
 
-// Export renders the trace as a json, markdown, html or pdf document.
+// Export renders the trace as a json, markdown, html or pdf document. "pdf"
+// needs the program to have called Use from clicky's formatters/pdf, which this
+// package leaves to it.
 func (d Detail) Export(format string) (string, error) {
 	if format == "json" {
 		data, err := json.MarshalIndent(d, "", "  ")

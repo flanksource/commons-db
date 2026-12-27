@@ -127,7 +127,7 @@ function Explorer() {
     const traces = tracesProfileFor(surfaceKey, profiles, { source: profileSource, connections: connectionRows ?? [] });
     if (!traces) return undefined;
     return (traceId, timestamp) => {
-      const route = logTraceRoute(traces, traceId, timestamp, profiles);
+      const route = logTraceRoute(traces, traceId, timestamp, { profiles, connection: source ? profileSource : undefined });
       return {
         href: mountedRoute(route, mountPath),
         onClick: (event) => {

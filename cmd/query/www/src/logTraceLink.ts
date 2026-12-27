@@ -1,6 +1,7 @@
 import type { ProfileDocument } from "./reconcileModel";
 import { profileForSurface, profileSlug } from "./reconcileModel";
 import type { ConnectionRow } from "./connectionRowsQuery";
+import { CONNECTION_OVERRIDE_PARAM } from "./surfaceLockedValues";
 import { effectiveProfileConnection, effectiveProfileParams, resolveConnectionReference } from "./profileConnectionFilter";
 
 /** How far either side of a log line its trace is looked for. */
@@ -35,14 +36,18 @@ export function tracesProfileFor(
   );
 }
 
-/** The route that opens a trace in a traces profile, over the time around the line that named it. */
+/**
+ * The route that opens a trace in a traces profile, over the time around the line that named it, on
+ * `connection` when the line was read from one the page names rather than the profile's own.
+ */
 export function logTraceRoute(
   traces: ProfileDocument,
   traceId: string,
   timestamp: string,
-  profiles: readonly ProfileDocument[],
+  { profiles, connection }: { profiles: readonly ProfileDocument[]; connection?: string | undefined },
 ): string {
   const query = new URLSearchParams();
+  if (connection) query.set(CONNECTION_OVERRIDE_PARAM, connection);
   const at = new Date(timestamp).getTime();
   if (timestamp && !Number.isNaN(at)) {
     for (const { name, role, type } of effectiveProfileParams(traces, profiles)) {

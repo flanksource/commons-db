@@ -102,9 +102,14 @@ export function WorkspacesTree({
     ? (roots.flatMap((root) => children(root) ?? []).find((node) => node.key === selectedKey) ?? null)
     : null;
 
+  // Going back to a tool shows it, also under a host that was closed since.
+  useEffect(() => {
+    if (selectedConnection && selectedKey) setOpen((current) => new Set(current).add(selectedConnection));
+  }, [selectedConnection, selectedKey]);
+
   // A link straight to a tool opens a host that may be far down the list.
   const tree = useRef<HTMLDivElement>(null);
-  const shownKey = selected?.key;
+  const shownKey = selected && "workspace" in selected && isOpen(selected.workspace) ? selected.key : undefined;
   useEffect(() => {
     if (shownKey) tree.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [shownKey]);
