@@ -122,6 +122,7 @@ func (h *connectionBrowserHandler) writeExport(
 	}
 	header := w.Header()
 	header.Set("Content-Type", export.ContentType())
+	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Content-Disposition", "attachment; filename="+strconv.Quote(export.Filename("query-results")))
 	truncated, err = profiles.WriteRows(r.Context(), w, export)
 	return truncated || (request.Scope == exportAll && read.more), err

@@ -2,7 +2,6 @@ package tracequery
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +22,7 @@ var continuations = gocache.New(cursorTTL, time.Minute)
 type continuation struct {
 	mu        sync.Mutex
 	request   Request
-	owner     [sha256.Size]byte
+	owner     string
 	scan      *snapshot
 	position  position
 	remaining []Summary
@@ -41,7 +40,7 @@ func (s Service) resolveSnapshot(ctx context.Context, r Request) (*snapshot, err
 	return source.snapshot(r)
 }
 
-func (scan *snapshot) owner(ctx context.Context, r Request) ([sha256.Size]byte, error) {
+func (scan *snapshot) owner(ctx context.Context, r Request) (string, error) {
 	c := dbcontext.NewContext(ctx)
 	var scope []any
 	if scan != nil {
@@ -49,7 +48,7 @@ func (scan *snapshot) owner(ctx context.Context, r Request) ([sha256.Size]byte, 
 		scope = []any{scan.source.profile, scan.search.Index, scan.filters, scan.window}
 	}
 	key, err := json.Marshal([]any{c.Subject(), c.ConnectionCacheScope(), scope, r.Source, r.Run})
-	return sha256.Sum256(key), err
+	return string(key), err
 }
 
 func (s Service) begin(ctx context.Context, r Request) (SearchResult, error) {

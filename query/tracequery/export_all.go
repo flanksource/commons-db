@@ -113,7 +113,7 @@ func (s Service) exportAll(ctx context.Context, w http.ResponseWriter, r Request
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err = tx.ExecContext(ctx, "CREATE TABLE traces (started INTEGER, id TEXT, data BLOB, PRIMARY KEY(started DESC,id)) WITHOUT ROWID"); err != nil {
 		return err
 	}

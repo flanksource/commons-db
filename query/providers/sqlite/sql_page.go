@@ -206,7 +206,7 @@ func scanSQLPage(rows *sql.Rows, request SQLPageRequest) (result SQLPageResult, 
 		return SQLPageResult{}, fmt.Errorf("failed to prepare sql rows: %w", err)
 	}
 	columns := resultColumnNames(result.ColumnTypes)
-	result.Rows = make([]query.Row, 0, min(request.Page.Limit, query.DefaultMaxPageSize))
+	result.Rows = []query.Row{}
 	for scanner.Next() {
 		if result.Read == request.Page.Limit {
 			result.HasMore = true
