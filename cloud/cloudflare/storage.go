@@ -98,6 +98,17 @@ func (c *Client) PutSecret(ctx context.Context, storeID, name, value string) err
 	return c.do(ctx, http.MethodPost, c.secrets(storeID), []map[string]any{{"name": name, "value": value, "scopes": []string{"workers"}}}, nil)
 }
 
+// DeleteSecret deletes the secret of a name in a store. It is no error when there
+// is none. Cloudflare only accepts the deletion, so FindSecret can still have it for
+// a while.
+func (c *Client) DeleteSecret(ctx context.Context, storeID, name string) error {
+	there, err := c.FindSecret(ctx, storeID, name)
+	if err != nil || there == nil {
+		return err
+	}
+	return c.delete(ctx, c.secrets(storeID)+"/"+url.PathEscape(there.ID))
+}
+
 func (c *Client) secrets(storeID string) string {
 	return c.account + "/secrets_store/stores/" + url.PathEscape(storeID) + "/secrets"
 }
