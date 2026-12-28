@@ -241,7 +241,7 @@ type ConnectionOptions struct {
 	AllowedTypes []string
 	// SecretSources and URLSources are the value sources (clicky-ui's
 	// SecretValueSource: secret, configmap, helm, serviceaccount, onepassword,
-	// oidc, value) the form's credential and URL pickers offer, advertised as the
+	// oidc, connection, value) the form's credential and URL pickers offer, advertised as the
 	// root x-clicky-secret-sources and x-clicky-url-sources hints.
 	SecretSources []string
 	URLSources    []string

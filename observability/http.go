@@ -9,6 +9,8 @@ import (
 	"github.com/flanksource/commons/logger"
 	"github.com/flanksource/commons/logger/httpretty"
 	"github.com/flanksource/commons/properties"
+
+	"github.com/flanksource/commons-db/internal/secretheaders"
 )
 
 // observabilityContext is implemented by context types that drive per-feature
@@ -49,11 +51,12 @@ func ApplyHTTPObservability(ctx any, feature string, base netHTTP.RoundTripper, 
 // ApplyHTTPClientObservability attaches HAR capture and HTTP logging to a
 // commons HTTP client for the given feature. It returns a middleware suitable
 // for reuse on derived (e.g. token) clients, or nil when nothing was attached.
+// None of it sees the headers that the client's connection sets.
 func ApplyHTTPClientObservability(ctx any, feature string, client *commonsHTTP.Client, explicit *har.Collector) middlewares.Middleware {
 	if client == nil {
 		return nil
 	}
-	client.Use(trafficMiddleware(feature))
+	client.Use(secretheaders.Hide(trafficMiddleware(feature)))
 
 	var tokenTransport middlewares.Middleware
 	level := logger.Info
@@ -69,7 +72,7 @@ func ApplyHTTPClientObservability(ctx any, feature string, client *commonsHTTP.C
 			client.HARCollector(collector)
 		} else {
 			middleware := collector.MetadataMiddleware()
-			client.Use(middleware)
+			client.Use(secretheaders.Hide(middleware))
 			tokenTransport = middleware
 		}
 	}
@@ -80,7 +83,7 @@ func ApplyHTTPClientObservability(ctx any, feature string, client *commonsHTTP.C
 			logMiddleware := func(rt netHTTP.RoundTripper) netHTTP.RoundTripper {
 				return httpLoggerWithContent(rt, headers, bodies)
 			}
-			client.Use(logMiddleware)
+			client.Use(secretheaders.Hide(logMiddleware))
 			if tokenTransport == nil {
 				tokenTransport = logMiddleware
 			} else {

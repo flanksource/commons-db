@@ -15,14 +15,15 @@ import (
 )
 
 func TestMaskedConnection(t *testing.T) {
-	got := maskedConnection(&models.Connection{
+	connection := &models.Connection{
 		Type:        "postgres",
 		Namespace:   "prod",
 		URL:         "postgres://db.prod.svc.cluster.local:5432",
 		Username:    "app",
 		Password:    "supersecret",
 		Certificate: "----BEGIN CERT----abcdefgh----END----",
-	})
+	}
+	got := maskedConnection(connection, connection)
 	if got.URL != "postgres://db.prod.svc.cluster.local:5432" || got.Username != "app" {
 		t.Errorf("url/username should be preserved, got %+v", got)
 	}
@@ -35,14 +36,15 @@ func TestMaskedConnection(t *testing.T) {
 }
 
 func TestMaskedConnectionRedactsEmbeddedCredentials(t *testing.T) {
-	got := maskedConnection(&models.Connection{
+	connection := &models.Connection{
 		Type: "postgres",
 		URL:  "postgres://app:supersecret@db.prod.svc.cluster.local:5432/app?sslmode=require&password=querysecret",
 		Properties: map[string]string{
 			"host":     "db.prod.svc.cluster.local",
 			"password": "propertysecret",
 		},
-	})
+	}
+	got := maskedConnection(connection, connection)
 
 	if strings.Contains(got.URL, "app:supersecret") || strings.Contains(got.URL, "querysecret") {
 		t.Fatalf("url should be redacted, got %q", got.URL)
@@ -83,7 +85,7 @@ func TestUnclosedQuoteRedactsWholeDSN(t *testing.T) {
 		connection := &models.Connection{Type: models.ConnectionTypeSQLServer, URL: raw}
 		tested := testConnection(dbcontext.NewContext(context.Background()), connection)
 		for name, got := range map[string]string{
-			"redacted url": redactConnectionURL(raw), "masked url": maskedConnection(connection).URL, "tested url": tested.URL, "tested message": tested.Message,
+			"redacted url": redactConnectionURL(raw), "masked url": maskedConnection(connection, connection).URL, "tested url": tested.URL, "tested message": tested.Message,
 		} {
 			if strings.Contains(got, "canary") {
 				t.Errorf("%s of %q shows the password: %q", name, raw, got)

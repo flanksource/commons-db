@@ -73,6 +73,10 @@ type EnvVarSource struct {
 	OnePassword *string `json:"onePassword,omitempty" yaml:"onePassword,omitempty" protobuf:"bytes,5,opt,name=onePassword"`
 	// OIDC exchanges the identity of a workload for an access token.
 	OIDC *OIDCSource `json:"oidc,omitempty" yaml:"oidc,omitempty" protobuf:"bytes,6,opt,name=oidc"`
+	// Connection is the credential of another connection, such as one that a
+	// connection plugin answers: connection://[<namespace or plugin type>/]<name>.
+	// +kubebuilder:validation:Pattern=`^connection://`
+	Connection *string `json:"connection,omitempty" yaml:"connection,omitempty" protobuf:"bytes,7,opt,name=connection"`
 }
 
 // OnePasswordScheme prefixes a 1Password secret reference (op://vault/item/field).
@@ -84,7 +88,8 @@ func (e EnvVarSource) IsEmpty() bool {
 		(e.ConfigMapKeyRef == nil || e.ConfigMapKeyRef.IsEmpty()) &&
 		(e.SecretKeyRef == nil || e.SecretKeyRef.IsEmpty()) &&
 		(e.OnePassword == nil || *e.OnePassword == "") &&
-		e.OIDC == nil
+		e.OIDC == nil &&
+		(e.Connection == nil || *e.Connection == "")
 }
 
 func (e EnvVarSource) String() string {
@@ -105,6 +110,9 @@ func (e EnvVarSource) String() string {
 	}
 	if e.OIDC != nil {
 		return e.OIDC.String()
+	}
+	if e.Connection != nil && *e.Connection != "" {
+		return connectionString(*e.Connection)
 	}
 	return ""
 }
@@ -183,6 +191,11 @@ func (e EnvVar) Value() (driver.Value, error) {
 	}
 	if e.ValueFrom.OIDC != nil {
 		if err := e.ValueFrom.OIDC.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if e.ValueFrom.Connection != nil && *e.ValueFrom.Connection != "" {
+		if err := ValidateConnectionReference(*e.ValueFrom.Connection); err != nil {
 			return nil, err
 		}
 	}
@@ -278,6 +291,14 @@ func (e *EnvVar) Scan(value any) error {
 				return err
 			}
 			*e = EnvVar{ValueFrom: &EnvVarSource{OIDC: source}}
+			return nil
+		}
+
+		if strings.HasPrefix(v, ConnectionScheme) {
+			if err := ValidateConnectionReference(v); err != nil {
+				return err
+			}
+			*e = EnvVar{ValueFrom: &EnvVarSource{Connection: &v}}
 			return nil
 		}
 

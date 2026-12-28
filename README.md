@@ -139,6 +139,7 @@ Connection URL, username, password, certificate, and property values support the
 | `helm://<release>/<key>` | JSONPath in merged deployed Helm release values. |
 | `serviceaccount://<name>` | Kubernetes ServiceAccount token. |
 | `oidc://<identity>?target=<target>&...` | An access token in exchange for a workload identity: a Kubernetes ServiceAccount, EKS Pod Identity, an EC2 instance role, SPIFFE, GCP or Azure. See [connection resolution](docs/src/content/docs/connections/resolution.mdx#exchanging-a-workload-identity). |
+| `connection://[<namespace or plugin type>/]<name>` | The password or token of another connection, such as one that a plugin answers. See [connection resolution](docs/src/content/docs/connections/resolution.mdx#taking-the-credential-of-another-connection). |
 
 Kubernetes lookups use the connection's namespace, or the context namespace if empty, and its `properties.kubecontext` cluster when set; otherwise they use the context's local Kubernetes client. Each URI selects its source explicitly. Lookup errors propagate instead of trying another secret source.
 

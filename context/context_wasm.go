@@ -66,7 +66,7 @@ func (k Context) WithConnectionKubernetes(connection *models.Connection) (Contex
 	if client == nil {
 		return k, fmt.Errorf("connection %q: no kubernetes client returned", connection.Name)
 	}
-	return k.WithLocalKubernetes(client), nil
+	return k.insideConnection(k.WithLocalKubernetes(client)), nil
 }
 
 func localKubernetesCacheScope(k Context) (*light.Client, string, error) {

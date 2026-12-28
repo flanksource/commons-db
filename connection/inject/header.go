@@ -3,6 +3,7 @@ package inject
 import (
 	"encoding/base64"
 	"fmt"
+	netHTTP "net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -85,14 +86,25 @@ func httpHeader(hydrated *models.Connection) (Header, error) {
 	if err := http.TLS.Supported(); err != nil {
 		return Header{}, err
 	}
+	headers, err := http.HeaderValues()
+	if err != nil {
+		return Header{}, err
+	}
+	login := !http.Bearer.IsEmpty() || !http.Password.IsEmpty()
 	switch {
+	case len(http.Headers) > 1, len(http.Headers) == 1 && login:
+		// Leaving some out would only show as a refusal by the server.
+		return Header{}, fmt.Errorf("mode: proxied holds one header, and the %s connection sends more than one", hydrated.Type)
+	case len(http.Headers) == 1:
+		name := netHTTP.CanonicalHeaderKey(http.Headers[0].Name)
+		return Header{Name: name, Value: headers.Get(name)}, nil
 	case !http.Bearer.IsEmpty():
 		return bearer(http.Bearer.ValueStatic), nil
 	case !http.Password.IsEmpty():
 		login := http.Username.ValueStatic + ":" + http.Password.ValueStatic
 		return Header{Name: "Authorization", Prefix: "Basic ", Value: base64.StdEncoding.EncodeToString([]byte(login))}, nil
 	}
-	return Header{}, fmt.Errorf("mode: proxied needs a password or a bearer token on the %s connection", hydrated.Type)
+	return Header{}, fmt.Errorf("mode: proxied needs a password, a bearer token or a header on the %s connection", hydrated.Type)
 }
 
 func bearer(token string) Header {

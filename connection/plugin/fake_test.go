@@ -118,6 +118,14 @@ func (f fake) Resolve(ctx context.Context, reference plugin.Reference) (plugin.R
 	switch reference.Name {
 	case "sso":
 		return plugin.Resolved{}, &plugin.Error{Reason: plugin.ReasonAuthRequired, Message: "the session has expired", Command: "fake login"}
+	case "approval":
+		return plugin.Resolved{}, &plugin.Error{Reason: plugin.ReasonApprovalRequired, Message: "a person has to approve this", URL: "https://example.com/approve/2"}
+	case "away":
+		return plugin.Resolved{}, plugin.Refuse(plugin.ReasonUnavailable, "the vault is away")
+	case "forbidden":
+		return plugin.Resolved{}, plugin.Refuse(plugin.ReasonDenied, "not for you")
+	case "key":
+		return plugin.Resolved{Connection: crd.ConnectionSpec{Type: "fake", Password: types.EnvVar{ValueStatic: fakePassword}}, Lease: &plugin.Lease{ExpiresAt: time.Now().Add(time.Hour)}}, nil
 	case "crash":
 		os.Exit(7)
 	case "env":

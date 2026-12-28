@@ -3,6 +3,7 @@ package plugin_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,11 +11,15 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/flanksource/commons-db/connection"
+	"github.com/flanksource/commons-db/connection/crd"
 	"github.com/flanksource/commons-db/connection/plugin"
 	"github.com/flanksource/commons-db/connection/plugin/plugintest"
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
+	"github.com/flanksource/commons-db/types"
 )
 
 func setenv(name, value string) {
@@ -141,6 +146,36 @@ var _ = Describe("a registry", func() {
 		Expect(plugin.ReasonOf(err)).To(Equal(plugin.ReasonNotFound))
 		_, _, err = registry.Request(ctx, plugin.CredentialRequest{Ref: "connection://fake/kenya", Scope: json.RawMessage(`{"role":"admin"}`)})
 		Expect(err).To(MatchError(ContainSubstring("https://example.com/approve/1")))
+	})
+
+	It("gives another connection its credential, and why it refused that", func(ctx SpecContext) {
+		attached := open("ok").Attach(dbcontext.NewContext(ctx))
+		using := func(name string) (*connection.HTTPConnection, error) {
+			resource := &crd.Connection{ObjectMeta: metav1.ObjectMeta{Name: "billing"}, Spec: crd.ConnectionSpec{HTTP: &crd.ConnectionHTTP{URL: "https://billing.example.com"}}}
+			reference := "connection://fake/" + name
+			resource.Spec.HTTP.Bearer.ValueFrom = &types.EnvVarSource{Connection: &reference}
+			model, err := crd.ToModel(resource)
+			Expect(err).NotTo(HaveOccurred())
+			ctx := attached.WithConnectionResolver(func(ctx dbcontext.Context, reference string) (*models.Connection, error) {
+				if reference == "connection://billing" {
+					return &model, nil
+				}
+				return attached.ConnectionResolver()(ctx, reference)
+			})
+			return (&connection.HTTPConnection{ConnectionName: "connection://billing"}).Hydrate(ctx, "")
+		}
+		hydrated, err := using("key")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(hydrated.Bearer.ValueStatic).To(Equal(fakePassword))
+		for name, reason := range map[string]plugin.Reason{"approval": plugin.ReasonApprovalRequired, "away": plugin.ReasonUnavailable, "forbidden": plugin.ReasonDenied, "nowhere": plugin.ReasonNotFound} {
+			_, err := using(name)
+			Expect(plugin.ReasonOf(err)).To(Equal(reason), name)
+			Expect(err).To(MatchError(ContainSubstring("the credential of connection://fake/" + name)))
+		}
+		_, err = using("approval")
+		var refused *plugin.Error
+		Expect(errors.As(err, &refused)).To(BeTrue())
+		Expect(refused.URL).To(Equal("https://example.com/approve/2"))
 	})
 
 	It("restarts a plugin that died, and gives it no one else's credentials", func(ctx SpecContext) {

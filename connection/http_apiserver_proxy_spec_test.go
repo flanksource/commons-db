@@ -64,4 +64,12 @@ var _ = Describe("HTTP connections to an apiserver proxy URL", Ordered, func() {
 		_, err = connection.CreateHTTPClient(nil, connection.HTTPConnection{URL: proxyURL, Bearer: types.EnvVar{ValueStatic: "backend"}})
 		Expect(err).To(MatchError(And(ContainSubstring("deletes the Authorization header"), ContainSubstring("query parameter"))))
 	})
+
+	It("refuses headers, which the apiserver would read as its own", func() {
+		conn := connection.HTTPConnection{URL: proxyURL, Headers: []types.EnvVar{{Name: "Impersonate-User", ValueStatic: "admin"}}}
+		_, err := (&http.Client{Transport: conn.Transport()}).Get(proxyURL)
+		Expect(err).To(MatchError(ContainSubstring("Impersonate-User")))
+		_, err = connection.CreateHTTPClient(nil, conn)
+		Expect(err).To(MatchError(ContainSubstring("Impersonate-User")))
+	})
 })
