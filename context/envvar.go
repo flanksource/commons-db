@@ -27,6 +27,8 @@ func GetEnvValueFromCache(ctx Context, input types.EnvVar, namespace string) (va
 		timeout = onePasswordTimeout(ctx)
 	} else if input.ValueFrom != nil && input.ValueFrom.OIDC != nil {
 		timeout = oidcTimeout(ctx)
+	} else if input.ValueFrom != nil && !lo.IsEmpty(input.ValueFrom.Connection) {
+		timeout = connectionTimeout(ctx)
 	}
 	ctx, cancel := ctx.WithTimeout(timeout)
 	defer cancel()
@@ -56,6 +58,9 @@ func GetEnvValueFromCache(ctx Context, input types.EnvVar, namespace string) (va
 	} else if input.ValueFrom.OIDC != nil {
 		source = describeOIDC(*input.ValueFrom.OIDC)
 		value, err = GetOIDCTokenFromCache(ctx, namespace, *input.ValueFrom.OIDC)
+	} else if !lo.IsEmpty(input.ValueFrom.Connection) {
+		source = input.ValueFrom.String()
+		value, err = GetConnectionCredentialFromCache(ctx, *input.ValueFrom.Connection)
 	}
 
 	if err != nil {
@@ -127,6 +132,11 @@ func (b *EnvVarSourceBuilder) WithServiceAccount(name string) *EnvVarSourceBuild
 
 func (b *EnvVarSourceBuilder) WithOIDC(source types.OIDCSource) *EnvVarSourceBuilder {
 	b.envVarSource.OIDC = &source
+	return b
+}
+
+func (b *EnvVarSourceBuilder) WithConnection(reference string) *EnvVarSourceBuilder {
+	b.envVarSource.Connection = &reference
 	return b
 }
 

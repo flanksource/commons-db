@@ -174,11 +174,20 @@ func resolvedAddress(ctx Context, connection models.Connection) (*models.Connect
 	}
 	connection.Properties = maps.Clone(connection.Properties)
 	for name, value := range connection.Properties {
-		if connection.Properties[name], err = GetEnvStringFromCache(cluster, value, connection.Namespace); err != nil {
+		if connection.Properties[name], err = propertyValue(cluster, name, value, connection.Namespace); err != nil {
 			return nil, err
 		}
 	}
 	return &connection, nil
+}
+
+// propertyValue resolves a property of a connection. NestedConnectionProperty
+// keeps a reference to a connection, which it names and takes no credential from.
+func propertyValue(ctx Context, name, value, namespace string) (string, error) {
+	if name == NestedConnectionProperty && strings.HasPrefix(value, types.ConnectionScheme) {
+		return value, nil
+	}
+	return GetEnvStringFromCache(ctx, value, namespace)
 }
 
 // namedBackend is the connection an opentelemetry one names, found as
@@ -189,8 +198,8 @@ func namedBackend(ctx Context, connection *models.Connection) (*models.Connectio
 	if err != nil {
 		return nil, err
 	}
-	property := connection.Properties["connection"]
-	reference, err := GetEnvStringFromCache(cluster, property, connection.Namespace)
+	property := connection.Properties[NestedConnectionProperty]
+	reference, err := propertyValue(cluster, NestedConnectionProperty, property, connection.Namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +430,7 @@ func HydrateConnection(ctx Context, connection *models.Connection) (*models.Conn
 	}
 
 	for k, v := range connection.Properties {
-		if v, err = GetEnvStringFromCache(ctx, v, connection.Namespace); err != nil {
+		if v, err = propertyValue(ctx, k, v, connection.Namespace); err != nil {
 			return nil, err
 		} else {
 			connection.Properties[k] = v
@@ -458,6 +467,9 @@ func HydrateConnection(ctx Context, connection *models.Connection) (*models.Conn
 		"domain":     domain,
 		"properties": connection.Properties,
 	}); err != nil {
+		return nil, err
+	}
+	if err := hydrateHeaders(ctx, connection); err != nil {
 		return nil, err
 	}
 	return connection, nil

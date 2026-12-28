@@ -77,6 +77,9 @@ var stored = map[string]models.Connection{
 	"hub":     {Type: "http", URL: "https://hub.example.com/api", Properties: types.JSONStringMap{"bearer": "hub-token"}},
 	"plain":   {Type: "http", URL: "http://hub.example.com", Username: "u", Password: "p"},
 	"app":     {Type: "github", Certificate: "a key"},
+	"billing": {Type: "http", URL: "https://billing.example.com/api", Properties: types.JSONStringMap{"headers": `[{"name":"x-billing-key","valueFrom":{"connection":"connection://hub"}}]`}},
+	"two":     {Type: "http", URL: "https://billing.example.com", Properties: types.JSONStringMap{"headers": `[{"name":"X-Key","value":"a"},{"name":"X-Tenant","value":"b"}]`}},
+	"beside":  {Type: "http", URL: "https://billing.example.com", Properties: types.JSONStringMap{"bearer": "a", "headers": `[{"name":"X-Tenant","value":"b"}]`}},
 }
 
 var _ = Describe("injecting connections", func() {
@@ -182,6 +185,8 @@ var _ = Describe("injecting connections", func() {
 		Entry("a field that is not one", `"pasword" is not a field`, inject.Use{Reference: "connection://hub", Env: map[string]string{"X": "pasword"}}),
 		Entry("an unknown connection", "there is no connection-nowhere executable", use("nowhere/none")),
 		Entry("a proxy for SQL", "mode: proxied is not possible for a sql_server connection", inject.Use{Reference: "connection://mssql", Mode: plugin.ModeProxied}),
+		Entry("a proxy for two headers", "holds one header", inject.Use{Reference: "connection://two", Mode: plugin.ModeProxied}),
+		Entry("a proxy for a header beside a token", "holds one header", inject.Use{Reference: "connection://beside", Mode: plugin.ModeProxied}),
 		Entry("a proxy without TLS", "is not https", inject.Use{Reference: "connection://plain", Mode: plugin.ModeProxied}),
 		Entry("a proxied credential mapped anyway", "which mode: proxied keeps from it", inject.Use{Reference: "connection://hub", Mode: plugin.ModeProxied, Env: map[string]string{"X": "url"}}),
 		Entry("a GitHub App key as a token", "needs access: temporary", inject.Use{Reference: "connection://app", Mode: plugin.ModeProxied}),
@@ -204,6 +209,13 @@ var _ = Describe("injecting connections", func() {
 		Expect(result.Headers).To(Equal([]inject.Header{basic, second,
 			{Origin: "https://hub.example.com", Name: "Authorization", Prefix: "Bearer ", Value: "hub-token"},
 			{Origin: "https://api.github.com", Name: "Authorization", Prefix: "Bearer ", Value: "minted", ExpiresAt: expires}}))
+	})
+
+	It("proxies a header that is the only credential", func() {
+		result, err := inject.Prepare(ctx, inject.Options{Dir: dir}, []inject.Use{{Reference: "connection://billing", Mode: plugin.ModeProxied}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Env).To(BeEmpty())
+		Expect(result.Headers).To(Equal([]inject.Header{{Origin: "https://billing.example.com", Name: "X-Billing-Key", Value: "hub-token"}}))
 	})
 
 	It("gives a temporary token to the client that reads it", func() {

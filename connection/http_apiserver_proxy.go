@@ -47,6 +47,10 @@ func (h HTTPConnection) checkAPIServerProxy(target string) error {
 			"so the connection's basic, bearer or oauth credentials cannot reach the backend; pass backend credentials as a query parameter in the URL, "+
 			"or reach the backend with svc://, host:// or portforward:// instead", target)
 	}
+	if len(h.Headers) > 0 {
+		return fmt.Errorf("%s is an apiserver proxy URL: the apiserver would read the connection's headers with the kubeconfig identity, such as Impersonate-User; remove them, "+
+			"or reach the backend with svc://, host:// or portforward:// instead", target)
+	}
 	if !h.TLS.IsEmpty() {
 		return fmt.Errorf("%s is an apiserver proxy URL: TLS settings would apply to the apiserver hop, which the kubeconfig configures; remove them from the connection", target)
 	}

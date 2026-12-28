@@ -60,5 +60,5 @@ func (k Context) WithConnectionKubernetes(connection *models.Connection) (Contex
 	if err != nil {
 		return k, fmt.Errorf("connection %q: %w", connection.Name, err)
 	}
-	return k.WithLocalKubernetes(client), nil
+	return k.insideConnection(k.WithLocalKubernetes(client)), nil
 }

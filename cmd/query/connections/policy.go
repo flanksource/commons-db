@@ -23,14 +23,16 @@ type Policy struct {
 	AllowedTypes []string
 	// SecretSources are where a username, password or certificate may come
 	// from, and URLSources where a URL may: clicky-ui's SecretValueSource
-	// vocabulary (secret, configmap, helm, serviceaccount, onepassword, oidc), plus
-	// value for a literal.
+	// vocabulary (secret, configmap, helm, serviceaccount, onepassword, oidc,
+	// connection), plus value for a literal. A property or header can be an oidc or
+	// connection reference only if they have it too.
 	SecretSources []string
 	URLSources    []string
 }
 
 // Value sources, by the reference form each is stored as: secret://,
-// configmap://, helm://, serviceaccount://, op://, oidc://, or a literal value.
+// configmap://, helm://, serviceaccount://, op://, oidc://, connection://, or a
+// literal value.
 const (
 	SourceSecret         = "secret"
 	SourceConfigMap      = "configmap"
@@ -38,10 +40,11 @@ const (
 	SourceServiceAccount = "serviceaccount"
 	SourceOnePassword    = "onepassword"
 	SourceOIDC           = "oidc"
+	SourceConnection     = "connection"
 	SourceValue          = "value"
 )
 
-var valueSources = []string{SourceSecret, SourceConfigMap, SourceHelm, SourceServiceAccount, SourceOnePassword, SourceOIDC, SourceValue}
+var valueSources = []string{SourceSecret, SourceConfigMap, SourceHelm, SourceServiceAccount, SourceOnePassword, SourceOIDC, SourceConnection, SourceValue}
 
 func (p Policy) validate() error {
 	known := schema.ConnectionTypes()
@@ -98,7 +101,40 @@ func (p Policy) check(connection *models.Connection) error {
 	if err := checkSource(connection.Name, "url", connection.URL, p.URLSources); err != nil {
 		return err
 	}
+	if err := p.checkProperties(connection); err != nil {
+		return err
+	}
 	return p.checkKubernetesSelection(connection)
+}
+
+// checkProperties refuses the references that use this host's own access, in the
+// properties and headers of a connection, where the policy does not allow them.
+func (p Policy) checkProperties(connection *models.Connection) error {
+	headers, err := dbcontext.ConnectionHeaders(connection)
+	if err != nil {
+		return entity.NewStatusErrorf(http.StatusBadRequest, "invalid_reference", "connection %q: %v", connection.Name, err)
+	}
+	for _, header := range headers {
+		if value := header.String(); usesHostAccess(value) {
+			if err := checkSource(connection.Name, "header "+header.Name, value, p.SecretSources); err != nil {
+				return err
+			}
+		}
+	}
+	for name, value := range connection.Properties {
+		if name != dbcontext.NestedConnectionProperty && usesHostAccess(value) {
+			if err := checkSource(connection.Name, "properties."+name, value, p.SecretSources); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// usesHostAccess is whether a value is a credential that this host gets by who it
+// is: whoever writes the reference needs no access of their own.
+func usesHostAccess(value string) bool {
+	return strings.HasPrefix(value, types.OIDCScheme) || strings.HasPrefix(value, types.ConnectionScheme)
 }
 
 // checkKubernetesSelection refuses a connection that selects a Kubernetes
@@ -160,6 +196,8 @@ func valueSource(value string) (string, error) {
 		return SourceOnePassword, nil
 	case from.OIDC != nil:
 		return SourceOIDC, nil
+	case from.Connection != nil:
+		return SourceConnection, nil
 	}
 	return "", fmt.Errorf("unrecognised value reference %q", value)
 }

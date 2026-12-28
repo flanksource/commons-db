@@ -26,6 +26,7 @@ An `http` connection is a base URL and the credentials for it. `connection.HTTPC
 | `TLS.Cert`, `TLS.Key` | `tls.cert`, `tls.key` | A PEM client certificate and key for mTLS. Both or neither | none |
 | `TLS.InsecureSkipVerify` | `tls.insecureSkipVerify` | Skips server certificate verification | `false` |
 | `TLS.HandshakeTimeout` | `tls.handshakeTimeout` | The TLS handshake timeout | 10 seconds |
+| `Headers` | `headers` | [Headers](#headers) for every request, each with a `name` and a `value` or `valueFrom` | none |
 
 ### Stored records
 
@@ -39,6 +40,7 @@ A record's `url` is the base URL, and `insecure_tls` sets `tls.insecureSkipVerif
 | `scopes` | OAuth scopes, comma separated |
 | `params` | OAuth token request parameters, as a JSON object |
 | `ca`, `cert`, `key` | TLS material. With no `authType` and no `ca`, the record's `certificate` is the CA |
+| `headers` | The headers, as a JSON list of `{name, value or valueFrom}`. Read whatever the `authType` |
 
 ## Example
 
@@ -85,13 +87,35 @@ Exactly one method applies to a request, chosen in this order.
 
 TLS settings are independent of those methods. A CA is added to the system pool, and a client certificate without its key, or the reverse, fails with `mTLS requires both a client certificate and private key`.
 
+## Headers
+
+`headers` are sent with every request, along with the authentication or in place of it. An API that wants its key in a header of its own needs no more than this.
+
+```yaml
+spec:
+  http:
+    url: https://billing.example.com
+    headers:
+      - name: X-Billing-Key
+        valueFrom:
+          connection: connection://telltale-vault/billing-key
+      - name: X-Tenant
+        value: acme
+```
+
+- **Only to the connection's address.** They go to the scheme, host and port of `url`. A request for another address, such as one that a redirect made, is sent without them. A connection with headers and no `url` fails. So of an `opensearch` connection with several addresses, only the first gets them.
+- **In no log.** HTTP logs, HAR captures and the request of a response do not have them, not even their names.
+- **Authorization once.** A header `Authorization` along with a username, password, bearer token or OAuth client is an error, so that neither is dropped silently.
+- **What is refused.** A header without a value, with a line break in it, or one that the HTTP client decides, such as `Host`, `Content-Length` and `Connection`. Spaces and line breaks around a value are trimmed.
+- **A proxied command.** `mode: proxied` holds one header. It supports a connection whose only credential is one header, and refuses one that sends more.
+
 ## Used by
 
 The `http` and `postgrest` profile providers run against `http` connections, `prometheus` against `prometheus`, `loki` against `loki`, `opensearch` against `opensearch` and `elasticsearch`, and `jaeger` against `jaeger`. See [Prometheus](/connections/types/prometheus/), [Loki](/connections/types/loki/) and [OpenSearch](/connections/types/opensearch/).
 
 ## Gotchas
 
-- **`headers` and `awsSigV4` are stored, not applied.** A Connection resource's `spec.http.headers` and `spec.http.awsSigV4` are written to the properties `headers` and `awsSigV4` as JSON. `HTTPConnection` has no field that reads them.
+- **`awsSigV4` is stored, not applied.** A Connection resource's `spec.http.awsSigV4` is written to the property `awsSigV4` as JSON. `HTTPConnection` has no field that reads it.
 - **A named record replaces the whole struct.** `Hydrate` with a `ConnectionName` rebuilds the connection from the record, so fields set on the caller are discarded.
 - **An empty OAuth block does nothing.** `OAuth.IsEmpty` is true when the client id, secret or token URL is missing, so a partial block is ignored and not reported.
-- **Workload URLs through the apiserver.** A `proxy://` URL authenticates with the kubeconfig identity. A connection with basic, bearer or OAuth credentials or TLS settings on such a URL fails with an error and does not drop them silently. See [Kubernetes](/connections/types/kubernetes/#authentication-through-the-apiserver-proxy).
+- **Workload URLs through the apiserver.** A `proxy://` URL authenticates with the kubeconfig identity. A connection with basic, bearer or OAuth credentials, headers or TLS settings on such a URL fails with an error and does not drop them silently. See [Kubernetes](/connections/types/kubernetes/#authentication-through-the-apiserver-proxy).

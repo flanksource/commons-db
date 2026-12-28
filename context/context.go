@@ -603,6 +603,12 @@ func (k Context) Wrap(ctx gocontext.Context) Context {
 	if scope := secretScopeOf(k); scope != nil {
 		wrapped = wrapped.WithValue(secretScopeKey{}, scope)
 	}
+	if resolution := envResolutionOf(k); resolution != nil {
+		wrapped = wrapped.WithValue(envResolutionKey{}, resolution)
+	}
+	if outside, ok := k.Value(outsideConnectionKey{}).(Context); ok {
+		wrapped = outside.Wrap(ctx).insideConnection(wrapped)
+	}
 	return wrapped
 }
 

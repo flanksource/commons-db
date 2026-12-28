@@ -9,6 +9,7 @@ import (
 	"github.com/flanksource/commons-db/types"
 )
 
+// +kubebuilder:object:generate=true
 type OpenSearchConnection struct {
 	ConnectionName      string `json:"connection,omitempty" yaml:"connection,omitempty"`
 	types.HTTPBasicAuth `json:",inline" yaml:",inline"`

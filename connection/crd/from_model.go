@@ -16,8 +16,8 @@ import (
 // type, url, credentials, TLS flag and properties on the spec's generic
 // fields, so every connection type round-trips, including those without a
 // typed variant (sqlite, clickhouse, ...). A credential that is a reference
-// (secret://, configmap://, helm://, serviceaccount://, op://) is written as
-// its valueFrom. Runtime metadata (source, timestamps) is not part of a
+// (secret://, configmap://, helm://, serviceaccount://, op://, oidc://,
+// connection://) is written as its valueFrom. Runtime metadata (source, timestamps) is not part of a
 // resource and is left out.
 func FromModel(connection models.Connection) (*Connection, error) {
 	if connection.Type == "" {

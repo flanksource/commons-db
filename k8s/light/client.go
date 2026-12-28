@@ -39,7 +39,7 @@ func New(address string, transport http.RoundTripper, timeout time.Duration) (*C
 		return nil, errors.New("a transport is required to reach the kubernetes api server")
 	}
 	return &Client{id: nextClientID.Add(1), server: server, http: &http.Client{
-		Transport: withoutFetchRedirects(transport), Timeout: timeout,
+		Transport: WithoutFetchRedirects(transport), Timeout: timeout,
 		// The transport would send the credentials to wherever it is redirected.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil

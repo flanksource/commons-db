@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	netHTTP "net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,11 +47,18 @@ type HTTPConnection struct {
 	Bearer              types.EnvVar `json:"bearer,omitempty" yaml:"bearer,omitempty"`
 	OAuth               types.OAuth  `json:"oauth,omitempty" yaml:"oauth,omitempty"`
 	TLS                 TLSConfig    `json:"tls,omitempty" yaml:"tls,omitempty"`
+	// Headers are sent with every request to the scheme, host and port of URL, and
+	// nowhere else. They cannot set Authorization along with another credential.
+	Headers []types.EnvVar `json:"headers,omitempty" yaml:"headers,omitempty"`
 }
 
 func (t *HTTPConnection) FromModel(connection models.Connection) error {
 	t.URL = connection.URL
 	t.TLS.InsecureSkipVerify = connection.InsecureTLS
+	var err error
+	if t.Headers, err = dbcontext.ConnectionHeaders(&connection); err != nil {
+		return err
+	}
 	return t.applyModelAuthentication(connection)
 }
 
@@ -144,7 +152,8 @@ func (h HTTPConnection) IsEmpty() bool {
 		h.Authentication.IsEmpty() &&
 		h.Bearer.IsEmpty() &&
 		h.OAuth.IsEmpty() &&
-		h.TLS.IsEmpty()
+		h.TLS.IsEmpty() &&
+		len(h.Headers) == 0
 }
 
 func (h *HTTPConnection) Hydrate(ctx ConnectionContext, namespace string) (*HTTPConnection, error) {
@@ -209,6 +218,15 @@ func (h *HTTPConnection) Hydrate(ctx ConnectionContext, namespace string) (*HTTP
 	if err != nil {
 		return h, err
 	}
+	h.Headers = slices.Clone(h.Headers)
+	for i, header := range h.Headers {
+		if h.Headers[i].ValueStatic, err = ctx.GetEnvValueFromCache(header, namespace); err != nil {
+			return h, fmt.Errorf("header %q: %w", header.Name, err)
+		}
+	}
+	if _, err := h.HeaderValues(); err != nil {
+		return h, err
+	}
 	return h, nil
 }
 
@@ -247,6 +265,11 @@ func (rt *httpConnectionRoundTripper) RoundTrip(req *netHTTP.Request) (*netHTTP.
 	base, err := rt.base()
 	if err != nil {
 		return nil, err
+	}
+	if send, err := conn.sendHeaders(); err != nil {
+		return nil, err
+	} else if send != nil {
+		base = send(base)
 	}
 	if !conn.HTTPBasicAuth.IsEmpty() {
 		req.SetBasicAuth(conn.HTTPBasicAuth.GetUsername(), conn.HTTPBasicAuth.GetPassword())
@@ -318,7 +341,14 @@ func CreateHTTPClient(ctx ConnectionContext, conn HTTPConnection) (*http.Client,
 			return nil, err
 		}
 	}
+	send, err := conn.sendHeaders()
+	if err != nil {
+		return nil, err
+	}
 	client := http.NewClient()
+	if send != nil {
+		client.Use(send)
+	}
 	if !conn.HTTPBasicAuth.IsEmpty() {
 		client.Auth(conn.GetUsername(), conn.GetPassword())
 		client.Digest(conn.Digest)

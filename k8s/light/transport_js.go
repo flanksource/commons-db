@@ -11,9 +11,9 @@ import (
 var fetchUnused = js.Global().Get("fetch").IsUndefined() ||
 	js.Global().Get("process").Type() == js.TypeObject && strings.HasPrefix(js.Global().Get("process").Get("argv0").String(), "node")
 
-// withoutFetchRedirects makes fetch hand a redirect back, which it otherwise
+// WithoutFetchRedirects makes fetch hand a redirect back, which it otherwise
 // follows with the request's body and credentials before Go sees it.
-func withoutFetchRedirects(base netHTTP.RoundTripper) netHTTP.RoundTripper {
+func WithoutFetchRedirects(base netHTTP.RoundTripper) netHTTP.RoundTripper {
 	if fetchUnused {
 		return base
 	}

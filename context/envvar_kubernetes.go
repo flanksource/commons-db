@@ -261,11 +261,20 @@ func InvalidateConnectionSecrets(ctx Context, connection *models.Connection) err
 	}
 
 	values := []string{connection.URL, connection.Username, connection.Password, connection.Certificate}
-	for _, value := range connection.Properties {
-		values = append(values, value)
+	for name, value := range connection.Properties {
+		if name != NestedConnectionProperty && name != HeadersProperty {
+			values = append(values, value)
+		}
 	}
 	for _, secret := range connection.Secrets {
 		values = append(values, secret.String())
+	}
+	headers, err := ConnectionHeaders(connection)
+	if err != nil {
+		return fmt.Errorf("connection %q: %w", connection.Name, err)
+	}
+	for _, header := range headers {
+		values = append(values, header.String())
 	}
 	for _, value := range values {
 		var envvar types.EnvVar
@@ -280,6 +289,8 @@ func InvalidateConnectionSecrets(ctx Context, connection *models.Connection) err
 			err = InvalidateConfigMapCache(ctx, namespace, envvar.ValueFrom.ConfigMapKeyRef.Name, envvar.ValueFrom.ConfigMapKeyRef.Key)
 		case envvar.ValueFrom.OIDC != nil:
 			err = InvalidateOIDCToken(ctx, namespace, *envvar.ValueFrom.OIDC)
+		case !lo.IsEmpty(envvar.ValueFrom.Connection):
+			err = InvalidateConnectionCredential(ctx, *envvar.ValueFrom.Connection)
 		}
 		if err != nil {
 			return err

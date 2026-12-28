@@ -36,7 +36,7 @@ var _ = Describe("connection API named secrets", func() {
 	})
 
 	It("masks resolved secret values and redacts them from errors", func() {
-		Expect(maskedConnection(stored()).Secrets).To(Equal(map[string]string{"jwt": MaskValue(signingKey), "manager": MaskValue(reference.String())}))
+		Expect(maskedConnection(stored(), stored()).Secrets).To(Equal(map[string]string{"jwt": MaskValue(signingKey), "manager": MaskValue(reference.String())}))
 		Expect(sanitizeConnectionError(errors.New("login failed with "+signingKey), stored())).NotTo(ContainSubstring(signingKey))
 	})
 })

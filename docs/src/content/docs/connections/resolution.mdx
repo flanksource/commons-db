@@ -66,6 +66,7 @@ A string field accepts a literal or a reference. `types.EnvVar` scans a string i
 | `serviceaccount://name` | `serviceAccount: name` | A fresh token for a service account |
 | `op://vault/item/field` | `onePassword: op://vault/item/field` | A 1Password field, through the `op` CLI |
 | `oidc://identity?target=...` | `oidc: {identity, exchange \| gcp \| azure}` | An access token, [exchanged for a workload identity](#exchanging-a-workload-identity) |
+| `connection://name` | `connection: connection://name` | The [credential of another connection](#taking-the-credential-of-another-connection), such as one from a plugin |
 
 A reference is read in the connection's namespace, or in the context's namespace when the connection has none. A `secret://` or `configmap://` string must have exactly the form shown. Anything else is invalid and fails at scan time.
 
@@ -121,6 +122,44 @@ oidc://serviceaccount?audience=orders-api&identity_audience=https%3A%2F%2Fsts.ac
 Whoever writes an `oidc` reference chooses which endpoint receives the identity of the process that resolves it, and for which audience. Only accept these references from people you trust with that identity. Endpoints must use https, redirects are not followed, and a token file must hold a JWT in one of the `envvar.oidc.token.dirs`. In the query service, a connection policy whose `SecretSources` leaves out `oidc` refuses these references in credential fields, and an empty policy allows them.
 :::
 
+### Taking the credential of another connection
+
+`connection` is the password or token of another connection. That one can be stored, or be answered by a `connection-<type>` plugin, so a key that a vault holds is never written down.
+
+```yaml
+spec:
+  anthropic:
+    apiKey:
+      valueFrom:
+        connection: connection://telltale-vault/anthropic-key
+```
+
+A reference is `connection://<name>`, `connection://<namespace>/<name>` or `connection://<plugin type>/<name>[/<child>]`, found as described in [References](#references). It cannot have spaces, `@`, `?` or `#`, and an error about an invalid one does not repeat it.
+
+| The other connection | Its credential |
+| --- | --- |
+| Any type with a `password`, such as `postgres`, `github` or a plugin's own | The password. A username beside it is left out |
+| `http`, `prometheus`, `loki`, `opensearch`, `elasticsearch` or `jaeger` | The password or the `bearer` property, as `authType` allows |
+| Both a password and a bearer token | An error, since neither is the one credential |
+| `aws`, `aws_kms` or `s3`, or any with a `sessionToken` | An error, since two or three keys only work together |
+| Only a certificate, a private key, an OAuth client or named `secrets` | An error. A field cannot be named in the reference |
+
+Only the password, username and properties of the other connection are resolved. Its URL is not, so that a workload URL opens no tunnel.
+
+- **Expiry.** The credential is cached until one minute before the connection's `ExpiresAt`, and one that ends within the minute is refused. A credential without an end is cached for `envvar.connection.cache.timeout`. It is never cached for longer than what it was made from, such as an `oidc` token in the other connection. `WithSecretTTL` applies as for every other source.
+- **One lookup.** Callers that ask at the same time share one lookup. It goes on when one of them leaves.
+- **After a refusal.** `InvalidateConnectionCredential(ctx, reference)` makes the next lookup ask again, also for the secrets that the credential was made from. Call it when a server answers 401. `InvalidateConnectionSecrets` does it for every reference of a connection.
+- **Chains.** The other connection can take its own credential from a third. A cycle, and more than 8 connections in a chain, are errors that name the references.
+- **Refusals.** The reason of a plugin survives: `plugin.ReasonOf(err)` is `approval_required`, `unavailable` or `denied`, and `errors.As` finds the `*plugin.Error` with the address to approve at. No failure is cached.
+- **Cluster.** `kubeconfig` and `kubecontext` of a connection are not used for another one that it takes a credential from. That one has its own.
+- **Naming a whole connection.** The property `connection`, as in an `opentelemetry` connection, still names a connection and takes no credential from it.
+
+:::caution
+Whoever writes a `connection` reference uses the access of the process that resolves it: they get the credential of any connection that it can find, sent to an address that they choose. In the query service, a connection policy whose `SecretSources` leaves out `connection` refuses these references in credential fields, properties and headers. An empty policy allows them.
+
+The cache is shared by contexts that have the same `ConnectionCacheScope`. A resolver that answers by who is asking needs a scope for each of them, with `WithConnectionCacheScope`.
+:::
+
 ### Timeouts and caching
 
 Lookups use the context's properties.
@@ -131,10 +170,12 @@ Lookups use the context's properties.
 | `envvar.1password.lookup.timeout` | `2m` | Replaces the lookup timeout for a 1Password reference read without a service account token, because the prompt waits for a person |
 | `envvar.oidc.lookup.timeout` | `30s` | Replaces the lookup timeout for an `oidc` exchange, which can take several requests |
 | `envvar.oidc.token.dirs` | `/var/run/secrets` | The directories, separated by commas, that an `oidc` token file may be in |
+| `envvar.connection.lookup.timeout` | `2m` | Replaces the lookup timeout for the credential of another connection. A plugin may take a minute by itself, and a connection can have a 1Password reference that prompts |
+| `envvar.connection.cache.timeout` | the cache timeout | How long the credential of another connection is cached when it has no end |
 | `envvar.cache.timeout` | `1m` | How long a Secret or ConfigMap value is cached |
 | `envvar.helm.cache.timeout` | the cache timeout | How long a Helm value is cached |
 
-Cache keys include a fingerprint of the Kubernetes API and authorization the read used, so a value fetched by one cluster or principal never satisfies a lookup by another. Hydrated connections are not cached, because they carry resolved credentials and, for port-forward URLs, an ephemeral local port. `InvalidateSecretCache`, `InvalidateConfigMapCache` and `InvalidateConnectionSecrets` drop cached values after a secret rotates.
+Cache keys include a fingerprint of the Kubernetes API and authorization the read used, so a value fetched by one cluster or principal never satisfies a lookup by another. Hydrated connections are not cached, because they carry resolved credentials and, for port-forward URLs, an ephemeral local port. `InvalidateSecretCache`, `InvalidateConfigMapCache`, `InvalidateConnectionCredential` and `InvalidateConnectionSecrets` drop cached values after a secret rotates.
 
 ## Selecting the cluster that references are read through
 

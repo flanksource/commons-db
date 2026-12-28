@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	dbconnection "github.com/flanksource/commons-db/connection"
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
+	"github.com/flanksource/commons-db/types"
 	"github.com/flanksource/commons/http/middlewares/oauth"
 )
 
@@ -77,13 +79,18 @@ func (h *connectionActionsHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
+	draft := cloneConnection(conn)
 	if _, err := dbcontext.HydrateConnection(h.ctx, conn); err != nil {
 		http.Error(w, fmt.Sprintf("resolve connection: %v", err), http.StatusUnprocessableEntity)
 		return
 	}
 
 	if rel == "connection/resolve" {
-		writeJSON(w, maskedConnection(conn))
+		writeJSON(w, maskedConnection(conn, draft))
+		return
+	}
+	if usesHostAccess(draft.URL) {
+		writeJSON(w, testResult{Message: "the url is an oidc or connection reference, and a test would show what it resolves to"})
 		return
 	}
 	writeJSON(w, testConnection(h.ctx, conn))
@@ -141,8 +148,10 @@ func (h *connectionActionsHandler) mergeStoredDraftSecrets(draftID string, draft
 }
 
 // maskedConnection returns the hydrated connection with secrets mid-masked so
-// resolved values are visible without exposing credentials.
-func maskedConnection(c *models.Connection) resolvedConnection {
+// resolved values are visible without exposing credentials. A value that draft,
+// the connection before that, takes from this host's own access is a credential in
+// any field.
+func maskedConnection(c, draft *models.Connection) resolvedConnection {
 	var secrets map[string]string
 	if c.Secrets != nil {
 		secrets = make(map[string]string, len(c.Secrets))
@@ -150,7 +159,7 @@ func maskedConnection(c *models.Connection) resolvedConnection {
 			secrets[name] = MaskValue(secret.String())
 		}
 	}
-	return resolvedConnection{
+	masked := resolvedConnection{
 		Secrets:     secrets,
 		Type:        c.Type,
 		Namespace:   c.Namespace,
@@ -160,6 +169,18 @@ func maskedConnection(c *models.Connection) resolvedConnection {
 		Certificate: MaskValue(c.Certificate),
 		Properties:  redactConnectionProperties(c.Properties),
 	}
+	if usesHostAccess(draft.URL) {
+		masked.URL = MaskValue(c.URL)
+	}
+	if usesHostAccess(draft.Username) {
+		masked.Username = MaskValue(c.Username)
+	}
+	for name, value := range draft.Properties {
+		if name != dbcontext.NestedConnectionProperty && usesHostAccess(value) {
+			masked.Properties[name] = MaskValue(c.Properties[name])
+		}
+	}
+	return masked
 }
 
 // testConnection probes the resolved URL: a TCP connect proves the host:port is
@@ -418,13 +439,21 @@ func newHTTPProbeTransport(conn dbconnection.HTTPConnection, target *httpProbeTa
 		tlsConfig.Certificates = []tls.Certificate{certificate}
 	}
 
-	base := &http.Transport{
+	headers, err := conn.HeaderValues()
+	if err != nil {
+		return nil, err
+	}
+	pinned := &http.Transport{
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, network, target.hostPort)
 		},
 		TLSClientConfig:     tlsConfig,
 		TLSHandshakeTimeout: conn.TLS.HandshakeTimeout,
 	}
+	base := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		maps.Copy(req.Header, headers)
+		return pinned.RoundTrip(req)
+	})
 	if !conn.HTTPBasicAuth.IsEmpty() {
 		return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 			req.SetBasicAuth(conn.GetUsername(), conn.GetPassword())
@@ -530,13 +559,32 @@ func redactConnectionProperties(properties map[string]string) map[string]string 
 	}
 	out := make(map[string]string, len(properties))
 	for key, value := range properties {
-		if isSensitiveCredentialKey(key) {
+		switch {
+		case key == dbcontext.HeadersProperty:
+			out[key] = maskHeaders(value)
+		case isSensitiveCredentialKey(key):
 			out[key] = MaskValue(value)
-		} else {
+		default:
 			out[key] = value
 		}
 	}
 	return out
+}
+
+// maskHeaders keeps the names of an HTTP connection's headers.
+func maskHeaders(property string) string {
+	var headers []types.EnvVar
+	if err := json.Unmarshal([]byte(property), &headers); err != nil {
+		return MaskValue(property)
+	}
+	for i := range headers {
+		headers[i].ValueStatic = MaskValue(headers[i].ValueStatic)
+	}
+	masked, err := json.Marshal(headers)
+	if err != nil {
+		return MaskValue(property)
+	}
+	return string(masked)
 }
 
 func isSensitiveCredentialKey(key string) bool {
