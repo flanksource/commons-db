@@ -11,7 +11,7 @@ replace github.com/flanksource/commons-db/recordstore/parquet => ../parquet
 require (
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/flanksource/commons v1.67.3
-	github.com/flanksource/commons-db v0.1.163
+	github.com/flanksource/commons-db v0.1.172
 	github.com/flanksource/commons-db/recordstore v0.1.163
 	github.com/flanksource/commons-db/recordstore/parquet v0.1.163
 	github.com/onsi/ginkgo/v2 v2.37.0
@@ -93,6 +93,7 @@ require (
 	github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376 // indirect
 	github.com/go-git/go-billy/v5 v5.9.0 // indirect
 	github.com/go-git/go-git/v5 v5.19.2 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.7 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
@@ -223,6 +224,7 @@ require (
 	github.com/skeema/knownhosts v1.3.2 // indirect
 	github.com/spf13/cobra v1.10.2 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
+	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
 	github.com/superfly/ltx v0.5.2 // indirect
 	github.com/tetratelabs/wabin v0.0.0-20230304001439-f6f874872834 // indirect
 	github.com/tetratelabs/wazero v1.11.0 // indirect

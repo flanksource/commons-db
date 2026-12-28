@@ -184,24 +184,41 @@ func GetConfigMapFromCache(ctx Context, namespace, name, key string) (string, er
 }
 
 func GetServiceAccountTokenFromCache(ctx Context, namespace, serviceAccount string) (string, error) {
-	client, scope, err := localKubernetesCacheScope(ctx)
+	_, scope, err := localKubernetesCacheScope(ctx)
 	if err != nil {
 		return "", err
 	}
 	return envLookup{
 		id: fmt.Sprintf("%s/sa-token/%s/%s", scope, namespace, serviceAccount),
 		resolve: func(ctx Context) (string, time.Time, error) {
-			tokenRequest, err := client.CoreV1().ServiceAccounts(namespace).CreateToken(ctx, serviceAccount, &authenticationv1.TokenRequest{}, metav1.CreateOptions{})
-			if err != nil {
-				return "", time.Time{}, fmt.Errorf("could not get token for service account %s/%s: %w", namespace, serviceAccount, err)
-			}
-			expires := tokenRequest.Status.ExpirationTimestamp.Add(-time.Minute)
-			if !time.Now().Before(expires) {
-				return "", time.Time{}, fmt.Errorf("service account token for %s/%s expires too soon", namespace, serviceAccount)
-			}
-			return tokenRequest.Status.Token, expires, nil
+			return requestServiceAccountToken(ctx, serviceAccountTokenRequest{Namespace: namespace, Name: serviceAccount})
 		},
 	}.get(ctx)
+}
+
+// serviceAccountTokenRequest is for the API server when it has no audiences.
+type serviceAccountTokenRequest struct {
+	Namespace, Name string
+	Audiences       []string
+}
+
+// requestServiceAccountToken returns a token, and when to stop using it: a minute
+// before it expires.
+func requestServiceAccountToken(ctx Context, request serviceAccountTokenRequest) (string, time.Time, error) {
+	client, err := ctx.LocalKubernetes()
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("error creating kubernetes client: %w", err)
+	}
+	tokenRequest, err := client.CoreV1().ServiceAccounts(request.Namespace).CreateToken(ctx, request.Name,
+		&authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{Audiences: request.Audiences}}, metav1.CreateOptions{})
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("could not get token for service account %s/%s: %w", request.Namespace, request.Name, err)
+	}
+	expires := tokenRequest.Status.ExpirationTimestamp.Add(-time.Minute)
+	if !time.Now().Before(expires) {
+		return "", time.Time{}, fmt.Errorf("service account token for %s/%s expires too soon", request.Namespace, request.Name)
+	}
+	return tokenRequest.Status.Token, expires, nil
 }
 
 // InvalidateSecretCache and InvalidateConfigMapCache provide an explicit hook
@@ -261,6 +278,8 @@ func InvalidateConnectionSecrets(ctx Context, connection *models.Connection) err
 			err = InvalidateSecretCache(ctx, namespace, envvar.ValueFrom.SecretKeyRef.Name, envvar.ValueFrom.SecretKeyRef.Key)
 		case envvar.ValueFrom.ConfigMapKeyRef != nil && !envvar.ValueFrom.ConfigMapKeyRef.IsEmpty():
 			err = InvalidateConfigMapCache(ctx, namespace, envvar.ValueFrom.ConfigMapKeyRef.Name, envvar.ValueFrom.ConfigMapKeyRef.Key)
+		case envvar.ValueFrom.OIDC != nil:
+			err = InvalidateOIDCToken(ctx, namespace, *envvar.ValueFrom.OIDC)
 		}
 		if err != nil {
 			return err

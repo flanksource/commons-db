@@ -1,0 +1,33 @@
+{
+  "valid": {
+    "service account to any provider": "oidc://serviceaccount?audience=orders-api&identity_audience=https%3A%2F%2Fsts.acme.dev&issuer=https%3A%2F%2Fsts.acme.dev&name=reader&scope=read+write&target=exchange",
+    "token file to a token URL, with a client": "oidc://serviceaccount?client_id=orders&client_secret=secret%3A%2F%2Fsts%2Fkey&target=exchange&token_file=%2Fvar%2Frun%2Fsecrets%2Ftokens%2Fsts&token_url=https%3A%2F%2Fsts.acme.dev%2Ftoken",
+    "EKS Pod Identity to Google": "oidc://eks-pod-identity?provider=projects%2F1%2Flocations%2Fglobal%2FworkloadIdentityPools%2Fp%2Fproviders%2Fx&region=eu-west-1&service_account=a%40b.iam.gserviceaccount.com&target=gcp",
+    "EC2 instance to any provider": "oidc://ec2-instance?identity_audience=sts&issuer=https%3A%2F%2Fsts.acme.dev&region=eu-west-1&target=exchange",
+    "SPIFFE Workload API to Entra": "oidc://spiffe?client_id=app&id=spiffe%3A%2F%2Facme.dev%2Forders&scope=https%3A%2F%2Fvault.azure.net%2F.default&socket=unix%3A%2F%2F%2Frun%2Fspire%2Fagent.sock&target=azure&tenant_id=tenant",
+    "Google to any provider": "oidc://gcp?identity_audience=sts&issuer=https%3A%2F%2Fsts.acme.dev&target=exchange",
+    "Google's own access token": "oidc://gcp?scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdevstorage.read_only&target=gcp",
+    "Azure to Google": "oidc://azure?identity_audience=api%3A%2F%2Fgoogle&identity_client_id=app&provider=projects%2F1%2Flocations%2Fglobal%2FworkloadIdentityPools%2Fp%2Fproviders%2Fx&target=gcp",
+    "Azure's own access token": "oidc://azure?scope=https%3A%2F%2Fvault.azure.net%2F.default&target=azure"
+  },
+  "invalid": {
+    "no identity": "oidc://?target=gcp",
+    "an unknown identity": "oidc://substrate?target=gcp&provider=x",
+    "no target": "oidc://gcp",
+    "an unknown target": "oidc://gcp?target=aws",
+    "an unknown parameter": "oidc://gcp?target=gcp&tenant_id=x",
+    "a repeated parameter": "oidc://azure?target=azure&scope=a&scope=b",
+    "a service account without a name": "oidc://serviceaccount?target=gcp&provider=x",
+    "a name and a token file": "oidc://serviceaccount?target=gcp&provider=x&name=a&token_file=%2Fb",
+    "an audience for a token file": "oidc://spiffe?target=gcp&provider=x&identity_audience=a&token_file=%2Fb",
+    "an audience missing for an EC2 instance": "oidc://ec2-instance?target=exchange&issuer=https%3A%2F%2Fsts.acme.dev",
+    "an exchange without an issuer": "oidc://gcp?target=exchange&identity_audience=a",
+    "an exchange without an identity audience": "oidc://gcp?target=exchange&issuer=https%3A%2F%2Fsts.acme.dev",
+    "a client secret that is no reference": "oidc://gcp?target=exchange&identity_audience=a&issuer=https%3A%2F%2Fsts.acme.dev&client_id=c&client_secret=hunter2",
+    "Google without a provider, from elsewhere": "oidc://azure?target=gcp&identity_audience=a",
+    "Google from Azure without an audience": "oidc://azure?provider=x&target=gcp",
+    "Entra without a tenant, from elsewhere": "oidc://gcp?target=azure&scope=a",
+    "Entra without a scope": "oidc://azure?target=azure",
+    "Entra with a line break in the scope": "oidc://azure?scope=a%0Ab&target=azure"
+  }
+}

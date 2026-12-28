@@ -87,6 +87,21 @@ var _ = Describe("Metadata", func() {
 		Expect(err).To(HaveOccurred())
 	})
 
+	It("gives an access token of the instance's own account", func(ctx SpecContext) {
+		const path = "instance/service-accounts/default/token"
+		answers[path] = `{"access_token":"ya29","expires_in":3599,"token_type":"Bearer"}`
+		token, err := metadata().AccessToken(ctx, []string{gcp.ScopeKMS, gcp.ScopePubSub})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(token.AccessToken).To(Equal("ya29"))
+		Expect(token.Expiry).To(BeTemporally("~", time.Now().Add(time.Hour), 10*time.Second))
+		Expect(api.Requests()[0].Query).To(Equal(map[string][]string{"scopes": {gcp.ScopeKMS + "," + gcp.ScopePubSub}}))
+		answers[path] = `{"access_token":"ya29"}`
+		_, err = metadata().AccessToken(ctx, []string{gcp.ScopeKMS})
+		Expect(err).To(MatchError(And(ContainSubstring("no access token that expires"), Not(ContainSubstring("ya29")))))
+		_, err = metadata().AccessToken(ctx, nil)
+		Expect(err).To(MatchError(ContainSubstring("needs scopes")))
+	})
+
 	It("does not believe a server that is not one", func(ctx SpecContext) {
 		flavor = ""
 		_, err := metadata().Get(ctx, "instance/id")

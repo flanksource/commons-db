@@ -65,12 +65,61 @@ A string field accepts a literal or a reference. `types.EnvVar` scans a string i
 | `helm://release/path` | `helmRef: {name, key}` | A JSONPath into the merged values of the deployed Helm release |
 | `serviceaccount://name` | `serviceAccount: name` | A fresh token for a service account |
 | `op://vault/item/field` | `onePassword: op://vault/item/field` | A 1Password field, through the `op` CLI |
+| `oidc://identity?target=...` | `oidc: {identity, exchange \| gcp \| azure}` | An access token, [exchanged for a workload identity](#exchanging-a-workload-identity) |
 
 A reference is read in the connection's namespace, or in the context's namespace when the connection has none. A `secret://` or `configmap://` string must have exactly the form shown. Anything else is invalid and fails at scan time.
 
 - **Helm.** The values are the release's `config` merged over the chart `values`. The key is a JSONPath, and a scalar result is returned as a string.
 - **Service account.** The token comes from a TokenRequest. It is cached until one minute before it expires, and a token that would expire within the minute is refused.
 - **1Password.** With `OP_SERVICE_ACCOUNT_TOKEN` set, `op` authenticates as that service account. Without it, `op` uses the ambient CLI session and may wait for a person to approve a prompt.
+
+### Exchanging a workload identity
+
+`oidc` gets a short-lived access token for the identity a workload already has, so no credential has to be stored. It takes exactly one identity and one target, and any identity works with any target.
+
+```yaml
+password:
+  valueFrom:
+    oidc:
+      identity:
+        audience: https://sts.acme.dev
+        serviceAccount: {name: reader}
+      exchange:
+        issuer: https://sts.acme.dev
+        audience: orders-api
+        scopes: [read]
+```
+
+The same reference as a string, with URL-encoded parameters:
+
+```text
+oidc://serviceaccount?audience=orders-api&identity_audience=https%3A%2F%2Fsts.acme.dev&issuer=https%3A%2F%2Fsts.acme.dev&name=reader&scope=read&target=exchange
+```
+
+| `identity` | String form | The token to exchange |
+| --- | --- | --- |
+| `serviceAccount: {name}` | `serviceaccount`, `name` | A TokenRequest for a service account in the reference's namespace |
+| `serviceAccount: {tokenFile}` | `serviceaccount`, `token_file` | A projected token of this pod |
+| `eksPodIdentity: {region}` | `eks-pod-identity`, `region` | An AWS STS `GetWebIdentityToken` token for the pod's role. The role needs `sts:GetWebIdentityToken`, and the account needs outbound web identity federation. The region defaults to `AWS_REGION` |
+| `ec2Instance: {region}` | `ec2-instance`, `region` | The same kind of token for the role of an EC2 instance, whose credentials are read with IMDSv2. In a pod this is the role of its node, if the hop limit lets the pod reach IMDS. The region defaults to `AWS_REGION`, then to that of the instance |
+| `spiffe: {socket, id}` | `spiffe`, `socket`, `id` | A JWT-SVID from the Workload API. The socket defaults to `SPIFFE_ENDPOINT_SOCKET` |
+| `spiffe: {tokenFile}` | `spiffe`, `token_file` | A JWT-SVID that a helper wrote to a file |
+| `gcp: {}` | `gcp` | An identity token from the metadata server of a GKE pod or virtual machine |
+| `azure: {clientID}` | `azure`, `identity_client_id` | An Entra token of the AKS workload identity when `AZURE_FEDERATED_TOKEN_FILE` is set, otherwise of the managed identity |
+
+| Target | String form | The access token |
+| --- | --- | --- |
+| `exchange: {issuer or tokenURL, audience, scopes, clientID, clientSecretRef}` | `target=exchange`, `issuer`, `token_url`, `audience`, `scope`, `client_id`, `client_secret=secret://name/key` | From any provider with OAuth 2.0 token exchange (RFC 8693) |
+| `gcp: {provider, serviceAccount, scopes}` | `target=gcp`, `provider`, `service_account`, `scope` | From Google, through a workload identity provider. The scope defaults to `cloud-platform` |
+| `azure: {tenantID, clientID, scope, authority}` | `target=azure`, `tenant_id`, `client_id`, `scope`, `authority` | From Entra, for an application with a federated credential |
+
+- **Identity audience.** `identity.audience` is who the token to exchange is for. It defaults to `https://iam.googleapis.com/<provider>` for `gcp` and `api://AzureADTokenExchange` for `azure`, and is required for `exchange`. An `azure` identity with a `gcp` target needs one too: the application ID URI that the provider allows. A token file already has an audience, so it does not take one.
+- **The platform's own token.** On Google Cloud, a `gcp` identity and a `gcp` target without a `provider` return the pod's own access token. On Azure, an `azure` identity and an `azure` target without a `tenantID` do the same.
+- **Caching.** The access token is cached until one minute before it expires. A client that keeps the resolved value for longer has to hydrate the connection again.
+
+:::caution
+Whoever writes an `oidc` reference chooses which endpoint receives the identity of the process that resolves it, and for which audience. Only accept these references from people you trust with that identity. Endpoints must use https, redirects are not followed, and a token file must hold a JWT in one of the `envvar.oidc.token.dirs`. In the query service, a connection policy whose `SecretSources` leaves out `oidc` refuses these references in credential fields, and an empty policy allows them.
+:::
 
 ### Timeouts and caching
 
@@ -80,6 +129,8 @@ Lookups use the context's properties.
 | --- | --- | --- |
 | `envvar.lookup.timeout` | `5s` | The time one lookup may take |
 | `envvar.1password.lookup.timeout` | `2m` | Replaces the lookup timeout for a 1Password reference read without a service account token, because the prompt waits for a person |
+| `envvar.oidc.lookup.timeout` | `30s` | Replaces the lookup timeout for an `oidc` exchange, which can take several requests |
+| `envvar.oidc.token.dirs` | `/var/run/secrets` | The directories, separated by commas, that an `oidc` token file may be in |
 | `envvar.cache.timeout` | `1m` | How long a Secret or ConfigMap value is cached |
 | `envvar.helm.cache.timeout` | the cache timeout | How long a Helm value is cached |
 

@@ -241,14 +241,15 @@ type ConnectionOptions struct {
 	AllowedTypes []string
 	// SecretSources and URLSources are the value sources (clicky-ui's
 	// SecretValueSource: secret, configmap, helm, serviceaccount, onepassword,
-	// value) the form's credential and URL pickers offer, advertised as the
+	// oidc, value) the form's credential and URL pickers offer, advertised as the
 	// root x-clicky-secret-sources and x-clicky-url-sources hints.
 	SecretSources []string
 	URLSources    []string
 }
 
-// clusterSources are the value sources read from a Kubernetes cluster.
-var clusterSources = []string{"secret", "configmap", "helm", "serviceaccount"}
+// clusterSources are the value sources read from a Kubernetes cluster, or that can
+// be, as oidc is with the identity of a service account.
+var clusterSources = []string{"secret", "configmap", "helm", "serviceaccount", "oidc"}
 
 // ReadsKubernetes is whether a value may come from a Kubernetes cluster, so a
 // connection may select the cluster: an empty source list allows any source.

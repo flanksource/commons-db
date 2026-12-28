@@ -23,24 +23,25 @@ type Policy struct {
 	AllowedTypes []string
 	// SecretSources are where a username, password or certificate may come
 	// from, and URLSources where a URL may: clicky-ui's SecretValueSource
-	// vocabulary (secret, configmap, helm, serviceaccount, onepassword), plus
+	// vocabulary (secret, configmap, helm, serviceaccount, onepassword, oidc), plus
 	// value for a literal.
 	SecretSources []string
 	URLSources    []string
 }
 
 // Value sources, by the reference form each is stored as: secret://,
-// configmap://, helm://, serviceaccount://, op://, or a literal value.
+// configmap://, helm://, serviceaccount://, op://, oidc://, or a literal value.
 const (
 	SourceSecret         = "secret"
 	SourceConfigMap      = "configmap"
 	SourceHelm           = "helm"
 	SourceServiceAccount = "serviceaccount"
 	SourceOnePassword    = "onepassword"
+	SourceOIDC           = "oidc"
 	SourceValue          = "value"
 )
 
-var valueSources = []string{SourceSecret, SourceConfigMap, SourceHelm, SourceServiceAccount, SourceOnePassword, SourceValue}
+var valueSources = []string{SourceSecret, SourceConfigMap, SourceHelm, SourceServiceAccount, SourceOnePassword, SourceOIDC, SourceValue}
 
 func (p Policy) validate() error {
 	known := schema.ConnectionTypes()
@@ -126,8 +127,11 @@ func checkSource(connection, field, value string, allowed []string) error {
 	}
 	if !slices.Contains(allowed, source) {
 		kind := "a " + source + " reference"
-		if source == SourceValue {
+		switch source {
+		case SourceValue:
 			kind = "a literal value"
+		case SourceOIDC:
+			kind = "an oidc reference"
 		}
 		return entity.NewStatusErrorf(http.StatusBadRequest, "literal_secret", "connection %q %s is %s; it must come from %s",
 			connection, field, kind, strings.Join(allowed, ", "))
@@ -154,6 +158,8 @@ func valueSource(value string) (string, error) {
 		return SourceServiceAccount, nil
 	case from.OnePassword != nil:
 		return SourceOnePassword, nil
+	case from.OIDC != nil:
+		return SourceOIDC, nil
 	}
 	return "", fmt.Errorf("unrecognised value reference %q", value)
 }

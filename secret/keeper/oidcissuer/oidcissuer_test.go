@@ -107,6 +107,23 @@ var _ = Describe("an issuer that asks an OpenID Connect provider", func() {
 		Expect(err).NotTo(MatchError(ContainSubstring("opaque")))
 	})
 
+	It("trades a token for an access token that is no JWT", func() {
+		body := `{"access_token":"opaque","expires_in":300}`
+		answer = func(w http.ResponseWriter, _ jwt.MapClaims) { _, _ = w.Write([]byte(body)) }
+		issuer := must(oidcissuer.New(oidcissuer.Options{Issuer: server.URL, Exchange: func(context.Context) (string, error) { return "the.other.one", nil }}))
+		token := must(issuer.AccessToken(ctx, ""))
+		Expect(token.Value).To(Equal("opaque"))
+		Expect(token.ExpiresAt).To(BeTemporally("~", time.Now().Add(5*time.Minute), 5*time.Second))
+		Expect(asked).NotTo(HaveKey("audience"))
+		body = `{"access_token":"opaque","expires_in":"300"}`
+		must(issuer.AccessToken(ctx, "orders"))
+		Expect(asked.Get("audience")).To(Equal("orders"))
+
+		body = `{"access_token":"opaque"}`
+		_, err := issuer.AccessToken(ctx, "orders")
+		Expect(err).To(MatchError(And(ContainSubstring("does not say how long"), Not(ContainSubstring("opaque")))))
+	})
+
 	It("says what the provider refused by its code alone", func() {
 		answer = func(w http.ResponseWriter, _ jwt.MapClaims) {
 			w.WriteHeader(http.StatusBadRequest)
