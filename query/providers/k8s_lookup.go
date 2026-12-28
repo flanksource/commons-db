@@ -27,7 +27,7 @@ func (k8sLogsProvider) LookupFilterValues(
 	if err != nil {
 		return nil, nil, err
 	}
-	scoped, err := connection.KubernetesNamespace(ctx, req.Connection)
+	selector, scoped, err := scopeToConnectionNamespace(ctx, req.Connection, selector)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -38,9 +38,6 @@ func (k8sLogsProvider) LookupFilterValues(
 			return []query.FilterOption{}, &query.Total{Value: 0, Exact: true}, nil
 		}
 		return []query.FilterOption{{Value: scoped}}, &query.Total{Value: 1, Exact: true}, nil
-	}
-	if selector, err = scopeToConnectionNamespace(ctx, req.Connection, selector); err != nil {
-		return nil, nil, err
 	}
 	client, _, err := (connection.KubeconfigConnection{ConnectionName: req.Connection}).Populate(ctx)
 	if err != nil {

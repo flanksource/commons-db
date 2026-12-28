@@ -218,12 +218,12 @@ func (h *execHandler) resolveProfile(w http.ResponseWriter, r *http.Request, nam
 		}
 		p = overridden
 	}
-	required, err := requiresCallerConnection(h.ctx.Wrap(r.Context()), p)
+	p, err = resolveRequiredConnection(h.ctx.Wrap(r.Context()), p)
 	if err != nil {
 		writeExecError(w, http.StatusInternalServerError, "default_connection_failed", err)
 		return query.Profile{}, false
 	}
-	if required {
+	if requiresCallerConnection(p) {
 		h.writeConnectionRequired(w, name, resolved.ConnectionProfile)
 		return query.Profile{}, false
 	}

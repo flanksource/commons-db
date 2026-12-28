@@ -33,7 +33,7 @@ var _ = Describe("a Kubernetes connection scoped to a namespace", func() {
 	scope := func(connection, base string) ([]workload.Resource, error) {
 		selector, err := kubernetesTargetSelector(base, nil)
 		Expect(err).ToNot(HaveOccurred())
-		scoped, err := scopeToConnectionNamespace(ctx, connection, selector)
+		scoped, _, err := scopeToConnectionNamespace(ctx, connection, selector)
 		if err != nil {
 			return nil, err
 		}
@@ -62,15 +62,25 @@ var _ = Describe("a Kubernetes connection scoped to a namespace", func() {
 	})
 
 	DescribeTable("offers only its namespace to the namespace filter",
-		func(search string, want []query.FilterOption) {
-			options, total, err := k8sLogsProvider{}.LookupFilterValues(ctx, query.ProviderRequest{Connection: scopedConnection},
+		func(base, search string, want []query.FilterOption) {
+			options, total, err := k8sLogsProvider{}.LookupFilterValues(ctx, query.ProviderRequest{Connection: scopedConnection, Query: base},
 				query.FilterValueSearch{Binding: query.ColumnFilterBinding{Column: "namespace", Field: "namespace"}, Search: search})
 			Expect(err).ToNot(HaveOccurred())
 			Expect(options).To(Equal(want))
 			Expect(total).To(Equal(&query.Total{Value: int64(len(want)), Exact: true}))
 		},
-		Entry("with no search", "", []query.FilterOption{{Value: scopedNamespace}}),
-		Entry("with a search it matches", "ant-a", []query.FilterOption{{Value: scopedNamespace}}),
-		Entry("with a search it does not match", "billing", []query.FilterOption{}),
+		Entry("with no search", "", "", []query.FilterOption{{Value: scopedNamespace}}),
+		Entry("with a search it matches", "", "ant-a", []query.FilterOption{{Value: scopedNamespace}}),
+		Entry("with a search it does not match", "", "billing", []query.FilterOption{}),
+		Entry("when the query pins the same namespace", "namespace=tenant-a", "", []query.FilterOption{{Value: scopedNamespace}}),
 	)
+
+	It("refuses namespace options for a query pinning another namespace", func() {
+		options, total, err := k8sLogsProvider{}.LookupFilterValues(ctx,
+			query.ProviderRequest{Connection: scopedConnection, Query: "namespace=tenant-b name=api"},
+			query.FilterValueSearch{Binding: query.ColumnFilterBinding{Column: "namespace", Field: "namespace"}})
+		Expect(err).To(MatchError(And(ContainSubstring(`"tenant-b"`), ContainSubstring(`scoped to namespace "tenant-a"`))))
+		Expect(options).To(BeNil())
+		Expect(total).To(BeNil())
+	})
 })

@@ -181,19 +181,18 @@ func (s *Service) profileCommand(profile query.Profile, use string, global *pfla
 			return err
 		}
 		options.Params, options.Filters = params, filters
-		required, err := requiresCallerConnection(s.context().Wrap(c.Context()), profile)
-		if err != nil {
-			return err
-		}
-		if options.Connection == "" && required && interactiveTerminal() {
-			if options.Connection, err = s.promptConnection(c.Context(), profile); err != nil {
-				return err
+		var chooseConnection func(query.Profile) (string, error)
+		if options.Connection == "" && interactiveTerminal() {
+			chooseConnection = func(profile query.Profile) (string, error) {
+				connection, err := s.promptConnection(c.Context(), profile)
+				if err == nil {
+					// Echo the flag so the run can be repeated from a script.
+					fmt.Fprintf(c.ErrOrStderr(), "using --connection %q\n", connection)
+				}
+				return connection, err
 			}
-			// The choice is echoed as the flag that makes it, so the same run can be
-			// repeated where nobody is at a terminal to answer.
-			fmt.Fprintf(c.ErrOrStderr(), "using --connection %q\n", options.Connection)
 		}
-		result, err := s.Run(entity.ContextWithOperationSurface(c.Context(), "cli"), profile.Name, options)
+		result, err := s.runProfile(entity.ContextWithOperationSurface(c.Context(), "cli"), profile.Name, options, chooseConnection)
 		if err != nil {
 			return err
 		}
