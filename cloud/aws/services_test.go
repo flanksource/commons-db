@@ -35,6 +35,25 @@ var _ = Describe("STS", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(*identity).To(Equal(cloudaws.CallerIdentity{Account: "123456789012", ARN: "arn:aws:iam::123456789012:user/example", UserID: "UID"}))
 	})
+
+	It("gives a web identity token for an audience", func(ctx SpecContext) {
+		token := "the.jwt"
+		session, _ := fakeAWS(func(w http.ResponseWriter, r *http.Request) {
+			defer GinkgoRecover()
+			expectSigned(r, "sts")
+			Expect(readForm(r)).To(Equal(url.Values{"Action": {"GetWebIdentityToken"}, "Version": {"2011-06-15"},
+				"Audience.member.1": {"https://sts.acme.dev"}, "SigningAlgorithm": {"RS256"}}))
+			_, _ = w.Write([]byte(`<GetWebIdentityTokenResponse><GetWebIdentityTokenResult><WebIdentityToken>` + token + `</WebIdentityToken><Expiration>2025-11-11T22:44:21.703Z</Expiration></GetWebIdentityTokenResult></GetWebIdentityTokenResponse>`))
+		})
+		got, err := session.STS().GetWebIdentityToken(ctx, "https://sts.acme.dev")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(*got).To(Equal(cloudaws.WebIdentityToken{Value: "the.jwt", Expires: time.Date(2025, 11, 11, 22, 44, 21, 703000000, time.UTC)}))
+		token = ""
+		_, err = session.STS().GetWebIdentityToken(ctx, "https://sts.acme.dev")
+		Expect(err).To(MatchError(ContainSubstring("has no token")))
+		_, err = session.STS().GetWebIdentityToken(ctx, "")
+		Expect(err).To(MatchError(ContainSubstring("needs an audience")))
+	})
 })
 
 var _ = Describe("KMS", func() {

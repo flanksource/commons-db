@@ -71,6 +71,8 @@ type EnvVarSource struct {
 	// service-account token when OP_SERVICE_ACCOUNT_TOKEN is set, otherwise the
 	// ambient CLI session.
 	OnePassword *string `json:"onePassword,omitempty" yaml:"onePassword,omitempty" protobuf:"bytes,5,opt,name=onePassword"`
+	// OIDC exchanges the identity of a workload for an access token.
+	OIDC *OIDCSource `json:"oidc,omitempty" yaml:"oidc,omitempty" protobuf:"bytes,6,opt,name=oidc"`
 }
 
 // OnePasswordScheme prefixes a 1Password secret reference (op://vault/item/field).
@@ -81,7 +83,8 @@ func (e EnvVarSource) IsEmpty() bool {
 		(e.HelmRef == nil || e.HelmRef.IsEmpty()) &&
 		(e.ConfigMapKeyRef == nil || e.ConfigMapKeyRef.IsEmpty()) &&
 		(e.SecretKeyRef == nil || e.SecretKeyRef.IsEmpty()) &&
-		(e.OnePassword == nil || *e.OnePassword == "")
+		(e.OnePassword == nil || *e.OnePassword == "") &&
+		e.OIDC == nil
 }
 
 func (e EnvVarSource) String() string {
@@ -99,6 +102,9 @@ func (e EnvVarSource) String() string {
 	}
 	if e.OnePassword != nil {
 		return *e.OnePassword
+	}
+	if e.OIDC != nil {
+		return e.OIDC.String()
 	}
 	return ""
 }
@@ -174,6 +180,11 @@ func (EnvVar) GormDBDataType(db *gorm.DB, field *schema.Field) string {
 func (e EnvVar) Value() (driver.Value, error) {
 	if e.ValueFrom == nil {
 		return e.ValueStatic, nil
+	}
+	if e.ValueFrom.OIDC != nil {
+		if err := e.ValueFrom.OIDC.Validate(); err != nil {
+			return nil, err
+		}
 	}
 	return e.ValueFrom.String(), nil
 }
@@ -258,6 +269,15 @@ func (e *EnvVar) Scan(value any) error {
 					OnePassword: &ref,
 				},
 			}
+			return nil
+		}
+
+		if strings.HasPrefix(v, OIDCScheme) {
+			source, err := parseOIDCSource(v)
+			if err != nil {
+				return err
+			}
+			*e = EnvVar{ValueFrom: &EnvVarSource{OIDC: source}}
 			return nil
 		}
 

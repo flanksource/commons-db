@@ -46,6 +46,32 @@ func (c *STS) GetCallerIdentity(ctx context.Context) (*CallerIdentity, error) {
 	return &out.Result, nil
 }
 
+// WebIdentityToken is an OIDC token that says which AWS principal this is.
+type WebIdentityToken struct {
+	Value   string    `xml:"WebIdentityToken"`
+	Expires time.Time `xml:"Expiration"`
+}
+
+// GetWebIdentityToken gives a token for an audience outside of AWS, signed by the
+// issuer of the account, which needs outbound web identity federation. It lasts five
+// minutes. The global endpoint does not have it.
+func (c *STS) GetWebIdentityToken(ctx context.Context, audience string) (*WebIdentityToken, error) {
+	if audience == "" {
+		return nil, errors.New("aws sts GetWebIdentityToken: a token needs an audience")
+	}
+	var out struct {
+		Token WebIdentityToken `xml:"GetWebIdentityTokenResult"`
+	}
+	params := url.Values{"Audience.member.1": {audience}, "SigningAlgorithm": {"RS256"}}
+	if err := c.svc.queryCall(ctx, stsAPIVersion, "GetWebIdentityToken", params, &out); err != nil {
+		return nil, err
+	}
+	if out.Token.Value == "" {
+		return nil, errors.New("aws sts GetWebIdentityToken: the response has no token")
+	}
+	return &out.Token, nil
+}
+
 // PrincipalKind is what sort of principal an ARN names.
 type PrincipalKind string
 

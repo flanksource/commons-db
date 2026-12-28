@@ -83,6 +83,20 @@ var _ = Describe("a connection policy", func() {
 		Expect(layers.find("billing").Connection.Password).To(Equal("secret://db/password"))
 	})
 
+	It("accepts an oidc exchange only where it is a source", func() {
+		body := map[string]any{"name": "billing", "type": models.ConnectionTypePostgres, "url": "postgres://db",
+			"password": "oidc://serviceaccount?identity_audience=sts&issuer=https%3A%2F%2Fsts.acme.dev&name=reader&target=exchange"}
+		_, err := service.Create(context.Background(), body)
+		expectStatus(err, http.StatusBadRequest, "literal_secret")
+		Expect(err).To(MatchError(ContainSubstring("password is an oidc reference")))
+
+		policy := sqlPolicy
+		policy.SecretSources = []string{SourceOIDC}
+		_, err = newStoreService(newAppStoreProvider(layers, nil), policy).Create(context.Background(), body)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(layers.find("billing").Connection.Password).To(Equal(body["password"]))
+	})
+
 	It("lists, looks up and dashboards only the allowed types", func() {
 		listed, err := service.List(ListOptions{})
 		Expect(err).NotTo(HaveOccurred())

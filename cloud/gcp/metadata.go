@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"github.com/flanksource/commons-db/cloud/internal/endpoint"
 )
 
@@ -142,4 +144,25 @@ func (m *Metadata) InstanceToken(ctx context.Context, audience string) (string, 
 		return "", errors.New("gcp: an instance token needs an audience")
 	}
 	return m.Get(ctx, "instance/service-accounts/default/identity?"+url.Values{"audience": {audience}, "format": {"full"}}.Encode())
+}
+
+// AccessToken is one of the service account that this instance or GKE pod runs as.
+// A virtual machine only gives scopes that it was created with.
+func (m *Metadata) AccessToken(ctx context.Context, scopes []string) (*oauth2.Token, error) {
+	if len(scopes) == 0 {
+		return nil, errors.New("gcp: an access token needs scopes")
+	}
+	body, err := m.Get(ctx, "instance/service-accounts/default/token?"+url.Values{"scopes": {strings.Join(scopes, ",")}}.Encode())
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		AccessToken string `json:"access_token"`
+		TokenType   string `json:"token_type"`
+		Seconds     int64  `json:"expires_in"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil || out.AccessToken == "" || out.Seconds <= 0 {
+		return nil, errors.New("gcp: the answer of the metadata server has no access token that expires")
+	}
+	return &oauth2.Token{AccessToken: out.AccessToken, TokenType: out.TokenType, Expiry: time.Now().Add(time.Duration(out.Seconds) * time.Second)}, nil
 }
