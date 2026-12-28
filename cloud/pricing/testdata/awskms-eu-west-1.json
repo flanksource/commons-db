@@ -1,0 +1,90 @@
+{
+  "publicationDate": "2026-12-10T17:55:52Z",
+  "products": {
+    "SQRX9FJCBSMCSJ62": {
+      "sku": "SQRX9FJCBSMCSJ62",
+      "attributes": {
+        "usagetype": "eu-west-1-KMS-Requests-Asymmetric-RSA_2048"
+      }
+    },
+    "GD24Q3NRUQ5AFYNR": {
+      "sku": "GD24Q3NRUQ5AFYNR",
+      "attributes": {
+        "usagetype": "eu-west-1-KMS-Keys"
+      }
+    },
+    "EYQY7XGVYUVXDM4F": {
+      "sku": "EYQY7XGVYUVXDM4F",
+      "attributes": {
+        "usagetype": "eu-west-1-KMS-Requests-Asymmetric"
+      }
+    }
+  },
+  "terms": {
+    "OnDemand": {
+      "GD24Q3NRUQ5AFYNR": {
+        "GD24Q3NRUQ5AFYNR.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "GD24Q3NRUQ5AFYNR",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "GD24Q3NRUQ5AFYNR.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "GD24Q3NRUQ5AFYNR.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$1 per customer managed KMS key version in EU (Ireland)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Keys",
+              "pricePerUnit": {
+                "USD": "1.0000000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "EYQY7XGVYUVXDM4F": {
+        "EYQY7XGVYUVXDM4F.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "EYQY7XGVYUVXDM4F",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "EYQY7XGVYUVXDM4F.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "EYQY7XGVYUVXDM4F.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.15 per 10000 KMS Asymmetric Requests excluding RSA 2048 in EU (Ireland)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Requests",
+              "pricePerUnit": {
+                "USD": "0.0000150000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "SQRX9FJCBSMCSJ62": {
+        "SQRX9FJCBSMCSJ62.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "SQRX9FJCBSMCSJ62",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "SQRX9FJCBSMCSJ62.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "SQRX9FJCBSMCSJ62.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.03 per 10000 KMS RSA 2048 requests in EU (Ireland)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Requests",
+              "pricePerUnit": {
+                "USD": "0.0000030000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    }
+  }
+}

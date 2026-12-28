@@ -1,0 +1,188 @@
+{
+  "publicationDate": "2026-12-14T23:07:27Z",
+  "products": {
+    "63RZCDG73UF8YMMP": {
+      "sku": "63RZCDG73UF8YMMP",
+      "attributes": {
+        "usagetype": "EU-Tables-TimedStorage-ByteHrs"
+      }
+    },
+    "YETM5A6BS576AP85": {
+      "sku": "YETM5A6BS576AP85",
+      "attributes": {
+        "usagetype": "EU-Vectors-TimedStorage-ByteHrs"
+      }
+    },
+    "JCJBYHA27736F6ZK": {
+      "sku": "JCJBYHA27736F6ZK",
+      "attributes": {
+        "usagetype": "EU-Annotation-TimedStorage-ByteHrs"
+      }
+    },
+    "4AJHPB29ZPVFADXP": {
+      "sku": "4AJHPB29ZPVFADXP",
+      "attributes": {
+        "usagetype": "EU-TimedStorage-ByteHrs"
+      }
+    },
+    "R7JCQ7RZKE2SBTSK": {
+      "sku": "R7JCQ7RZKE2SBTSK",
+      "attributes": {
+        "usagetype": "EU-Files-TimedStorage-ByteHrs"
+      }
+    }
+  },
+  "terms": {
+    "OnDemand": {
+      "4AJHPB29ZPVFADXP": {
+        "4AJHPB29ZPVFADXP.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "4AJHPB29ZPVFADXP",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "4AJHPB29ZPVFADXP.JRTCKXETXF.PGHJ3S3EYE": {
+              "rateCode": "4AJHPB29ZPVFADXP.JRTCKXETXF.PGHJ3S3EYE",
+              "description": "$0.023 per GB - first 50 TB / month of storage used",
+              "beginRange": "0",
+              "endRange": "51200",
+              "unit": "GB-Mo",
+              "pricePerUnit": {
+                "USD": "0.0230000000"
+              },
+              "appliesTo": []
+            },
+            "4AJHPB29ZPVFADXP.JRTCKXETXF.D42MF2PVJS": {
+              "rateCode": "4AJHPB29ZPVFADXP.JRTCKXETXF.D42MF2PVJS",
+              "description": "$0.022 per GB - next 450 TB / month of storage used",
+              "beginRange": "51200",
+              "endRange": "512000",
+              "unit": "GB-Mo",
+              "pricePerUnit": {
+                "USD": "0.0220000000"
+              },
+              "appliesTo": []
+            },
+            "4AJHPB29ZPVFADXP.JRTCKXETXF.PXJDJ3YRG3": {
+              "rateCode": "4AJHPB29ZPVFADXP.JRTCKXETXF.PXJDJ3YRG3",
+              "description": "$0.021 per GB - storage used / month over 500 TB",
+              "beginRange": "512000",
+              "endRange": "Inf",
+              "unit": "GB-Mo",
+              "pricePerUnit": {
+                "USD": "0.0210000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "63RZCDG73UF8YMMP": {
+        "63RZCDG73UF8YMMP.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "63RZCDG73UF8YMMP",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "63RZCDG73UF8YMMP.JRTCKXETXF.PGHJ3S3EYE": {
+              "rateCode": "63RZCDG73UF8YMMP.JRTCKXETXF.PGHJ3S3EYE",
+              "description": "$0.0265 per GB-Mo for First 50 TB of Storage in S3 Table Buckets in EU (Ireland)",
+              "beginRange": "0",
+              "endRange": "51200",
+              "unit": "GB-Mo",
+              "pricePerUnit": {
+                "USD": "0.0265000000"
+              },
+              "appliesTo": []
+            },
+            "63RZCDG73UF8YMMP.JRTCKXETXF.D42MF2PVJS": {
+              "rateCode": "63RZCDG73UF8YMMP.JRTCKXETXF.D42MF2PVJS",
+              "description": "$0.0253 per GB-Mo for Next 450 TB of Storage in S3 Table Buckets in EU (Ireland)",
+              "beginRange": "51200",
+              "endRange": "512000",
+              "unit": "GB-Mo",
+              "pricePerUnit": {
+                "USD": "0.0253000000"
+              },
+              "appliesTo": []
+            },
+            "63RZCDG73UF8YMMP.JRTCKXETXF.PXJDJ3YRG3": {
+              "rateCode": "63RZCDG73UF8YMMP.JRTCKXETXF.PXJDJ3YRG3",
+              "description": "$0.0242 per GB-Mo for Over 500 TB of Storage in S3 Table Buckets in EU (Ireland)",
+              "beginRange": "512000",
+              "endRange": "Inf",
+              "unit": "GB-Mo",
+              "pricePerUnit": {
+                "USD": "0.0242000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "R7JCQ7RZKE2SBTSK": {
+        "R7JCQ7RZKE2SBTSK.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "R7JCQ7RZKE2SBTSK",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "R7JCQ7RZKE2SBTSK.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "R7JCQ7RZKE2SBTSK.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.33 per GB-Mo of Storage in Files ",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "GB-Mo",
+              "pricePerUnit": {
+                "USD": "0.3300000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "YETM5A6BS576AP85": {
+        "YETM5A6BS576AP85.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "YETM5A6BS576AP85",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "YETM5A6BS576AP85.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "YETM5A6BS576AP85.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.06 per GB-Mo of Storage in Vectors ",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "GB-Mo",
+              "pricePerUnit": {
+                "USD": "0.0600000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      },
+      "JCJBYHA27736F6ZK": {
+        "JCJBYHA27736F6ZK.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "JCJBYHA27736F6ZK",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "JCJBYHA27736F6ZK.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "JCJBYHA27736F6ZK.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.023 per GB-Mo of Storage in Annotations ",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "GB-Mo",
+              "pricePerUnit": {
+                "USD": "0.0230000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    }
+  }
+}
