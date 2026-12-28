@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // Content types of a Module.
@@ -139,6 +140,51 @@ func (c *Client) SetSchedules(ctx context.Context, worker string, crons ...strin
 func (c *Client) PutDomain(ctx context.Context, worker, hostname string, zone Zone) error {
 	in := map[string]any{"hostname": hostname, "service": worker, "zone_id": zone.ID, "zone_name": zone.Name, "enabled": true, "previews_enabled": false}
 	return c.do(ctx, http.MethodPut, c.account+"/workers/domains", in, nil)
+}
+
+// DeleteWorker deletes a Worker, with its versions and deployments. It is no
+// error when there is none. Cloudflare refuses it while another Worker has a
+// ServiceBinding to it: delete that one first.
+func (c *Client) DeleteWorker(ctx context.Context, name string) error {
+	if name == "" {
+		return errors.New("cloudflare: the Worker to delete has no name")
+	}
+	return c.delete(ctx, c.worker(name))
+}
+
+// Domain is a hostname that a Worker is served at.
+type Domain struct {
+	ID       string `json:"id"`
+	Hostname string `json:"hostname"`
+	// Worker is the name of the one that it serves.
+	Worker   string `json:"service"`
+	ZoneID   string `json:"zone_id"`
+	ZoneName string `json:"zone_name"`
+}
+
+// FindDomain is the domain of a hostname, or nil. PutDomain takes a hostname over
+// from another Worker, so look here first.
+func (c *Client) FindDomain(ctx context.Context, hostname string) (*Domain, error) {
+	var domains []Domain
+	// The API has a filter for this list, and no pages.
+	if err := c.do(ctx, http.MethodGet, c.account+"/workers/domains?"+url.Values{"hostname": {hostname}}.Encode(), nil, &domains); err != nil {
+		return nil, err
+	}
+	for i := range domains {
+		if strings.EqualFold(domains[i].Hostname, hostname) {
+			return &domains[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// DeleteDomain stops serving a Worker at a domain, by the ID that FindDomain has.
+// It is no error when there is none.
+func (c *Client) DeleteDomain(ctx context.Context, id string) error {
+	if id == "" {
+		return errors.New("cloudflare: the domain to delete has no ID")
+	}
+	return c.delete(ctx, c.account+"/workers/domains/"+url.PathEscape(id))
 }
 
 func (c *Client) worker(name string) string {

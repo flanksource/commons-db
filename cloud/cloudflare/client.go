@@ -29,6 +29,9 @@ const (
 	maxErrorBody  = 64 << 10
 	pageSize      = 50
 	maxPages      = 100
+
+	// codeNoRoute is "Could not route to ...", which an account or ID of the wrong form gets.
+	codeNoRoute = 7003
 )
 
 // Options configures a Client.
@@ -157,6 +160,17 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		return fmt.Errorf("cloudflare: %s %s: decoding result: %w", method, where, err)
 	}
 	return nil
+}
+
+// delete deletes what is at path, unless it is gone already.
+func (c *Client) delete(ctx context.Context, path string) error {
+	err := c.do(ctx, http.MethodDelete, path, nil, nil)
+	var apiErr *APIError
+	// Without a route, the account or an ID is wrong, which says nothing of what is there.
+	if IsNotFound(err) && errors.As(err, &apiErr) && apiErr.Code != codeNoRoute {
+		return nil
+	}
+	return err
 }
 
 func newAPIError(status int, raw []byte) *APIError {

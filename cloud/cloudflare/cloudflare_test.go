@@ -28,6 +28,8 @@ type request struct {
 	Body  any
 }
 
+type refusal struct{ status, code int }
+
 var _ = Describe("Client", func() {
 	var (
 		client  *cloudflare.Client
@@ -35,10 +37,12 @@ var _ = Describe("Client", func() {
 		answers map[string]string
 		// statuses are those of the first answers. After them it is 200.
 		statuses []int
+		// refusals are always the answer to a request.
+		refusals map[string]refusal
 	)
 
 	BeforeEach(func() {
-		asked, answers, statuses = nil, map[string]string{}, nil
+		asked, answers, statuses, refusals = nil, map[string]string{}, nil, map[string]refusal{}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer GinkgoRecover()
 			Expect(r.Header.Get("Authorization")).To(Equal("Bearer the-token"))
@@ -54,6 +58,11 @@ var _ = Describe("Client", func() {
 				statuses = statuses[1:]
 				w.WriteHeader(status)
 				_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10007,"message":"no"}],"result":null}`))
+				return
+			}
+			if refused, ok := refusals[got.Line]; ok {
+				w.WriteHeader(refused.status)
+				_, _ = fmt.Fprintf(w, `{"success":false,"errors":[{"code":%d,"message":"no"}],"result":null}`, refused.code)
 				return
 			}
 			answer, ok := answers[got.Line+"#"+r.URL.Query().Get("page")]
@@ -230,6 +239,64 @@ var _ = Describe("Client", func() {
 		Entry("without a permission", func(r *cloudflare.TokenRequest) { r.Grants[0].Permissions = nil }),
 		Entry("without a resource", func(r *cloudflare.TokenRequest) { r.Grants[0].Resource = "" }),
 	)
+
+	It("finds a domain, and the Worker that it serves", func(ctx SpecContext) {
+		answers["GET /accounts/a/workers/domains"] = `[{"id":"1","hostname":"old.ai.example.com","service":"other"},{"id":"2","hostname":"ai.example.com","service":"gateway","zone_id":"z","zone_name":"example.com","enabled":true}]`
+		Expect(client.FindDomain(ctx, "AI.example.com")).To(Equal(&cloudflare.Domain{ID: "2", Hostname: "ai.example.com", Worker: "gateway", ZoneID: "z", ZoneName: "example.com"}))
+		Expect(client.FindDomain(ctx, "none.example.com")).To(BeNil())
+		Expect(asked).To(Equal([]request{
+			{Line: "GET /accounts/a/workers/domains", Query: map[string][]string{"hostname": {"AI.example.com"}}},
+			{Line: "GET /accounts/a/workers/domains", Query: map[string][]string{"hostname": {"none.example.com"}}},
+		}))
+	})
+
+	const secretsPath = "/accounts/a/secrets_store/stores/s/secrets"
+	deletions := map[string]struct {
+		line   string
+		delete func(SpecContext) error
+	}{
+		"a Worker": {"DELETE /accounts/a/workers/workers/gateway", func(ctx SpecContext) error { return client.DeleteWorker(ctx, "gateway") }},
+		"a domain": {"DELETE /accounts/a/workers/domains/2", func(ctx SpecContext) error { return client.DeleteDomain(ctx, "2") }},
+		"a secret": {"DELETE " + secretsPath + "/2", func(ctx SpecContext) error { return client.DeleteSecret(ctx, "s", "KEY") }},
+	}
+	for name, deletion := range deletions {
+		Describe("deleting "+name, func() {
+			last := func() request { return asked[len(asked)-1] }
+			// refuse makes the deletion itself fail, and not what is asked before it.
+			var refuse func(status, code int)
+			BeforeEach(func() {
+				answers["GET "+secretsPath] = `[{"id":"1","name":"KEY_OLD"},{"id":"2","name":"KEY"}]`
+				refuse = func(status, code int) { refusals[deletion.line] = refusal{status, code} }
+			})
+
+			It("asks for that and no more", func(ctx SpecContext) {
+				Expect(deletion.delete(ctx)).To(Succeed())
+				Expect(last()).To(Equal(request{Line: deletion.line, Query: map[string][]string{}}))
+			})
+
+			It("is done when it is gone already", func(ctx SpecContext) {
+				refuse(http.StatusNotFound, 10007)
+				Expect(deletion.delete(ctx)).To(Succeed())
+				Expect(last().Line).To(Equal(deletion.line))
+			})
+
+			It("says when it was refused, or asked in the wrong place", func(ctx SpecContext) {
+				refuse(http.StatusForbidden, 10000)
+				Expect(deletion.delete(ctx)).To(Equal(&cloudflare.APIError{StatusCode: 403, Code: 10000, Message: "no"}))
+				refuse(http.StatusNotFound, 7003)
+				Expect(deletion.delete(ctx)).To(Equal(&cloudflare.APIError{StatusCode: 404, Code: 7003, Message: "no"}))
+			})
+		})
+	}
+
+	It("deletes no secret that is not there, and nothing without a name", func(ctx SpecContext) {
+		answers["GET "+secretsPath] = `[{"id":"1","name":"KEY_OLD"}]`
+		Expect(client.DeleteSecret(ctx, "s", "KEY")).To(Succeed())
+		Expect(asked).To(HaveExactElements(HaveField("Line", "GET "+secretsPath)))
+		Expect(client.DeleteWorker(ctx, "")).NotTo(Succeed())
+		Expect(client.DeleteDomain(ctx, "")).NotTo(Succeed())
+		Expect(asked).To(HaveLen(1))
+	})
 
 	It("says what is missing", func(ctx SpecContext) {
 		statuses = []int{http.StatusNotFound}
