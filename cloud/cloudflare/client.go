@@ -1,5 +1,6 @@
 // Package cloudflare is a thin, SDK-free client for the parts of the Cloudflare
-// API that installing a Worker takes: Workers, D1, Secrets Store and zones.
+// API that installing a Worker takes: Workers, D1, Secrets Store, zones and API
+// tokens.
 package cloudflare
 
 import (

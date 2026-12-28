@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -186,6 +187,49 @@ var _ = Describe("Client", func() {
 			{Line: "PATCH " + secrets + "/2", Query: map[string][]string{}, Body: map[string]any{"value": "two"}},
 		}))
 	})
+
+	It("creates a token for one zone, tries it and deletes it", func(ctx SpecContext) {
+		answers["GET /accounts/a/tokens/permission_groups"] = `[{"id":"g","name":"DNS Write","scopes":["com.cloudflare.api.account.zone"]}]`
+		answers["POST /accounts/a/tokens"] = `{"id":"t","name":"dns","status":"active","value":"the-new-token"}`
+		answers["GET /accounts/a/tokens/verify"] = `{"id":"t","status":"active"}`
+		Expect(client.ListPermissions(ctx)).To(Equal([]cloudflare.Permission{{ID: "g", Name: "DNS Write", Scopes: []string{"com.cloudflare.api.account.zone"}}}))
+		Expect(client.CreateToken(ctx, cloudflare.TokenRequest{Name: "dns", Expires: time.Date(2027, 1, 2, 5, 0, 0, 0, time.FixedZone("", 7200)),
+			Grants: []cloudflare.Grant{{Permissions: []string{"g"}, Resource: cloudflare.OnZone("z")}, {Permissions: []string{"h", "i"}, Resource: cloudflare.OnAccount("a")}}})).
+			To(Equal(&cloudflare.Token{ID: "t", Name: "dns", Status: "active", Value: "the-new-token"}))
+		Expect(client.VerifyToken(ctx)).To(Equal(&cloudflare.Token{ID: "t", Status: "active"}))
+		Expect(client.DeleteToken(ctx, "t")).To(Succeed())
+		Expect(asked[1].Body).To(Equal(map[string]any{"name": "dns", "expires_on": "2027-01-02T03:00:00Z", "policies": []any{
+			map[string]any{"effect": "allow", "permission_groups": []any{map[string]any{"id": "g"}}, "resources": map[string]any{"com.cloudflare.api.account.zone.z": "*"}},
+			map[string]any{"effect": "allow", "permission_groups": []any{map[string]any{"id": "h"}, map[string]any{"id": "i"}}, "resources": map[string]any{"com.cloudflare.api.account.a": "*"}},
+		}}))
+		Expect(asked[3].Line).To(Equal("DELETE /accounts/a/tokens/t"))
+	})
+
+	It("does not create a second token when it cannot tell whether there is one", func(ctx SpecContext) {
+		request := cloudflare.TokenRequest{Name: "dns", Expires: time.Now(), Grants: []cloudflare.Grant{{Permissions: []string{"g"}, Resource: cloudflare.OnZone("z")}}}
+		statuses = []int{http.StatusBadGateway}
+		_, err := client.CreateToken(ctx, request)
+		Expect(err).To(MatchError(ContainSubstring("502")))
+		Expect(asked).To(HaveLen(1))
+		answers["POST /accounts/a/tokens"] = `{"id":"t"}`
+		_, err = client.CreateToken(ctx, request)
+		Expect(err).To(MatchError(ContainSubstring("there may be one now")))
+	})
+
+	DescribeTable("asks for no token that says too little", func(ctx SpecContext, change func(*cloudflare.TokenRequest)) {
+		request := cloudflare.TokenRequest{Name: "dns", Expires: time.Now(), Grants: []cloudflare.Grant{{Permissions: []string{"g"}, Resource: cloudflare.OnZone("z")}}}
+		change(&request)
+		_, err := client.CreateToken(ctx, request)
+		Expect(err).To(HaveOccurred())
+		Expect(client.DeleteToken(ctx, "")).NotTo(Succeed())
+		Expect(asked).To(BeEmpty())
+	},
+		Entry("without a name", func(r *cloudflare.TokenRequest) { r.Name = "" }),
+		Entry("without an end", func(r *cloudflare.TokenRequest) { r.Expires = time.Time{} }),
+		Entry("without a grant", func(r *cloudflare.TokenRequest) { r.Grants = nil }),
+		Entry("without a permission", func(r *cloudflare.TokenRequest) { r.Grants[0].Permissions = nil }),
+		Entry("without a resource", func(r *cloudflare.TokenRequest) { r.Grants[0].Resource = "" }),
+	)
 
 	It("says what is missing", func(ctx SpecContext) {
 		statuses = []int{http.StatusNotFound}
