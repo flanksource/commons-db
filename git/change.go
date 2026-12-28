@@ -56,6 +56,9 @@ type FileChange struct {
 // full SHA which Base lacks onto Base with git rebase: linear, each commit's
 // message, author and date kept, so it takes no Trailers. It must share
 // history with Base (ErrUnrelatedHistories).
+//
+// PickDiff, instead of any other content, cherry-picks the net change between
+// two commits as one commit by Author.
 type ChangeRequest struct {
 	Base               string
 	BaseSHA            string
@@ -70,6 +73,7 @@ type ChangeRequest struct {
 	Squash             bool
 	CherryPick         []string
 	CherryPickMainline int
+	PickDiff           *PickDiff
 	// Merge merges each head in order onto the base with a merge commit of
 	// its own; it takes no other content.
 	Merge       []MergeCommit
@@ -194,6 +198,9 @@ func (r ChangeRequest) validate() error {
 // validateContent checks what the change carries: a head commit, a rebase, or
 // commits to pick and files, each with the options it takes.
 func (r ChangeRequest) validateContent() error {
+	if r.PickDiff != nil {
+		return r.validatePickDiff()
+	}
 	if len(r.Merge) > 0 {
 		return r.validateMerge()
 	}
@@ -243,7 +250,7 @@ func baseMoved(request ChangeRequest, actual string) error {
 // needsWorktree reports a change only a worktree can land: replayed,
 // rebased, reset or merged commits. Files alone are committed without one.
 func (r ChangeRequest) needsWorktree() bool {
-	return r.Head != "" || r.Rebase != "" || len(r.CherryPick) > 0 || len(r.Merge) > 0
+	return r.Head != "" || r.Rebase != "" || len(r.CherryPick) > 0 || len(r.Merge) > 0 || r.PickDiff != nil
 }
 
 func (c *Cache) applyInWorktree(ctx context.Context, repo *Repository, base Ref, request ChangeRequest) (ChangeResult, error) {

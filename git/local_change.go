@@ -84,7 +84,7 @@ func pickLocal(ctx context.Context, options LocalCherryPickOptions, tip, sha str
 	if tree == tipTree {
 		return "", &CherryPickEmptyError{Commit: sha, Base: options.Base}
 	}
-	meta, err := runLocal(ctx, options.Dir, nil, "show", "-s", "--format=%an%x00%ae%x00%ad%x00%B", "--date=raw", "--end-of-options", sha)
+	meta, err := runLocal(ctx, options.Dir, &localInput{env: options.env}, "show", "-s", "--format=%an%x00%ae%x00%ad%x00%B", "--date=raw", "--end-of-options", sha)
 	if err != nil {
 		return "", err
 	}
@@ -100,7 +100,7 @@ func pickLocal(ctx context.Context, options LocalCherryPickOptions, tip, sha str
 // pickParent is what sha's changes are taken against: its only parent, the
 // mainline one of a merge commit, or the empty tree of a root commit.
 func pickParent(ctx context.Context, options LocalCherryPickOptions, sha string) (string, error) {
-	out, err := runLocal(ctx, options.Dir, nil, "rev-list", "--parents", "--max-count=1", "--end-of-options", sha)
+	out, err := runLocal(ctx, options.Dir, &localInput{env: options.env}, "rev-list", "--parents", "--max-count=1", "--end-of-options", sha)
 	if err != nil {
 		return "", fmt.Errorf("cherry-pick commit %s: %w", sha, err)
 	}

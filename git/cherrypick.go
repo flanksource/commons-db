@@ -37,6 +37,9 @@ func (e *CherryPickEmptyError) Error() string {
 // request.Pick, appending request.Trailers to each landed commit unless they
 // are squashed, and returns the commits skipped as already applied.
 func (w *Worktree) cherryPick(ctx context.Context, request ChangeRequest) ([]string, error) {
+	if request.PickDiff != nil {
+		return w.pickDiff(ctx, request)
+	}
 	if len(request.CherryPick) == 0 {
 		return nil, nil
 	}
@@ -97,7 +100,10 @@ func (w *Worktree) pickOne(ctx context.Context, options pickOptions) (bool, erro
 		}
 		return landed, err
 	}
-	args := []string{"cherry-pick", "-x"}
+	args := []string{"cherry-pick"}
+	if request.PickDiff == nil {
+		args = append(args, "-x")
+	}
 	if options.Merge {
 		args = append(args, "-m", strconv.Itoa(request.CherryPickMainline))
 	}
