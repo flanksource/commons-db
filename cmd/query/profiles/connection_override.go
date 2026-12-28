@@ -85,19 +85,22 @@ func findStoredConnection(ctx dbcontext.Context, reference string) (*models.Conn
 	return connection, err
 }
 
-// requiresCallerConnection reports a profile that leaves its connection to the
-// caller: an opentelemetry provider has no backend of its own to fall back on,
-// so a run without a stored, chosen or context-default connection could only
-// fail in the provider.
-func requiresCallerConnection(ctx dbcontext.Context, p query.Profile) (bool, error) {
-	if p.Provider.Type != "opentelemetry" || p.Provider.Connection != "" {
-		return false, nil
+// resolveRequiredConnection carries the default into execution when the
+// provider needs a connection during preflight.
+func resolveRequiredConnection(ctx dbcontext.Context, p query.Profile) (query.Profile, error) {
+	if !requiresCallerConnection(p) {
+		return p, nil
 	}
 	reference, err := ctx.DefaultConnection(p.Provider.Type)
 	if err != nil {
-		return false, fmt.Errorf("default %s connection: %w", p.Provider.Type, err)
+		return p, fmt.Errorf("default %s connection: %w", p.Provider.Type, err)
 	}
-	return reference == "", nil
+	p.Provider.Connection = reference
+	return p, nil
+}
+
+func requiresCallerConnection(p query.Profile) bool {
+	return p.Provider.Type == "opentelemetry" && p.Provider.Connection == ""
 }
 
 // OverrideConnection returns the profile retargeted at reference for one run.

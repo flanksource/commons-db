@@ -55,6 +55,10 @@ type RunResult struct {
 
 // Run reads one page of a profile, or every page under --all.
 func (s *Service) Run(ctx context.Context, name string, options RunFlags) (*RunResult, error) {
+	return s.runProfile(ctx, name, options, nil)
+}
+
+func (s *Service) runProfile(ctx context.Context, name string, options RunFlags, chooseConnection func(query.Profile) (string, error)) (*RunResult, error) {
 	store, err := s.store()
 	if err != nil {
 		return nil, err
@@ -65,16 +69,22 @@ func (s *Service) Run(ctx context.Context, name string, options RunFlags) (*RunR
 	}
 	queryCtx := s.queryContext(ctx, store)
 	profile := resolved.Profile
+	if options.Connection == "" {
+		if profile, err = resolveRequiredConnection(queryCtx, profile); err != nil {
+			return nil, err
+		}
+		if requiresCallerConnection(profile) && chooseConnection != nil {
+			if options.Connection, err = chooseConnection(profile); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if options.Connection != "" {
 		if profile, err = OverrideConnection(queryCtx, profile, options.Connection); err != nil {
 			return nil, err
 		}
 	}
-	required, err := requiresCallerConnection(queryCtx, profile)
-	if err != nil {
-		return nil, err
-	}
-	if required {
+	if requiresCallerConnection(profile) {
 		return nil, fmt.Errorf("profile %q names no %s connection; pass --connection connection://<namespace>/<name> or a connection id",
 			profile.Name, profile.Provider.Type)
 	}
