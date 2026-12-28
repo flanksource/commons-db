@@ -318,6 +318,20 @@ var _ = ginkgo.Describe("an oidc lookup", func() {
 			Expect(read(filepath.Join(tokens, "token"))).To(Equal("access-1"))
 		})
 
+		ginkgo.It("goes to a token URL without an issuer or a client, for an audience that is no URL", func() {
+			file := filepath.Join(tokens, "broker")
+			Expect(os.WriteFile(file, []byte(oidcTestJWT("file", "broker")), 0o600)).To(Succeed())
+			world.lifetime = 900
+			var stored types.EnvVar
+			Expect(stored.Scan("oidc://serviceaccount?" + url.Values{"target": {"exchange"}, "token_file": {file}, "token_url": {world.URL + "/token"}, "audience": {"dns-sync"}}.Encode())).To(Succeed())
+			for range 2 {
+				Expect(GetEnvValueFromCache(ctx, stored, "prod")).To(Equal("access-1"))
+			}
+			Expect(world.exchanges).To(Equal([]url.Values{{"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "audience": {"dns-sync"},
+				"subject_token": {oidcTestJWT("file", "broker")}, "subject_token_type": {"urn:ietf:params:oauth:token-type:jwt"}}}))
+			Expect(world.clients).To(Equal([]string{":"}))
+		})
+
 		ginkgo.It("reads no other file", func() {
 			elsewhere := filepath.Join(ginkgo.GinkgoT().TempDir(), "token")
 			Expect(os.WriteFile(elsewhere, []byte(oidcTestJWT("file", "sts")), 0o600)).To(Succeed())
