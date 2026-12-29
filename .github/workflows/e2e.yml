@@ -25,6 +25,9 @@ on:
 permissions: read-all
 
 env:
+  # Where gavel sends its results. A fork's pull request gets no OIDC token, which the
+  # upload needs, so it sends none.
+  GAVEL_RESULTS_SERVER: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'https://gavel-beta.flanksource.com' || '' }}
   DEPS_START_VERSION: v1.0.60
 
 jobs:
@@ -37,6 +40,7 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
+      id-token: write # gavel's upload
 
     # Ubuntu only: opensearch publishes no darwin bundle, so its deps-start
     # binary runtime is linux-*.
@@ -99,6 +103,7 @@ jobs:
         with:
           args: test ./e2e --framework ginkgo --timeout 30m --test-timeout 10m
           artifact-name: gavel-e2e-${{ matrix.os }}
+          gavel-server: ${{ env.GAVEL_RESULTS_SERVER }}
           comment-header: gavel-e2e
           # GITHUB_TOKEN is read-only on fork PRs, so the sticky comment would fail.
           comment: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
