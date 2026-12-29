@@ -50,6 +50,9 @@ type RunResult struct {
 	// nothing is the failure this whole contract exists to remove.
 	Truncated bool `json:"truncated,omitempty"`
 
+	// Warnings are what the source says the rows leave out.
+	Warnings []query.Warning `json:"warnings,omitempty"`
+
 	columns []query.ColumnDef
 }
 
@@ -120,7 +123,8 @@ func (s *Service) runProfile(ctx context.Context, name string, options RunFlags,
 		Total:      response.total,
 		HasMore:    response.hasMore,
 		NextCursor: response.next,
-		Truncated:  response.truncated || overflowed,
+		Truncated:  response.truncated || response.said.truncated || overflowed,
+		Warnings:   response.said.warnings,
 		columns:    profile.Columns,
 	}, nil
 }
@@ -203,6 +207,9 @@ func (r *RunResult) Pretty() api.Text {
 		for _, notice := range r.Metrics.Notices {
 			text.Children = append(text.Children, api.Text{Content: notice.Severity + ": " + notice.Message + "\n", Style: "text-yellow-500"})
 		}
+	}
+	for _, warning := range r.Warnings {
+		text.Children = append(text.Children, api.Text{Content: "warning: " + warning.Source + ": " + warning.Message + "\n", Style: "text-yellow-500"})
 	}
 	if r.Truncated {
 		text.Children = append(text.Children, api.Text{

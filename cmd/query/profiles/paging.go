@@ -130,6 +130,28 @@ type exportResponse struct {
 	// own size, or a cap the backend applied. The export ceiling is not known to
 	// have bitten until the rows have been read, so it is reported as a trailer.
 	truncated bool
+
+	// said is what the pages behind rows say besides their rows. It is complete
+	// once rows has been read.
+	said *pageFacts
+}
+
+// pageFacts are what a walk's pages say of the rows, gathered as they pass.
+type pageFacts struct {
+	truncated bool
+	warnings  []query.Warning
+}
+
+func (f *pageFacts) watch(pages iter.Seq2[query.Page, error]) iter.Seq2[query.Page, error] {
+	return func(yield func(query.Page, error) bool) {
+		for page, err := range pages {
+			f.truncated = f.truncated || page.Truncated
+			f.warnings = append(f.warnings, page.Warnings...)
+			if !yield(page, err) {
+				return
+			}
+		}
+	}
 }
 
 // exportRows resolves the rows for one export request.
@@ -199,6 +221,7 @@ func exportPage(
 			hasMore:   end < len(result.Rows),
 			truncated: result.Truncated,
 			metrics:   result.Metrics,
+			said:      &pageFacts{warnings: result.Warnings},
 		}, nil
 	}
 
@@ -218,9 +241,10 @@ func exportPage(
 			next:      page.Next,
 			truncated: page.Truncated,
 			metrics:   page.Metrics,
+			said:      &pageFacts{warnings: page.Warnings},
 		}, nil
 	}
-	return exportResponse{rows: query.Rows(query.SlicePages(nil)), mode: "page"}, nil
+	return exportResponse{rows: query.Rows(query.SlicePages(nil)), mode: "page", said: &pageFacts{}}, nil
 }
 
 // exportAll streams to the export ceiling.
@@ -248,6 +272,7 @@ func exportAll(
 			total:     &total,
 			truncated: result.Truncated,
 			metrics:   result.Metrics,
+			said:      &pageFacts{warnings: result.Warnings},
 		}
 		rows := result.Rows
 		if request.meter != nil {
@@ -283,8 +308,10 @@ func exportAll(
 	if first.Total != nil && ceiling > 0 && first.Total.Value > int64(ceiling) {
 		truncated = true
 	}
+	said := &pageFacts{}
 	return exportResponse{
-		rows:      query.Rows(pages),
+		rows:      query.Rows(said.watch(pages)),
+		said:      said,
 		ceiling:   ceiling,
 		maxRows:   estimate,
 		mode:      "streaming",

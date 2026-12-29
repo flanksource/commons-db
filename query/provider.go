@@ -241,6 +241,15 @@ func RegisterProvider(p Provider) {
 	providerRegistry[typ] = p
 }
 
+// UnregisterProvider removes p, unless another has since replaced it.
+func UnregisterProvider(p Provider) {
+	providerRegistryMu.Lock()
+	defer providerRegistryMu.Unlock()
+	if providerRegistry[p.Type()] == p {
+		delete(providerRegistry, p.Type())
+	}
+}
+
 // GetProvider returns the registered Provider for typ, or an error listing the
 // available types when none is registered.
 func GetProvider(typ string) (Provider, error) {

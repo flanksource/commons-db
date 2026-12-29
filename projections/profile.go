@@ -19,6 +19,8 @@ type ProfileRunRequest struct {
 	Name   string
 	Params map[string]string
 	All    bool
+	// Connection replaces the profile's own; "" keeps it.
+	Connection string
 }
 
 // ProfileRunResult is the part of a profile run a projection consumes and gates on.
@@ -27,6 +29,8 @@ type ProfileRunResult struct {
 	Truncated bool
 	HasMore   bool
 	Metrics   *query.MetricMetadata
+	// Warnings are reported on the projection, which then ends warned.
+	Warnings []query.Warning
 }
 
 // ProfileRunner runs Query profiles for spec.source.query.profile. The query CLI
@@ -50,30 +54,35 @@ func parseProfileParams(params map[string]string) (map[string]*template.Template
 // profileSource is one run of a profile source: its runner and the single now
 // every datemath start/end of the run is evaluated against.
 type profileSource struct {
-	runner ProfileRunner
-	now    time.Time
+	runner     ProfileRunner
+	connection string
+	now        time.Time
 }
 
-func queryProfileProjection(ctx context.Context, p Projection, values map[string]any, source profileSource) ([]map[string]any, error) {
+func queryProfileProjection(ctx context.Context, p Projection, values map[string]any, source profileSource) ([]map[string]any, []ProjectionWarning, error) {
 	q := p.Spec.Source.Query.Profile
 	params, err := parseProfileParams(q.Params)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	entries := []map[string]any{nil}
 	if q.Mode == "perTarget" {
 		if entries, err = projectionEntries(p, values); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	rows := make([]map[string]any, 0)
+	var warnings []ProjectionWarning
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		payload, err := runProjectionProfile(ctx, *q, params, profileActivation(q.Mode, values, entry), source)
+		payload, warned, err := runProjectionProfile(ctx, *q, params, profileActivation(q.Mode, values, entry), source)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		for _, warning := range warned {
+			warnings = append(warnings, ProjectionWarning(warning))
 		}
 		if q.Mode == "perTarget" {
 			rows = append(rows, projectionTargetRow(entry, payload))
@@ -81,11 +90,11 @@ func queryProfileProjection(ctx context.Context, p Projection, values map[string
 		}
 		normalized, err := projectionRows(payload)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		rows = append(rows, normalized...)
 	}
-	return rows, nil
+	return rows, warnings, nil
 }
 
 func profileActivation(mode string, values, entry map[string]any) map[string]any {
@@ -140,28 +149,30 @@ func renderProfileRequest(q ProjectionProfileQuery, params map[string]*template.
 	return request, nil
 }
 
-func runProjectionProfile(ctx context.Context, q ProjectionProfileQuery, params map[string]*template.Template, activation map[string]any, source profileSource) (any, error) {
+func runProjectionProfile(ctx context.Context, q ProjectionProfileQuery, params map[string]*template.Template, activation map[string]any, source profileSource) (any, []query.Warning, error) {
 	request, err := renderProfileRequest(q, params, activation, source.now)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	request.Connection = source.connection
 	result, err := source.runner.RunProfile(ctx, request)
 	if err != nil {
-		return nil, fmt.Errorf("profile %s: %w", q.Name, err)
+		return nil, nil, fmt.Errorf("profile %s: %w", q.Name, err)
 	}
 	if err := profileResultComplete(request, result); err != nil {
-		return nil, fmt.Errorf("profile %s: %w", q.Name, err)
+		return nil, nil, fmt.Errorf("profile %s: %w", q.Name, err)
 	}
 	// Round-trip through JSON so profile rows carry the same value types exec rows do.
 	encoded, err := json.Marshal(append([]map[string]any{}, result.Rows...))
 	if err != nil {
-		return nil, fmt.Errorf("profile %s rows: %w", q.Name, err)
+		return nil, nil, fmt.Errorf("profile %s rows: %w", q.Name, err)
 	}
 	var payload any
 	if err := json.Unmarshal(encoded, &payload); err != nil {
-		return nil, fmt.Errorf("profile %s rows: %w", q.Name, err)
+		return nil, nil, fmt.Errorf("profile %s rows: %w", q.Name, err)
 	}
-	return selectPayload(payload, q.Select)
+	selected, err := selectPayload(payload, q.Select)
+	return selected, result.Warnings, err
 }
 
 // profileResultComplete refuses a partial answer: a cut-short read, unread pages,

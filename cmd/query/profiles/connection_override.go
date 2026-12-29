@@ -12,6 +12,7 @@ import (
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/models"
 	"github.com/flanksource/commons-db/query"
+	"github.com/flanksource/commons-db/query/datasources"
 	"github.com/flanksource/commons-db/query/schema"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -119,6 +120,12 @@ func OverrideConnection(ctx dbcontext.Context, p query.Profile, reference string
 	}
 	types, ok := schema.ProviderConnectionTypes(p.Provider.Type)
 	if !ok {
+		var err error
+		if types, ok, err = datasources.ConnectionTypes(ctx, p.Provider.Type); err != nil {
+			return p, rejectOverride(http.StatusBadGateway, "data_source_failed", "data source %q: %w", p.Provider.Type, err)
+		}
+	}
+	if !ok || len(types) == 0 {
 		return p, rejectOverride(http.StatusBadRequest, "connection_override_unsupported",
 			"provider %q does not take a connection override", p.Provider.Type)
 	}

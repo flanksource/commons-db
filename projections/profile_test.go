@@ -62,7 +62,7 @@ var _ = ginkgo.Describe("Profile projection source", func() {
 		}}}
 		p := profileProjection(ProjectionProfileQuery{Name: "env-metrics", All: true,
 			Params: map[string]string{"instance": "{{.context.name}}-db"}, Select: "$[0].values"})
-		rows, err := queryProfileProjection(context.New(), p, map[string]any{"name": "staging"}, profileSource{runner: runner, now: testNow})
+		rows, _, err := queryProfileProjection(context.New(), p, map[string]any{"name": "staging"}, profileSource{runner: runner, now: testNow})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(runner.requests).To(Equal([]ProfileRunRequest{{Name: "env-metrics", All: true, Params: map[string]string{"instance": "staging-db"}}}))
 		Expect(rows).To(Equal([]map[string]any{{"avg": float64(2)}}))
@@ -73,10 +73,27 @@ var _ = ginkgo.Describe("Profile projection source", func() {
 		runner := &fakeProfileRunner{result: ProfileRunResult{Rows: []map[string]any{{"state": "ready"}}}}
 		p := profileProjection(ProjectionProfileQuery{Name: "facts", Mode: "perTarget", Params: map[string]string{"id": "{{.target.id}}"}})
 		p.Spec.Target = &ProjectionTarget{Path: writeProjectionTestFile(dir, "target.yaml", "entries: [{id: api, active: true}, {id: old, active: false}]\n"), Select: "$.entries[*]", Filter: "target.active"}
-		rows, err := queryProfileProjection(context.New(), p, map[string]any{}, profileSource{runner: runner, now: testNow})
+		rows, _, err := queryProfileProjection(context.New(), p, map[string]any{}, profileSource{runner: runner, now: testNow})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(runner.requests).To(Equal([]ProfileRunRequest{{Name: "facts", Params: map[string]string{"id": "api"}}}))
 		Expect(rows).To(Equal([]map[string]any{{"id": "api", "active": true, "body": []any{map[string]any{"state": "ready"}}}}))
+	})
+
+	ginkgo.It("ends warned, with its rows applied, when the profile has warnings", func() {
+		dir := ginkgo.GinkgoT().TempDir()
+		runner := &fakeProfileRunner{result: ProfileRunResult{
+			Rows: []map[string]any{{"id": "api"}}, Warnings: []query.Warning{{Source: "identities", Message: "3 principals have no name", Count: 3}},
+		}}
+		p := profileProjection(ProjectionProfileQuery{Name: "facts"})
+		p.Spec.Target = &ProjectionTarget{Path: writeProjectionTestFile(dir, "target.yaml", "entries: [{id: api}]\n"), Select: "$.entries[*]"}
+		p.Spec.Match = []string{"source.id == target.id"}
+		p.Spec.Set = map[string]ProjectionSet{"$.state": {Value: "'seen'"}}
+		results, err := Apply(context.New(), []Projection{p}, Options{Profiles: runner, DryRun: true})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(results).To(HaveLen(1))
+		Expect(results[0].Status).To(Equal(projectionWarned))
+		Expect(results[0].Changed).To(Equal([]string{"api $.state"}))
+		Expect(results[0].Warnings).To(Equal([]ProjectionWarning{{Source: "identities", Message: "3 principals have no name", Count: 3}}))
 	})
 
 	sources := func(from, to time.Time) *query.MetricMetadata {
@@ -94,7 +111,7 @@ var _ = ginkgo.Describe("Profile projection source", func() {
 	} {
 		ginkgo.It("fails the source on "+test.name, func() {
 			runner := &fakeProfileRunner{result: test.result}
-			_, err := queryProfileProjection(context.New(), profileProjection(windowed), map[string]any{}, profileSource{runner: runner, now: testNow})
+			_, _, err := queryProfileProjection(context.New(), profileProjection(windowed), map[string]any{}, profileSource{runner: runner, now: testNow})
 			Expect(err).To(MatchError(ContainSubstring(test.message)))
 		})
 	}
@@ -102,7 +119,7 @@ var _ = ginkgo.Describe("Profile projection source", func() {
 	ginkgo.It("accepts sources whose range is the requested window in another zone", func() {
 		zone := time.FixedZone("SAST", 2*60*60)
 		runner := &fakeProfileRunner{result: ProfileRunResult{Rows: []map[string]any{{"metric": "cpu"}}, Metrics: sources(start.In(zone), end.In(zone))}}
-		rows, err := queryProfileProjection(context.New(), profileProjection(windowed), map[string]any{}, profileSource{runner: runner, now: testNow})
+		rows, _, err := queryProfileProjection(context.New(), profileProjection(windowed), map[string]any{}, profileSource{runner: runner, now: testNow})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(rows).To(Equal([]map[string]any{{"metric": "cpu"}}))
 	})
@@ -115,26 +132,26 @@ var _ = ginkgo.Describe("Profile projection source", func() {
 
 		ginkgo.It("resolves now-1h and now once against the source's now and passes RFC3339 instants", func() {
 			runner := &fakeProfileRunner{}
-			_, err := queryProfileProjection(context.New(), profileProjection(relative), map[string]any{}, profileSource{runner: runner, now: testNow})
+			_, _, err := queryProfileProjection(context.New(), profileProjection(relative), map[string]any{}, profileSource{runner: runner, now: testNow})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(runner.requests).To(Equal([]ProfileRunRequest{{Name: "env-metrics", All: true, Params: map[string]string{"start": resolvedStart, "end": resolvedEnd}}}))
 		})
 
 		ginkgo.It("passes the gate when metric sources cover the resolved window", func() {
 			runner := &fakeProfileRunner{result: ProfileRunResult{Metrics: sources(wantStart, wantEnd)}}
-			_, err := queryProfileProjection(context.New(), profileProjection(relative), map[string]any{}, profileSource{runner: runner, now: testNow})
+			_, _, err := queryProfileProjection(context.New(), profileProjection(relative), map[string]any{}, profileSource{runner: runner, now: testNow})
 			Expect(err).NotTo(HaveOccurred())
 		})
 
 		ginkgo.It("fails the gate when a metric source is one second off the resolved window", func() {
 			runner := &fakeProfileRunner{result: ProfileRunResult{Metrics: sources(wantStart.Add(time.Second), wantEnd)}}
-			_, err := queryProfileProjection(context.New(), profileProjection(relative), map[string]any{}, profileSource{runner: runner, now: testNow})
+			_, _, err := queryProfileProjection(context.New(), profileProjection(relative), map[string]any{}, profileSource{runner: runner, now: testNow})
 			Expect(err).To(MatchError(ContainSubstring("metrics.sources[0].start")))
 		})
 
 		ginkgo.It("fails a source whose start is neither RFC3339 nor datemath, naming the param and value", func() {
 			garbage := ProjectionProfileQuery{Name: "env-metrics", Params: map[string]string{"start": "{{.context.name}}"}}
-			_, err := queryProfileProjection(context.New(), profileProjection(garbage), map[string]any{"name": "yesterday-ish"}, profileSource{runner: &fakeProfileRunner{}, now: testNow})
+			_, _, err := queryProfileProjection(context.New(), profileProjection(garbage), map[string]any{"name": "yesterday-ish"}, profileSource{runner: &fakeProfileRunner{}, now: testNow})
 			Expect(err).To(MatchError(ContainSubstring(`param start="yesterday-ish"`)))
 		})
 

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/flanksource/clicky/api"
 	"github.com/flanksource/clicky/api/icons"
@@ -65,6 +66,15 @@ type ProjectionApplyResult struct {
 	Stale      []string            `json:"stale" yaml:"stale"`
 	Warnings   []ProjectionWarning `json:"warnings,omitempty" yaml:"warnings,omitempty"`
 	DryRun     bool                `json:"dry_run" yaml:"dry_run"`
+}
+
+// Summary is the result on one line.
+func (r ProjectionApplyResult) Summary() string {
+	if r.Error != "" {
+		return fmt.Sprintf("%s: %s: %s", r.Projection, r.Status, projectionErrorSummary(r.Error))
+	}
+	return fmt.Sprintf("%s: %s: %d sources, %d matched, %d changed, %d created, %d stale, %d missing",
+		r.Projection, r.Status, r.Sources, r.Matched, len(r.Changed), len(r.Created), len(r.Stale), len(r.Missing))
 }
 
 // The table carries counts; the identities behind them live in RowDetail. Printing
@@ -217,6 +227,17 @@ func compileProjection(projection Projection) (*compiledProjection, error) {
 	return compiled, nil
 }
 
+// targetLocks are the targets being applied to, by path: an apply reads its
+// target and writes it whole, so two at once would lose the first's changes.
+var targetLocks sync.Map
+
+func lockTarget(path string) (unlock func()) {
+	held, _ := targetLocks.LoadOrStore(filepath.Clean(path), &sync.Mutex{})
+	lock := held.(*sync.Mutex)
+	lock.Lock()
+	return lock.Unlock
+}
+
 func applyProjection(projection Projection, source projectionSourceResult, dryRun bool) (ProjectionApplyResult, error) {
 	result := ProjectionApplyResult{
 		Projection: projection.Metadata.Name,
@@ -233,6 +254,9 @@ func applyProjection(projection Projection, source projectionSourceResult, dryRu
 	}
 	targetPath := projection.resolvePath(projection.Spec.Target.Path)
 	result.Target = targetPath
+	if !dryRun {
+		defer lockTarget(targetPath)()
+	}
 	body, err := os.ReadFile(targetPath)
 	if err != nil {
 		return result, err

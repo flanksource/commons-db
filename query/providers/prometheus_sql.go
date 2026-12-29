@@ -13,6 +13,19 @@ import (
 	"github.com/prometheus/common/model"
 )
 
+// noteWarnings puts what a profile the statement read had to warn of among the
+// metric notices, as a metric provider's own rows have nowhere else to say it.
+func noteWarnings(metadata *query.MetricMetadata) func(*query.Result) {
+	return func(result *query.Result) {
+		if metadata == nil {
+			return
+		}
+		for _, warning := range result.Warnings {
+			metadata.Notices = append(metadata.Notices, query.QueryNotice{Severity: "warning", Message: "profiles." + result.Profile + ": " + warning.Source + ": " + warning.Message})
+		}
+	}
+}
+
 func executePrometheusSQL(ctx context.Context, req query.ProviderRequest, client promV1.API, opts PrometheusOptions) ([]query.Row, error) {
 	if opts.Range == nil {
 		return nil, fmt.Errorf("prometheus SQL requires a range")
@@ -35,7 +48,7 @@ func executePrometheusSQL(ctx context.Context, req query.ProviderRequest, client
 	return metrics.Execute(ctx, metrics.Request{
 		SQL: req.Query, Args: req.QueryArgs, Labels: req.Labels,
 		Range:    &metrics.RangeQuery{Window: window, Fetch: rangeQuery},
-		Profiles: query.ProfileTables(ctx, req.Params),
+		Profiles: query.ProfileTables(ctx, req.Params, noteWarnings(req.MetricMetadata)),
 	}, func(s metrics.Source, emit func(metrics.Sample) error) error {
 		expression, err := prometheusSourceExpression(s, req.Labels)
 		if err != nil {

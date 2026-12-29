@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,18 +35,20 @@ type Sample struct {
 
 // Request is one metric SQL statement. Range enables `prometheus(...)` and is
 // nil for providers without range queries; Profiles enables `profiles.<name>`
-// and is nil where no profile resolver is reachable.
+// and is nil where no profile resolver is reachable. Source is the data source
+// whose tables the statement reads.
 type Request struct {
 	SQL      string
 	Args     []any
 	Labels   map[string]string
 	Range    *RangeQuery
 	Profiles ProfileRows
+	Source   *SourceTables
 }
 type Fetch func(Source, func(Sample) error) error
 
 func Execute(ctx context.Context, req Request, fetch Fetch) ([]map[string]any, error) {
-	plan, err := Plan(req.SQL)
+	plan, err := Plan(req.SQL, req.Source.names()...)
 	if err != nil {
 		return nil, err
 	}
@@ -80,6 +83,13 @@ func Execute(ctx context.Context, req Request, fetch Fetch) ([]map[string]any, e
 		}
 		defer release()
 	}
+	if req.Source != nil {
+		release, err := attachSource(ctx, db, req.Source)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 	if err := loadTables(ctx, db, plan, req, labels, fetch); err != nil {
 		return nil, err
 	}
@@ -92,6 +102,9 @@ func (plan QueryPlan) requires(req Request, fetch Fetch) error {
 	}
 	if len(plan.Profiles) > 0 && req.Profiles == nil {
 		return fmt.Errorf("profiles.%s is not available: no profile resolver is bound to this execution", plan.Profiles[0])
+	}
+	if len(plan.Sources) > 0 && req.Source != nil {
+		return fmt.Errorf("there is no table %s (it has: %s)", plan.Sources[0].Name, strings.Join(req.Source.names(), ", "))
 	}
 	if len(plan.Sources) > 0 && fetch == nil {
 		return fmt.Errorf("metric %s is not available: this provider has no metric source", plan.Sources[0].Name)
@@ -236,26 +249,36 @@ type QueryPlan struct {
 	Sources    []Source
 	Prometheus bool
 	Profiles   []string
+	// SourceTables are the data source tables the statement reads.
+	SourceTables []string
 }
 
 // reservedTables are workspace virtual tables, never metric names.
 var reservedTables = map[string]bool{"time_series": true, "prometheus": true}
 
 // planReserved reports whether table is a workspace table or table function,
-// recording a prometheus reference on plan.
-func planReserved(table node, plan *QueryPlan) (bool, error) {
+// recording a prometheus or data source reference on plan.
+func planReserved(table node, plan *QueryPlan, sourceTables []string) (bool, error) {
 	name := table.Name()
 	if value, ok := table.Args["this"].(node); ok && value.Class == "Anonymous" {
 		name = value.Name()
-		if !reservedTables[strings.ToLower(name)] {
+		if !reservedTables[strings.ToLower(name)] && !containsFold(sourceTables, name) {
 			return false, fmt.Errorf("unsupported metric table function %q", name)
 		}
+	}
+	if table.Args["db"] == nil && containsFold(sourceTables, name) {
+		plan.SourceTables = append(plan.SourceTables, name)
+		return true, nil
 	}
 	if !reservedTables[strings.ToLower(name)] || table.Args["db"] != nil {
 		return false, nil
 	}
 	plan.Prometheus = plan.Prometheus || strings.EqualFold(name, "prometheus")
 	return true, nil
+}
+
+func containsFold(names []string, name string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
 }
 
 // planProfile rewrites `profiles.<name>` onto its workspace table.
@@ -282,7 +305,8 @@ type node = *sqlglot.Expression
 func arg(k string, v any) sqlglot.Arg { return sqlglot.Arg{Key: k, Value: v} }
 func ident(s string) node             { return sqlglot.New("Identifier", arg("this", s), arg("quoted", true)) }
 
-func Plan(statement string) (QueryPlan, error) {
+// Plan rewrites statement; sourceTables are the data source tables it may read.
+func Plan(statement string, sourceTables ...string) (QueryPlan, error) {
 	tree, err := sqlglot.ParseOne(statement, "sqlite")
 	if err != nil {
 		return QueryPlan{}, err
@@ -330,7 +354,7 @@ func Plan(statement string) (QueryPlan, error) {
 	}
 	plan := QueryPlan{}
 	for _, table := range tree.FindAll("Table") {
-		if reserved, err := planReserved(table, &plan); err != nil || reserved {
+		if reserved, err := planReserved(table, &plan, sourceTables); err != nil || reserved {
 			if err != nil {
 				return plan, err
 			}
@@ -407,7 +431,7 @@ func Plan(statement string) (QueryPlan, error) {
 			table.Set("alias", sqlglot.New("TableAlias", arg("this", ident(alias))))
 		}
 	}
-	if len(plan.Sources) == 0 && !plan.Prometheus && len(plan.Profiles) == 0 {
+	if len(plan.Sources) == 0 && !plan.Prometheus && len(plan.Profiles) == 0 && len(plan.SourceTables) == 0 {
 		return plan, fmt.Errorf("metric SQL requires a metric table, prometheus(...) or profiles.<name>")
 	}
 	for _, fn := range tree.FindAll("Anonymous") {

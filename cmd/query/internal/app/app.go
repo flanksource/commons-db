@@ -46,6 +46,7 @@ type App struct {
 	scheduler      *task.Scheduler
 	traces         *tracePlugins
 	plugins        *plugin.Registry
+	closeSources   func() error
 	// resolveConnections makes a context resolve plugin, file, trace and
 	// snapshot connections.
 	resolveConnections func(dbcontext.Context) dbcontext.Context
@@ -112,6 +113,7 @@ func New(options Options) (*App, error) {
 		return nil, err
 	}
 	plugins := OpenPlugins()
+	closeSources := openDataSources()
 	resolveConnections := func(ctx dbcontext.Context) dbcontext.Context {
 		ctx = ctx.WithConnectionResolver(tracePlugins.resolveConnection(snapshotManager.ResolveConnection)).
 			WithConnectionLeaseResolver(snapshotManager.AcquireConnection)
@@ -183,7 +185,7 @@ func New(options Options) (*App, error) {
 	return &App{
 		Runtime: runtime, Connections: connectionService, Profiles: profileService,
 		Schedules: scheduleService, Sessions: runner,
-		fileStore: fileStore, snapshots: snapshotManager, profileStore: profileStore, plugins: plugins, resolveConnections: resolveConnections,
+		fileStore: fileStore, snapshots: snapshotManager, profileStore: profileStore, plugins: plugins, closeSources: closeSources, resolveConnections: resolveConnections,
 		scheduleStore: scheduleStore, scheduleRunner: scheduleRunner, scheduler: scheduler, traces: tracePlugins,
 		stdout: options.Stdout, stderr: options.Stderr,
 	}, nil

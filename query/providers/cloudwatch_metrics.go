@@ -239,7 +239,7 @@ func (cloudwatchMetricsProvider) Execute(ctx context.Context, req query.Provider
 	}
 	switch opts.Language {
 	case "sql":
-		return metrics.Execute(ctx, metrics.Request{SQL: req.Query, Args: req.QueryArgs, Labels: req.Labels, Profiles: query.ProfileTables(ctx, req.Params)}, fetch)
+		return metrics.Execute(ctx, metrics.Request{SQL: req.Query, Args: req.QueryArgs, Labels: req.Labels, Profiles: query.ProfileTables(ctx, req.Params, noteWarnings(req.MetricMetadata))}, fetch)
 	case "", "metrics", "metrics-insights":
 		rows := []query.Row{}
 		err := fetch(metrics.Source{}, func(s metrics.Sample) error {
