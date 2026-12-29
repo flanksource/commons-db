@@ -2,6 +2,7 @@ package projections
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/goccy/go-yaml/parser"
 	"github.com/ohler55/ojg/jp"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"golang.org/x/sync/semaphore"
 )
 
 // projectionStatus is how one projection ended. It is a domain vocabulary rather than
@@ -232,7 +234,10 @@ func compileProjection(projection Projection) (*compiledProjection, error) {
 // first's changes.
 var targetLocks sync.Map
 
-func lockTarget(path string) (unlock func(), err error) {
+func lockTarget(ctx context.Context, path string) (unlock func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	file, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return nil, fmt.Errorf("target: %w", err)
@@ -240,10 +245,14 @@ func lockTarget(path string) (unlock func(), err error) {
 	if file, err = filepath.Abs(file); err != nil {
 		return nil, fmt.Errorf("target: %w", err)
 	}
-	held, _ := targetLocks.LoadOrStore(file, &sync.Mutex{})
-	lock := held.(*sync.Mutex)
-	lock.Lock()
-	return lock.Unlock, nil
+	held, _ := targetLocks.LoadOrStore(file, semaphore.NewWeighted(1))
+	lock := held.(*semaphore.Weighted)
+	if !lock.TryAcquire(1) {
+		if err := lock.Acquire(ctx, 1); err != nil {
+			return nil, err
+		}
+	}
+	return func() { lock.Release(1) }, nil
 }
 
 func applyProjection(projection Projection, source projectionSourceResult, dryRun bool) (ProjectionApplyResult, error) {

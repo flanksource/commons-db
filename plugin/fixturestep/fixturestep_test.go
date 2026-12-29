@@ -160,7 +160,7 @@ var _ = Describe("fixture step plugins", func() {
 		Expect(registry.Observe(ctx, "fake", json.RawMessage(`1`))).To(HaveField("Outputs", HaveKeyWithValue("handle", "1")))
 	})
 
-	DescribeTable("after cancellation", func(ctx SpecContext, mode string) {
+	DescribeTable("after cancellation", func(ctx SpecContext, mode, runID string) {
 		child, cancel := context.WithCancel(ctx)
 		defer cancel()
 		started := make(chan json.RawMessage, 1)
@@ -175,7 +175,7 @@ var _ = Describe("fixture step plugins", func() {
 		})
 		DeferCleanup(client.Close)
 		req := request("one")
-		req.RunID = mode
+		req.RunID = runID
 		Expect(client.Call(child, fixturestep.MethodExecute, req, nil)).To(MatchError(context.Canceled))
 		var log fixturestep.Log
 		Expect(json.Unmarshal(<-started, &log)).To(Succeed())
@@ -191,8 +191,9 @@ var _ = Describe("fixture step plugins", func() {
 			Eventually(pid, 8*time.Second).Should(And(Not(BeNil()), Not(Equal(log.Text))))
 		}
 	},
-		Entry("replaces a child that ignores cancellation after the grace period", "stubborn", SpecTimeout(12*time.Second)),
-		Entry("keeps a child that acknowledges completion", "cooperative", SpecTimeout(12*time.Second)),
+		Entry("replaces a child that ignores cancellation after the grace period", "stubborn", "one", SpecTimeout(12*time.Second)),
+		Entry("keeps a child that acknowledges completion", "cooperative", "one", SpecTimeout(12*time.Second)),
+		Entry("keeps a child for requests without a completion ID", "cooperative", "", SpecTimeout(12*time.Second)),
 	)
 
 	It("waits for an active callback on cancellation", func(ctx SpecContext) {

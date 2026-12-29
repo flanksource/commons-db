@@ -155,7 +155,7 @@ func Apply(ctx context.Context, projections []Projection, options Options) ([]Pr
 func queryAndApply(ctx context.Context, p Projection, values map[string]any, options Options) (ProjectionApplyResult, error) {
 	unstarted := ProjectionApplyResult{Projection: p.Metadata.Name, DryRun: options.DryRun}
 	if !options.DryRun {
-		unlock, err := lockTarget(p.resolvePath(p.Spec.Target.Path))
+		unlock, err := lockTarget(ctx, p.resolvePath(p.Spec.Target.Path))
 		if err != nil {
 			return unstarted, err
 		}

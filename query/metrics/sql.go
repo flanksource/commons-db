@@ -358,13 +358,15 @@ func planSQL(statement string, sourceTables []string, source *SourceTables) (Que
 	}
 	plan := QueryPlan{}
 	for _, table := range tree.FindAll("Table") {
+		if table.Args["db"] == nil && ctes[strings.ToLower(table.Name())] {
+			if ref, ok := table.Args["this"].(node); ok && ref.Class == "Identifier" {
+				continue
+			}
+		}
 		if reserved, err := planReserved(table, &plan, sourceTables, source); err != nil || reserved {
 			if err != nil {
 				return plan, err
 			}
-			continue
-		}
-		if ctes[strings.ToLower(table.Name())] && table.Args["db"] == nil {
 			continue
 		}
 		if profile, err := planProfile(table, &plan); err != nil || profile {

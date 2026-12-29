@@ -216,8 +216,8 @@ func (c *Client) run(ctx context.Context, id string, do func(*jsonrpc.Process) e
 	done := make(chan error, 1)
 	go func() {
 		err := do(process)
-		// Clicky sends cancellation but stops waiting for the reply locally.
-		if ctx.Err() == nil || !errors.Is(err, ctx.Err()) {
+		// Only requests with a completion ID can acknowledge remote cancellation.
+		if completed == nil || ctx.Err() == nil || !errors.Is(err, ctx.Err()) {
 			done <- err
 		}
 	}()

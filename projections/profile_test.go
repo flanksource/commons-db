@@ -99,15 +99,19 @@ var _ = ginkgo.Describe("Profile projection source", func() {
 		p.Spec.Set = map[string]ProjectionSet{"$.state": {Value: "'seen'"}}
 		started := make(chan struct{})
 		done := make(chan error, 1)
-		unlock, err := lockTarget(path)
+		waiter := &lockWaitContext{Context: context.New(), waiting: make(chan struct{})}
+		ctx := context.NewContext(waiter)
+		unlock, err := lockTarget(context.New(), path)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(waiter.waiting).NotTo(BeClosed())
 		go func() {
-			_, err := Apply(context.New(), []Projection{p}, Options{Profiles: signalingRunner{started}})
+			_, err := Apply(ctx, []Projection{p}, Options{Profiles: signalingRunner{started}})
 			done <- err
 		}()
 		func() {
 			defer unlock()
-			Consistently(started, 150*time.Millisecond).ShouldNot(BeClosed())
+			Eventually(waiter.waiting).Should(BeClosed())
+			Expect(started).NotTo(BeClosed())
 		}()
 		Eventually(done).Should(Receive(BeNil()))
 		Expect(started).To(BeClosed())

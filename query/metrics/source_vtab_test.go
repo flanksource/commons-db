@@ -44,6 +44,18 @@ var _ = Describe("data source tables", func() {
 	}
 	BeforeEach(func() { reads = nil })
 
+	It("uses a CTE that shadows a datasource without binding its arguments", func() {
+		statement := `WITH Configs AS (SELECT q AS search FROM profiles.wanted)
+			SELECT DISTINCT search FROM configs WHERE search IN ('a', 'b') ORDER BY search`
+		plan, err := planSQL(statement, source.names(), source)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(plan.SourceTables).To(BeEmpty())
+		rows, err := run(statement)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rows).To(Equal([]map[string]any{{"search": "a"}, {"search": "b"}}))
+		Expect(reads).To(BeEmpty())
+	})
+
 	It("reads the rows an argument selects, with nested values as JSON text", func() {
 		rows, err := run(`SELECT * FROM configs WHERE search = 'x' AND max = '5' ORDER BY id`)
 		Expect(err).NotTo(HaveOccurred())
