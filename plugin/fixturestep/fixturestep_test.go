@@ -40,6 +40,15 @@ func (f fake) Info() fixturestep.Info {
 
 func (f fake) Execute(ctx context.Context, request fixturestep.ExecuteRequest, run fixturestep.Run) (fixturestep.Outcome, error) {
 	switch f.mode {
+	case "stubborn", "cooperative":
+		if err := run.Log(fmt.Sprint(os.Getpid())); err != nil {
+			return fixturestep.Outcome{}, err
+		}
+		if f.mode == "cooperative" {
+			<-ctx.Done()
+			return fixturestep.Outcome{}, ctx.Err()
+		}
+		time.Sleep(time.Minute)
 	case "crash":
 		os.Exit(7)
 	case "slow":
@@ -66,7 +75,10 @@ func (f fake) Execute(ctx context.Context, request fixturestep.ExecuteRequest, r
 		Findings: []fixturestep.Finding{{Severity: fixturestep.SeverityWarning, Message: "stale"}}}, nil
 }
 
-func (fake) Observe(_ context.Context, request fixturestep.ObserveRequest) (fixturestep.Observation, error) {
+func (f fake) Observe(_ context.Context, request fixturestep.ObserveRequest) (fixturestep.Observation, error) {
+	if f.mode == "stubborn" || f.mode == "cooperative" {
+		return fixturestep.Observation{Outputs: map[string]any{"pid": fmt.Sprint(os.Getpid())}}, nil
+	}
 	return fixturestep.Observation{Outputs: map[string]any{"handle": string(request.Handle)}}, nil
 }
 
@@ -146,6 +158,64 @@ var _ = Describe("fixture step plugins", func() {
 		_, err := registry.Execute(short, "fake", request("one"), fixturestep.Events{})
 		Expect(err).To(MatchError(context.DeadlineExceeded))
 		Expect(registry.Observe(ctx, "fake", json.RawMessage(`1`))).To(HaveField("Outputs", HaveKeyWithValue("handle", "1")))
+	})
+
+	DescribeTable("after cancellation", func(ctx SpecContext, mode string) {
+		child, cancel := context.WithCancel(ctx)
+		defer cancel()
+		started := make(chan json.RawMessage, 1)
+		client := plugin.NewClient(plugin.ClientOptions{
+			Binary: open(mode).Binaries()[0], Protocol: fixturestep.Protocol, Grace: 300 * time.Millisecond,
+			OnNotification: func(method string, params json.RawMessage) {
+				if method == fixturestep.NotifyLog {
+					started <- params
+					cancel()
+				}
+			},
+		})
+		DeferCleanup(client.Close)
+		req := request("one")
+		req.RunID = mode
+		Expect(client.Call(child, fixturestep.MethodExecute, req, nil)).To(MatchError(context.Canceled))
+		var log fixturestep.Log
+		Expect(json.Unmarshal(<-started, &log)).To(Succeed())
+		pid := func() (any, error) {
+			var observation fixturestep.Observation
+			err := client.Call(ctx, fixturestep.MethodObserve, fixturestep.ObserveRequest{RunID: "probe"}, &observation)
+			return observation.Outputs["pid"], err
+		}
+		if mode == "cooperative" {
+			Consistently(pid, 600*time.Millisecond).Should(Equal(log.Text))
+		} else {
+			Eventually(pid, 3*time.Second).Should(And(Not(BeNil()), Not(Equal(log.Text))))
+		}
+	},
+		Entry("replaces a child that ignores cancellation after the grace period", "stubborn", SpecTimeout(12*time.Second)),
+		Entry("keeps a child that acknowledges completion", "cooperative", SpecTimeout(12*time.Second)),
+	)
+
+	It("waits for an active callback on cancellation", func(ctx SpecContext) {
+		registry := open("good")
+		child, cancel := context.WithCancel(ctx)
+		defer cancel()
+		blocked, release := make(chan struct{}), make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			_, err := registry.Execute(child, "fake", request("one"), fixturestep.Events{Log: func(log fixturestep.Log) {
+				if log.Text == "one line 0" {
+					cancel()
+					close(blocked)
+					<-release
+				}
+			}})
+			done <- err
+		}()
+		Eventually(blocked, 3*time.Second).Should(BeClosed())
+		func() {
+			defer close(release)
+			Consistently(done, 100*time.Millisecond).ShouldNot(Receive())
+		}()
+		Eventually(done).Should(Receive(MatchError(context.Canceled)))
 	})
 
 	It("does not wait for a plugin that never says what it is", func(ctx SpecContext) {

@@ -2,6 +2,8 @@ package projections
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/flanksource/commons-db/context"
@@ -11,6 +13,13 @@ import (
 )
 
 var testNow = time.Date(2026, 11, 16, 10, 30, 0, 0, time.UTC)
+
+type signalingRunner struct{ started chan struct{} }
+
+func (r signalingRunner) RunProfile(context.Context, ProfileRunRequest) (ProfileRunResult, error) {
+	close(r.started)
+	return ProfileRunResult{Rows: []map[string]any{{"id": "api"}}}, nil
+}
 
 type fakeProfileRunner struct {
 	result   ProfileRunResult
@@ -77,6 +86,31 @@ var _ = ginkgo.Describe("Profile projection source", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(runner.requests).To(Equal([]ProfileRunRequest{{Name: "facts", Params: map[string]string{"id": "api"}}}))
 		Expect(rows).To(Equal([]map[string]any{{"id": "api", "active": true, "body": []any{map[string]any{"state": "ready"}}}}))
+	})
+
+	ginkgo.It("locks the target across aliases before running a source", func() {
+		dir := ginkgo.GinkgoT().TempDir()
+		path := writeProjectionTestFile(dir, "target.yaml", "entries: [{id: api}]\n")
+		alias := filepath.Join(dir, "alias.yaml")
+		Expect(os.Symlink(path, alias)).To(Succeed())
+		p := profileProjection(ProjectionProfileQuery{Name: "facts"})
+		p.Spec.Target = &ProjectionTarget{Path: alias, Select: "$.entries[*]"}
+		p.Spec.Match = []string{"source.id == target.id"}
+		p.Spec.Set = map[string]ProjectionSet{"$.state": {Value: "'seen'"}}
+		started := make(chan struct{})
+		done := make(chan error, 1)
+		unlock, err := lockTarget(path)
+		Expect(err).NotTo(HaveOccurred())
+		go func() {
+			_, err := Apply(context.New(), []Projection{p}, Options{Profiles: signalingRunner{started}})
+			done <- err
+		}()
+		func() {
+			defer unlock()
+			Consistently(started, 150*time.Millisecond).ShouldNot(BeClosed())
+		}()
+		Eventually(done).Should(Receive(BeNil()))
+		Expect(started).To(BeClosed())
 	})
 
 	ginkgo.It("ends warned, with its rows applied, when the profile has warnings", func() {

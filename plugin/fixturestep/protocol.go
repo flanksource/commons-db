@@ -174,6 +174,9 @@ func (i Info) Validate() error {
 	return nil
 }
 
+func (r ExecuteRequest) CompletionID() string { return r.RunID }
+func (r ObserveRequest) CompletionID() string { return r.RunID }
+
 // Validate is what is wrong with the outcome.
 func (o Outcome) Validate() error {
 	if o.Status != StatusPassed && o.Status != StatusFailed {

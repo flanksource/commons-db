@@ -15,7 +15,7 @@ import (
 )
 
 // SourceTables lets SQL read a data source's tables. Each argument of a table
-// is a hidden column, given by comparing it with = or IN, or by calling the table:
+// is a hidden column, given by comparing it with = or by calling the table:
 // `configs('type=AWS::EC2')`.
 type SourceTables struct {
 	Tables []datasource.Table
@@ -125,8 +125,12 @@ func (t *sourceTable) BestIndex(info *vtab.IndexInfo) error {
 	given, equated := map[int]bool{}, map[int]bool{}
 	slots := []string{}
 	for _, constraint := range info.Constraints {
-		if constraint.Op == vtab.OpEQ {
-			equated[constraint.Column-len(t.Columns)] = true
+		argument := constraint.Column - len(t.Columns)
+		if argument >= 0 {
+			if constraint.Op != vtab.OpEQ {
+				return t.notGiven(argument)
+			}
+			equated[argument] = true
 		}
 	}
 	for i, constraint := range info.Constraints {
@@ -134,11 +138,7 @@ func (t *sourceTable) BestIndex(info *vtab.IndexInfo) error {
 		if argument < 0 || given[argument] {
 			continue
 		}
-		// Column would refuse it too, but is not asked when the read has no rows.
-		if !equated[argument] {
-			return t.notGiven(argument)
-		}
-		if constraint.Op != vtab.OpEQ || !constraint.Usable {
+		if !constraint.Usable {
 			info.EstimatedCost = incompleteCost
 			continue
 		}
@@ -149,6 +149,9 @@ func (t *sourceTable) BestIndex(info *vtab.IndexInfo) error {
 	}
 	for i, argument := range t.Arguments {
 		if argument.Required && !given[i] {
+			if !equated[i] {
+				return fmt.Errorf("table %s requires the argument %q", t.Name, argument.Name)
+			}
 			info.EstimatedCost = incompleteCost
 		}
 	}
@@ -157,7 +160,43 @@ func (t *sourceTable) BestIndex(info *vtab.IndexInfo) error {
 }
 
 func (t *sourceTable) notGiven(argument int) error {
-	return fmt.Errorf("table %s: %q is an argument, which only = with a known value can give", t.Name, t.Arguments[argument].Name)
+	return argumentError(t.Name, t.Arguments[argument].Name)
+}
+
+func argumentError(table, argument string) error {
+	return fmt.Errorf("table %s: %q is an argument, which only = with a known value can give", table, argument)
+}
+
+// SQLite rewrites singleton IN lists as equality before BestIndex.
+func (s *SourceTables) validatePredicates(table node, name string) error {
+	if s == nil {
+		return nil
+	}
+	alias := name
+	if a, ok := table.Args["alias"].(node); ok {
+		alias = a.Name()
+	}
+	scope := selectOf(table)
+	for _, in := range scope.FindAll("In") {
+		column, _ := in.Args["this"].(node)
+		if selectOf(in) != scope || column == nil || column.Class != "Column" {
+			continue
+		}
+		if q, ok := column.Args["table"].(node); ok && !strings.EqualFold(q.Name(), alias) {
+			continue
+		}
+		for _, spec := range s.Tables {
+			if !strings.EqualFold(spec.Name, name) {
+				continue
+			}
+			for _, argument := range spec.Arguments {
+				if strings.EqualFold(column.Name(), argument.Name) {
+					return argumentError(name, argument.Name)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (t *sourceTable) Open() (vtab.Cursor, error) { return &sourceCursor{table: t}, nil }

@@ -11,7 +11,7 @@ replace github.com/flanksource/commons-db/recordstore/parquet => ../parquet
 require (
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/flanksource/commons v1.67.3
-	github.com/flanksource/commons-db v0.1.178
+	github.com/flanksource/commons-db v0.1.179
 	github.com/flanksource/commons-db/recordstore v0.1.173
 	github.com/flanksource/commons-db/recordstore/parquet v0.1.173
 	github.com/onsi/ginkgo/v2 v2.37.0

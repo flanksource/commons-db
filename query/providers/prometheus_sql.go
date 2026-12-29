@@ -19,6 +19,10 @@ func noteWarnings(metadata *query.MetricMetadata) func(*query.Result) {
 	return func(result *query.Result) {
 		if metadata != nil {
 			metadata.ProfileWarnings = append(metadata.ProfileWarnings, result.Warnings...)
+			metadata.ProfileTruncated = metadata.ProfileTruncated || result.Truncated
+			if result.Metrics != nil {
+				metadata.Notices = append(metadata.Notices, result.Metrics.Notices...)
+			}
 		}
 	}
 }
