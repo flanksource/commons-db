@@ -1,0 +1,1 @@
+{"version":3,"file":"clicky-ui-CGF8bHXp.js","names":[],"sources":["../../__vite-optional-peer-dep:streamdown:@flanksource/clicky-ui"],"sourcesContent":["export default {};\nthrow new Error(`Could not resolve \"streamdown\" imported by \"@flanksource/clicky-ui\". Is it installed?`)"],"mappings":"AACA,MAAU,MAAM,uFAAuF"}
