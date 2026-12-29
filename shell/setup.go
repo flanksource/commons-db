@@ -234,7 +234,7 @@ func (c *Checkout) toGitConnection(cwd string) *connection.GitConnection {
 		switch {
 		case c.URL != "" || c.Connection != "":
 			mode = CheckoutRemote
-		case c.Path != "":
+		case c.Path != "" || c.Worktree.toGitWorktree() != nil:
 			mode = CheckoutLocal
 		default:
 			mode = CheckoutNone
