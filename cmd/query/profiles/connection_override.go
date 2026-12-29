@@ -125,6 +125,10 @@ func OverrideConnection(ctx dbcontext.Context, p query.Profile, reference string
 			return p, rejectOverride(http.StatusBadGateway, "data_source_failed", "data source %q: %w", p.Provider.Type, err)
 		}
 	}
+	if _, unknown := query.GetProvider(p.Provider.Type); !ok && unknown != nil {
+		return p, rejectOverride(http.StatusBadRequest, "connection_override_unsupported",
+			"provider %q does not take a connection override: there is no provider of that name, nor a datasource-%s plugin", p.Provider.Type, p.Provider.Type)
+	}
 	if !ok || len(types) == 0 {
 		return p, rejectOverride(http.StatusBadRequest, "connection_override_unsupported",
 			"provider %q does not take a connection override", p.Provider.Type)

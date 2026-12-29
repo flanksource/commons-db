@@ -19,11 +19,12 @@ const (
 )
 
 // inherited are the variables every plugin sees besides its own (ownVariables):
-// enough to find its config, a kubeconfig and an AWS profile, and none that
-// holds a credential.
+// enough to find its config, a kubeconfig, an AWS profile and the plugins it
+// uses itself, and none that holds a credential.
 var inherited = []string{
 	"PATH", "HOME", "USER", "TMPDIR", "KUBECONFIG", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT",
 	"AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
+	"CONNECTION_PLUGINS_DIR", "DATASOURCE_PLUGINS_DIR", "FIXTURE_PLUGINS_DIR",
 }
 
 // MethodInitialize is every protocol's handshake: InitializeRequest → an

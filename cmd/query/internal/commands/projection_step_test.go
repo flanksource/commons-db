@@ -61,8 +61,9 @@ var _ = ginkgo.Describe("the projection fixture step", func() {
 
 	ginkgo.BeforeEach(func() {
 		dir = ginkgo.GinkgoT().TempDir()
-		script := fmt.Sprintf("#!/bin/sh\nexport PROJECTION_CONFIG='%s' %s='%s'\nexec '%s' -test.run='^TestCommands$' %s\n",
-			filepath.Join(dir, "config"), datasource.DirVariable, dir, os.Args[0], commands.ProjectionStep)
+		ginkgo.GinkgoT().Setenv(datasource.DirVariable, dir)
+		script := fmt.Sprintf("#!/bin/sh\nexport PROJECTION_CONFIG='%s'\nexec '%s' -test.run='^TestCommands$' %s\n",
+			filepath.Join(dir, "config"), os.Args[0], commands.ProjectionStep)
 		Expect(os.WriteFile(filepath.Join(dir, commands.ProjectionStep), []byte(script), 0o700)).To(Succeed())
 		Expect(datasourcetest.Install(dir, "fake", "TestCommands", "warning")).To(Succeed())
 		registry = fixturestep.Open(fixturestep.Options{Host: "test", Binaries: fixturestep.Family(nil).Discover(plugin.SearchPath{Dirs: dir})})
