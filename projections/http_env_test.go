@@ -46,6 +46,7 @@ var _ = ginkgo.Describe("HTTP projection credentials", func() {
 	})
 
 	ginkgo.It("name a variable that is not set, and send nothing", func() {
+		ginkgo.GinkgoT().Setenv("ACME_TOKEN", "")
 		ginkgo.GinkgoT().Setenv("ACME_KEY", "1")
 		_, err := Run(context.New(), []Projection{projection}, Options{})
 		Expect(err).To(MatchError(ContainSubstring("spec.source.query.http.bearer: ACME_TOKEN is not set")))

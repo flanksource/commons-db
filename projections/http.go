@@ -51,7 +51,7 @@ func projectionEntries(p Projection, values map[string]any) ([]map[string]any, e
 	}
 	selected := make([]map[string]any, 0, len(entries))
 	for _, entry := range entries {
-		eligible, err := projectionTargetEligible(compiled, entry, values)
+		_, eligible, err := filterProjectionTarget(compiled, entry, values)
 		if err != nil {
 			return nil, fmt.Errorf("spec.target.filter: %w", err)
 		}

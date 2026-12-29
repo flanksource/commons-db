@@ -371,7 +371,7 @@ func applyProjection(projection Projection, source projectionSourceResult, dryRu
 		}
 	}
 	for index, target := range targets {
-		eligible, err := projectionTargetEligible(compiled, target, source.Context)
+		_, eligible, err := filterProjectionTarget(compiled, target, source.Context)
 		if err != nil {
 			return result, fmt.Errorf("projection %s target index %d filter: %w", projection.Metadata.Name, index, err)
 		}
@@ -433,14 +433,14 @@ func projectionTarget(body []byte, selector string) (map[string]any, *ast.File, 
 func matchingProjectionTargets(compiled *compiledProjection, source map[string]any, targets []map[string]any, projectionContext map[string]any) ([]int, error) {
 	var matches []int
 	for index, target := range targets {
-		eligible, err := projectionTargetEligible(compiled, target, projectionContext)
+		evaluationTarget, eligible, err := filterProjectionTarget(compiled, target, projectionContext)
 		if err != nil {
 			return nil, fmt.Errorf("filter target index %d: %w", index, err)
 		}
 		if !eligible {
 			continue
 		}
-		activation := projectionActivation(source, target, projectionContext, nil)
+		activation := projectionActivation(source, evaluationTarget, projectionContext, nil)
 		for _, program := range compiled.matches {
 			matched, err := evalProjectionBool(program, activation)
 			if err != nil {
@@ -455,11 +455,17 @@ func matchingProjectionTargets(compiled *compiledProjection, source map[string]a
 	return matches, nil
 }
 
-func projectionTargetEligible(compiled *compiledProjection, target, projectionContext map[string]any) (bool, error) {
-	if compiled.filter == nil {
-		return true, nil
+func filterProjectionTarget(compiled *compiledProjection, target, projectionContext map[string]any) (map[string]any, bool, error) {
+	// CEL sees the same numeric types as the JSON source, even after YAML writes whole numbers.
+	evaluationTarget, err := projectionMap(target)
+	if err != nil {
+		return nil, false, fmt.Errorf("copy target for expression evaluation: %w", err)
 	}
-	return evalProjectionBool(compiled.filter, projectionActivation(map[string]any{}, target, projectionContext, nil))
+	if compiled.filter == nil {
+		return evaluationTarget, true, nil
+	}
+	eligible, err := evalProjectionBool(compiled.filter, projectionActivation(map[string]any{}, evaluationTarget, projectionContext, nil))
+	return evaluationTarget, eligible, err
 }
 
 // filterProjectionSources drops source items rejected by spec.source.where and

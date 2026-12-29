@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -67,6 +68,13 @@ func (s *Service) signInStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) startSignIn(w http.ResponseWriter, r *http.Request) {
+	host := (&url.URL{Host: r.Host}).Hostname()
+	if host == "" || !slices.ContainsFunc(s.signInHosts, func(allowed string) bool {
+		return strings.EqualFold(host, allowed)
+	}) {
+		http.Error(w, "host not allowed for sign-in", http.StatusForbidden)
+		return
+	}
 	// A page of another site can only send JSON with this server's consent.
 	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
 		http.Error(w, "a sign-in is started with a JSON body", http.StatusUnsupportedMediaType)
@@ -127,6 +135,9 @@ func writeSignInError(w http.ResponseWriter, err error) {
 // fromThisMachine reports whether the browser is on this machine. One behind a
 // tunnel looks as if it is, and its login then fails to come back.
 func fromThisMachine(r *http.Request) bool {
+	if len(r.Header.Values("Forwarded")) > 0 {
+		return false
+	}
 	clients := []string{r.RemoteAddr}
 	for _, forwarded := range r.Header.Values("X-Forwarded-For") {
 		clients = append(clients, strings.Split(forwarded, ",")...)
