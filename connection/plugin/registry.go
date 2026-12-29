@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -402,7 +403,10 @@ func (e Entry) Model() (*models.Connection, error) {
 	if !ok {
 		return nil, fmt.Errorf("plugin connection %q has the reference %q, not connection://<type>/<name>", e.Name, e.Ref)
 	}
-	connection := &models.Connection{Name: reference.path(), Namespace: reference.Type, Type: e.Type, Properties: maps.Clone(e.Properties), UpdatedAt: e.UpdatedAt}
+	if server, err := url.Parse(e.URL); err != nil || server.User != nil {
+		return nil, fmt.Errorf("plugin connection %q has a URL that cannot be read, or holds a credential", e.Name)
+	}
+	connection := &models.Connection{Name: reference.path(), Namespace: reference.Type, Type: e.Type, URL: e.URL, Properties: maps.Clone(e.Properties), UpdatedAt: e.UpdatedAt}
 	identify(connection, reference)
 	return connection, nil
 }

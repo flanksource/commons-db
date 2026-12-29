@@ -22,16 +22,19 @@ const Protocol = "flanksource.connections/v1"
 
 // The protocol's methods.
 const (
-	MethodInitialize = plugin.MethodInitialize // InitializeRequest → Info
-	MethodList       = "connections/list"      // ListRequest → ListResponse
-	MethodDescribe   = "connections/describe"  // ReferenceRequest → Entry
-	MethodResolve    = "connections/resolve"   // ReferenceRequest → Resolved
-	MethodInject     = "connections/inject"    // InjectRequest → Injection
-	MethodRequest    = "credentials/request"   // CredentialRequest → Resolved
-	MethodRenew      = "lease/renew"           // LeaseRequest → Lease
-	MethodRelease    = "lease/release"         // LeaseRequest → {}
-	MethodSave       = "connections/save"      // with CapabilityManage
-	MethodDelete     = "connections/delete"    // with CapabilityManage
+	MethodInitialize   = plugin.MethodInitialize // InitializeRequest → Info
+	MethodList         = "connections/list"      // ListRequest → ListResponse
+	MethodDescribe     = "connections/describe"  // ReferenceRequest → Entry
+	MethodResolve      = "connections/resolve"   // ReferenceRequest → Resolved
+	MethodInject       = "connections/inject"    // InjectRequest → Injection
+	MethodRequest      = "credentials/request"   // CredentialRequest → Resolved
+	MethodRenew        = "lease/renew"           // LeaseRequest → Lease
+	MethodRelease      = "lease/release"         // LeaseRequest → {}
+	MethodSignInStatus = "signin/status"         // ReferenceRequest → SignInStatus
+	MethodSignInStart  = "signin/start"          // ReferenceRequest → SignIn
+	MethodSignInPoll   = "signin/poll"           // SignInPollRequest → SignInStatus
+	MethodSave         = "connections/save"      // with CapabilityManage
+	MethodDelete       = "connections/delete"    // with CapabilityManage
 )
 
 // Capability is an optional part of the protocol a plugin serves.
@@ -42,6 +45,7 @@ const (
 	CapabilityTemporary Capability = "temporary"
 	CapabilityLease     Capability = "lease"
 	CapabilityManage    Capability = "manage"
+	CapabilitySignIn    Capability = "signin"
 )
 
 type InitializeRequest = plugin.InitializeRequest
@@ -85,10 +89,12 @@ type ListResponse struct {
 
 // Entry is a connection as a picker shows it. It never holds a secret.
 type Entry struct {
-	Ref        string            `json:"ref"`
-	Name       string            `json:"name"`
-	Type       string            `json:"type"`
-	Label      string            `json:"label,omitempty"`
+	Ref   string `json:"ref"`
+	Name  string `json:"name"`
+	Type  string `json:"type"`
+	Label string `json:"label,omitempty"`
+	// URL is the server it connects to, without a credential.
+	URL        string            `json:"url,omitempty"`
 	Labels     map[string]string `json:"labels,omitempty"`
 	Properties map[string]string `json:"properties,omitempty"`
 	Children   []Child           `json:"children,omitempty"`

@@ -156,10 +156,10 @@ func (s *Service) Handler(prefix string, next http.Handler) http.Handler {
 	browser.next = actions
 	health := newConnectionHealthHandler(prefix, ctx, browser)
 	health.virtual = s.virtual
-	handler := s.storageHandler(browser.prefix, newConnectionSchemaHandler(browser.prefix, s, newConnectionDashboardHandler(connectionDashboardHandlerOptions{
+	handler := s.signInHandler(browser.prefix, s.storageHandler(browser.prefix, newConnectionSchemaHandler(browser.prefix, s, newConnectionDashboardHandler(connectionDashboardHandlerOptions{
 		Prefix: prefix, Context: ctx, Profiles: s.profiles, Virtual: s.virtual, Policy: s.policy, Next: health,
 		Cache: s.cache, DetectTools: browser.searchTools,
-	})))
+	}))))
 	if s.secrets == nil {
 		return localfiles.Handler(prefix, handler)
 	}

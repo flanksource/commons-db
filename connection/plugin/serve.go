@@ -3,14 +3,15 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"github.com/flanksource/clicky/jsonrpc"
 
 	"github.com/flanksource/commons-db/plugin"
 )
 
-// Provider is a connection type a program serves. Injector, Minter and Leaser
-// are the optional parts: implementing one declares its capability.
+// Provider is a connection type a program serves. Injector, Minter, Leaser and
+// SignIner are the optional parts: implementing one declares its capability.
 type Provider interface {
 	// Info describes the type; Serve fills in Protocol and Capabilities.
 	Info() Info
@@ -69,6 +70,7 @@ func handleOptional(ctx context.Context, provider Provider, method string, param
 	injector, injects := provider.(Injector)
 	minter, mints := provider.(Minter)
 	leaser, leases := provider.(Leaser)
+	signIner, signsIn := provider.(SignIner)
 	switch {
 	case method == MethodInject && injects:
 		return plugin.With(params, func(request InjectRequest) (any, error) {
@@ -78,6 +80,8 @@ func handleOptional(ctx context.Context, provider Provider, method string, param
 		return plugin.With(params, func(request CredentialRequest) (any, error) {
 			return referring(provider, request.Ref, func(reference Reference) (any, error) { return minter.Request(ctx, reference, request) })
 		})
+	case slices.Contains([]string{MethodSignInStatus, MethodSignInStart, MethodSignInPoll}, method) && signsIn:
+		return handleSignIn(ctx, provider, signIner, method, params)
 	case method == MethodRenew && leases:
 		return plugin.With(params, func(request LeaseRequest) (any, error) { return leaser.Renew(ctx, request.ID) })
 	case method == MethodRelease && leases:
@@ -97,6 +101,9 @@ func describe(provider Provider) Info {
 	}
 	if _, ok := provider.(Leaser); ok {
 		info.Capabilities = append(info.Capabilities, CapabilityLease)
+	}
+	if _, ok := provider.(SignIner); ok {
+		info.Capabilities = append(info.Capabilities, CapabilitySignIn)
 	}
 	return info
 }
