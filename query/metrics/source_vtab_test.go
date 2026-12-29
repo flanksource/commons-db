@@ -35,7 +35,10 @@ var _ = Describe("data source tables", func() {
 		}, nil
 	}}
 	run := func(statement string, args ...any) ([]map[string]any, error) {
-		return Execute(context.Background(), Request{SQL: statement, Args: args, Source: source, Profiles: func(string) (ProfileTable, error) {
+		return Execute(context.Background(), Request{SQL: statement, Args: args, Source: source, Profiles: func(name string) (ProfileTable, error) {
+			if name == "empty" {
+				return ProfileTable{Columns: []string{"q"}}, nil
+			}
 			return ProfileTable{Columns: []string{"q", "name"}, Rows: []map[string]any{{"q": "a", "name": "api"}, {"q": "a", "name": "web"}, {"q": "b", "name": "api"}}}, nil
 		}}, nil)
 	}
@@ -71,6 +74,9 @@ var _ = Describe("data source tables", func() {
 		Expect(reads).To(Or(BeEmpty(), HaveLen(1)))
 	},
 		Entry("a missing required argument", `SELECT * FROM configs`, `requires the argument "search"`),
+		Entry("a missing binding after an empty join", `SELECT * FROM profiles.empty p CROSS JOIN configs c`, `requires the argument "search"`),
+		Entry("a singleton IN without rows", `SELECT * FROM configs c WHERE c.search IN ('none')`, `"search" is an argument`),
+		Entry("an extra inequality without rows", `SELECT * FROM configs WHERE search = 'none' AND search > 'a'`, `"search" is an argument`),
 		Entry("an argument matched by LIKE", `SELECT * FROM configs WHERE search = 'x' AND max LIKE '5%'`, `"max" is an argument`),
 		Entry("an argument inside OR", `SELECT * FROM configs WHERE search = 'x' AND (max = 5 OR name = 'api')`, `"max" is an argument`),
 		Entry("an argument matched by >, though no row is read", `SELECT count(*) AS n FROM configs WHERE search = 'none' AND max > 0`, `"max" is an argument`),

@@ -48,7 +48,7 @@ type Request struct {
 type Fetch func(Source, func(Sample) error) error
 
 func Execute(ctx context.Context, req Request, fetch Fetch) ([]map[string]any, error) {
-	plan, err := Plan(req.SQL, req.Source.names()...)
+	plan, err := planSQL(req.SQL, req.Source.names(), req.Source)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +258,7 @@ var reservedTables = map[string]bool{"time_series": true, "prometheus": true}
 
 // planReserved reports whether table is a workspace table or table function,
 // recording a prometheus or data source reference on plan.
-func planReserved(table node, plan *QueryPlan, sourceTables []string) (bool, error) {
+func planReserved(table node, plan *QueryPlan, sourceTables []string, source *SourceTables) (bool, error) {
 	name := table.Name()
 	if value, ok := table.Args["this"].(node); ok && value.Class == "Anonymous" {
 		name = value.Name()
@@ -268,7 +268,7 @@ func planReserved(table node, plan *QueryPlan, sourceTables []string) (bool, err
 	}
 	if table.Args["db"] == nil && containsFold(sourceTables, name) {
 		plan.SourceTables = append(plan.SourceTables, name)
-		return true, nil
+		return true, source.validatePredicates(table, name)
 	}
 	if !reservedTables[strings.ToLower(name)] || table.Args["db"] != nil {
 		return false, nil
@@ -307,6 +307,10 @@ func ident(s string) node             { return sqlglot.New("Identifier", arg("th
 
 // Plan rewrites statement; sourceTables are the data source tables it may read.
 func Plan(statement string, sourceTables ...string) (QueryPlan, error) {
+	return planSQL(statement, sourceTables, nil)
+}
+
+func planSQL(statement string, sourceTables []string, source *SourceTables) (QueryPlan, error) {
 	tree, err := sqlglot.ParseOne(statement, "sqlite")
 	if err != nil {
 		return QueryPlan{}, err
@@ -354,7 +358,7 @@ func Plan(statement string, sourceTables ...string) (QueryPlan, error) {
 	}
 	plan := QueryPlan{}
 	for _, table := range tree.FindAll("Table") {
-		if reserved, err := planReserved(table, &plan, sourceTables); err != nil || reserved {
+		if reserved, err := planReserved(table, &plan, sourceTables, source); err != nil || reserved {
 			if err != nil {
 				return plan, err
 			}

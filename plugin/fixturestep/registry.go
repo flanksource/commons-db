@@ -52,7 +52,12 @@ type client struct {
 
 	mu     sync.Mutex
 	info   Info
-	events map[string]Events
+	events map[string]*runEvents
+}
+
+type runEvents struct {
+	Events
+	active sync.WaitGroup
 }
 
 func Open(options Options) *Registry {
@@ -61,7 +66,7 @@ func Open(options Options) *Registry {
 		if binary.Problem != "" {
 			continue
 		}
-		c := &client{events: map[string]Events{}}
+		c := &client{events: map[string]*runEvents{}}
 		c.Client = plugin.NewClient(plugin.ClientOptions{
 			Binary: binary, Protocol: Protocol, Host: options.Host, Idle: options.Idle,
 			Timeout: maxStep, Start: options.Start, Grace: stopGrace, Accept: c.accept, OnNotification: c.notified,
@@ -94,15 +99,21 @@ func (c *client) notified(method string, params json.RawMessage) {
 	case NotifyLog:
 		var log Log
 		if err = json.Unmarshal(params, &log); err == nil {
-			if give := c.eventsOf(log.RunID).Log; give != nil {
-				give(log)
+			if events := c.eventsOf(log.RunID); events != nil {
+				defer events.active.Done()
+				if events.Log != nil {
+					events.Log(log)
+				}
 			}
 		}
 	case NotifyProgress:
 		var progress Progress
 		if err = json.Unmarshal(params, &progress); err == nil {
-			if give := c.eventsOf(progress.RunID).Progress; give != nil {
-				give(progress)
+			if events := c.eventsOf(progress.RunID); events != nil {
+				defer events.active.Done()
+				if events.Progress != nil {
+					events.Progress(progress)
+				}
 			}
 		}
 	default:
@@ -113,10 +124,14 @@ func (c *client) notified(method string, params json.RawMessage) {
 	}
 }
 
-func (c *client) eventsOf(runID string) Events {
+func (c *client) eventsOf(runID string) *runEvents {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.events[runID]
+	events := c.events[runID]
+	if events != nil {
+		events.active.Add(1)
+	}
+	return events
 }
 
 // Binaries are the plugins found, including those with a Problem.
@@ -165,13 +180,15 @@ func (r *Registry) Execute(ctx context.Context, kind string, request ExecuteRequ
 		return Outcome{}, err
 	}
 	request.RunID = rand.Text()
+	run := &runEvents{Events: events}
 	c.mu.Lock()
-	c.events[request.RunID] = events
+	c.events[request.RunID] = run
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
-		defer c.mu.Unlock()
 		delete(c.events, request.RunID)
+		c.mu.Unlock()
+		run.active.Wait()
 	}()
 	var outcome Outcome
 	if err := c.Call(ctx, MethodExecute, request, &outcome); err != nil {

@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -30,6 +31,10 @@ var inherited = []string{
 // MethodInitialize is every protocol's handshake: InitializeRequest → an
 // answer with at least a protocol.
 const MethodInitialize = "initialize"
+
+// NotifyCompleted acknowledges the end of a request identified by CompletionID.
+// The RPC client stops listening for the ordinary reply on local cancellation.
+const NotifyCompleted = "request/completed"
 
 type InitializeRequest struct {
 	Protocol string `json:"protocol"`
@@ -66,9 +71,10 @@ type ClientOptions struct {
 type Client struct {
 	options ClientOptions
 
-	mu      sync.Mutex
-	process *jsonrpc.Process
-	closed  bool
+	mu          sync.Mutex
+	process     *jsonrpc.Process
+	closed      bool
+	completions sync.Map
 }
 
 func NewClient(options ClientOptions) *Client {
@@ -97,12 +103,29 @@ func (c *Client) newProcess() *jsonrpc.Process {
 		Env:        jsonrpc.InheritEnv(inherited, append(ownVariables(c.options.Binary.Type), "XDG_")),
 		Idle:       c.options.Idle,
 		Initialize: c.initialize,
-		Handlers:   jsonrpc.Handlers{OnNotification: c.options.OnNotification},
+		Handlers:   jsonrpc.Handlers{OnNotification: c.notified},
 	})
 	if err != nil {
 		panic(fmt.Sprintf("plugin %+v: %v", c.options.Binary, err)) // only an empty path is refused
 	}
 	return process
+}
+
+func (c *Client) notified(method string, params json.RawMessage) {
+	if method != NotifyCompleted {
+		if c.options.OnNotification != nil {
+			c.options.OnNotification(method, params)
+		}
+		return
+	}
+	var id string
+	if err := json.Unmarshal(params, &id); err != nil {
+		logger.Warnf("%s sent an invalid completion: %v", c.options.Binary.Path, err)
+		return
+	}
+	if done, ok := c.completions.LoadAndDelete(id); ok {
+		close(done.(chan struct{}))
+	}
 }
 
 // ownVariables are the prefixes of the variables for typ: ACME_*, and
@@ -147,7 +170,7 @@ func major(protocol string) string {
 func (c *Client) Start(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, c.options.Timeout)
 	defer cancel()
-	return c.run(ctx, func(process *jsonrpc.Process) error { return process.Start(ctx) })
+	return c.run(ctx, "", func(process *jsonrpc.Process) error { return process.Start(ctx) })
 }
 
 // Call asks the plugin and decodes its answer into result, which may be nil.
@@ -156,7 +179,11 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 	defer cancel()
 	// answer is the call's own, which may outlive this one: see run.
 	var answer json.RawMessage
-	if err := c.run(ctx, func(process *jsonrpc.Process) error { return process.Call(ctx, method, params, &answer) }); err != nil {
+	var id string
+	if request, ok := params.(interface{ CompletionID() string }); ok {
+		id = request.CompletionID()
+	}
+	if err := c.run(ctx, id, func(process *jsonrpc.Process) error { return process.Call(ctx, method, params, &answer) }); err != nil {
 		return FromRPC(err)
 	}
 	if result == nil {
@@ -172,21 +199,39 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 // run is do with the plugin's process, returning when ctx ends even if do does
 // not: a write to a plugin that has stopped reading ends only with its process.
 // One still stuck a grace later has its process replaced.
-func (c *Client) run(ctx context.Context, do func(*jsonrpc.Process) error) error {
+func (c *Client) run(ctx context.Context, id string, do func(*jsonrpc.Process) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var completed chan struct{}
+	if id != "" {
+		completed = make(chan struct{})
+		if _, loaded := c.completions.LoadOrStore(id, completed); loaded {
+			return fmt.Errorf("duplicate plugin request %q", id)
+		}
+	}
 	c.mu.Lock()
 	process := c.process
 	c.mu.Unlock()
 	done := make(chan error, 1)
-	go func() { done <- do(process) }()
+	go func() {
+		err := do(process)
+		// Clicky sends cancellation but stops waiting for the reply locally.
+		if ctx.Err() == nil || !errors.Is(err, ctx.Err()) {
+			done <- err
+		}
+	}()
 	select {
 	case err := <-done:
+		c.completions.CompareAndDelete(id, completed)
 		return err
 	case <-ctx.Done():
 	}
 	go func() {
+		defer c.completions.CompareAndDelete(id, completed)
 		select {
-		case err := <-done:
-			logger.Debugf("%s ended a call its caller had given up on: %v", c.options.Binary.Path, err)
+		case <-completed:
+		case <-done:
 		case <-time.After(c.options.Grace):
 			c.replace(process)
 		}

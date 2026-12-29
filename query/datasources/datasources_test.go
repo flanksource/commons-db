@@ -97,6 +97,24 @@ var _ = Describe("a data source provider", func() {
 		Entry("of SQL", profile("SELECT name FROM items ORDER BY name", nil)),
 	)
 
+	DescribeTable("keeps child warnings and truncation separate from metric notices", func(mode string, truncated bool) {
+		register(mode)
+		joined := query.WithProfileResolver(ctx, query.ProfileResolver{Resolve: func(stdcontext.Context, string) (query.Profile, error) {
+			return profile("", items), nil
+		}})
+		result, err := query.Execute(joined, query.Profile{Name: "parent", Query: "SELECT name FROM profiles.child", Provider: query.ProviderConfig{
+			Type: "prometheus", Options: map[string]any{"language": "sql", "url": "http://localhost", "range": map[string]any{"start": "now-1h", "end": "now", "step": "30s"}},
+		}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Rows).NotTo(BeEmpty())
+		Expect(result.Warnings).To(Equal([]query.Warning{{Source: "fake", Message: "two items have no name", Count: 2}}))
+		Expect(result.Truncated).To(Equal(truncated))
+		Expect(result.Metrics).To(BeNil())
+	},
+		Entry("complete rows with warnings", "warning", false),
+		Entry("truncated rows with warnings", "partial", true),
+	)
+
 	DescribeTable("resumes after a row that is named without the plugin's cursor", func(p query.Profile) {
 		register("good")
 		for page, err := range query.ExecutePages(ctx, p, query.PageRequest{Limit: 2, Strategy: query.PagingCursor, After: []any{"2"}}) {

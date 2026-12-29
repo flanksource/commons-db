@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"math/big"
-	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -47,19 +46,14 @@ func convert(typ ValueType, value any) (any, error) {
 }
 
 func objectOrList(value any) (any, error) {
-	if encoded, ok := value.(string); ok {
-		var err error
-		if value, err = decodeJSON(encoded); err != nil {
+	encoded, ok := value.(string)
+	if !ok {
+		data, err := json.Marshal(value)
+		if err != nil {
 			return nil, err
 		}
+		encoded = string(data)
 	}
-	if kind := reflect.ValueOf(value).Kind(); kind != reflect.Map && kind != reflect.Slice {
-		return nil, fmt.Errorf("got %T, not an object or a list", value)
-	}
-	return value, nil
-}
-
-func decodeJSON(encoded string) (any, error) {
 	decoder := json.NewDecoder(strings.NewReader(encoded))
 	decoder.UseNumber()
 	var decoded any
@@ -69,7 +63,11 @@ func decodeJSON(encoded string) (any, error) {
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("more follows the first JSON value")
 	}
-	return decoded, nil
+	switch decoded.(type) {
+	case map[string]any, []any:
+		return decoded, nil
+	}
+	return nil, fmt.Errorf("got %T, not an object or a list", decoded)
 }
 
 func text(value any) (any, error) {
@@ -95,16 +93,15 @@ func integer(value any) (any, error) {
 	return strconv.ParseInt(fmt.Sprint(value), 10, 64)
 }
 
-// wholeNumber reads text such as 12, 1.0 or 1e3 with enough precision for every
-// digit, since a float64 would round 1.0000000000000001 to a whole number.
+// Check the decimal exactly, including fractions below floating point range.
 func wholeNumber(text string) (any, error) {
-	exact, _, err := big.ParseFloat(text, 10, uint(64+4*len(text)), big.ToNearestEven)
-	if err != nil {
-		return nil, err
+	if whole, err := strconv.ParseInt(text, 10, 64); err == nil {
+		return whole, nil
 	}
-	whole, accuracy := exact.Int64()
-	if !exact.IsInt() || accuracy != big.Exact {
-		return nil, fmt.Errorf("got %s", text)
+	if json.Valid([]byte(text)) {
+		if exact, ok := new(big.Rat).SetString(text); ok && exact.IsInt() && exact.Num().IsInt64() {
+			return exact.Num().Int64(), nil
+		}
 	}
-	return whole, nil
+	return nil, fmt.Errorf("got %s", text)
 }

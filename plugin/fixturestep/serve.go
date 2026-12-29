@@ -67,13 +67,22 @@ func handle(ctx context.Context, kind Kind, c call) (any, error) {
 	case c.method == MethodExecute:
 		return plugin.With(c.params, func(request ExecuteRequest) (any, error) {
 			outcome, err := kind.Execute(ctx, request, Run{id: request.RunID, notify: c.notify})
+			if notifyErr := c.notify(plugin.NotifyCompleted, request.RunID); notifyErr != nil {
+				return nil, notifyErr
+			}
 			if err != nil {
 				return nil, err
 			}
 			return outcome, outcome.Validate()
 		})
 	case c.method == MethodObserve && observes:
-		return plugin.With(c.params, func(request ObserveRequest) (any, error) { return observer.Observe(ctx, request) })
+		return plugin.With(c.params, func(request ObserveRequest) (any, error) {
+			observation, err := observer.Observe(ctx, request)
+			if notifyErr := c.notify(plugin.NotifyCompleted, request.RunID); notifyErr != nil {
+				return nil, notifyErr
+			}
+			return observation, err
+		})
 	}
 	return nil, jsonrpc.MethodNotFound(c.method)
 }

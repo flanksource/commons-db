@@ -63,6 +63,9 @@ func metricPages(ctx context.Context, req query.ProviderRequest, page query.Page
 		id := req.Position.PIT
 		var warnings []query.Warning
 		if id == "" {
+			if req.MetricMetadata == nil {
+				req.MetricMetadata = &query.MetricMetadata{}
+			}
 			rows, err := execute(ctx, req)
 			if err != nil {
 				yield(query.Page{}, err)
@@ -70,7 +73,8 @@ func metricPages(ctx context.Context, req query.ProviderRequest, page query.Page
 			}
 			warnings = req.MetricMetadata.TakeProfileWarnings()
 			if len(rows) == 0 {
-				yield(query.Page{Rows: rows, Total: &query.Total{Exact: true}, Metrics: req.MetricMetadata, Warnings: warnings}, nil)
+				truncated := req.MetricMetadata.ProfileTruncated
+				yield(query.Page{Rows: rows, Total: &query.Total{Exact: !truncated}, Metrics: req.MetricMetadata, Warnings: warnings, Truncated: truncated}, nil)
 				return
 			}
 			id, err = createMetricSnapshot(ctx, scope, rows, req.MetricMetadata)
@@ -96,6 +100,12 @@ func metricPages(ctx context.Context, req query.ProviderRequest, page query.Page
 		for result, err := range provider.Pages(ctx, request, page) {
 			result.PIT = id
 			result.Metrics = item.metadata
+			if item.metadata.ProfileTruncated {
+				result.Truncated = true
+				if result.Total != nil {
+					result.Total.Exact = false
+				}
+			}
 			result.Warnings, warnings = append(result.Warnings, warnings...), nil
 			if !yield(result, err) || err != nil {
 				return

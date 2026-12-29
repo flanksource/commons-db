@@ -19,7 +19,8 @@ type MetricMetadata struct {
 	Notices []QueryNotice  `json:"notices,omitempty"`
 	// ProfileWarnings are those of the profiles the statement read. They go on
 	// its first Page, and are not notices about the metrics themselves.
-	ProfileWarnings []Warning `json:"-" yaml:"-"`
+	ProfileWarnings  []Warning `json:"-" yaml:"-"`
+	ProfileTruncated bool      `json:"-" yaml:"-"`
 }
 
 // TakeProfileWarnings answers the ProfileWarnings once.

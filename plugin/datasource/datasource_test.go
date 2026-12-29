@@ -97,6 +97,7 @@ var _ = Describe("data sources", func() {
 		Entry("one past the largest", "9223372036854775808", nil),
 		Entry("a fraction a float64 rounds away", "1.0000000000000001", nil),
 		Entry("a fraction a float64 takes for zero", "1e-400", nil),
+		Entry("an exponent below the floating point range", "1e-1000000000", nil),
 	)
 
 	DescribeTable("takes only an object or a list for JSON", func(value any, valid bool) {
@@ -110,6 +111,8 @@ var _ = Describe("data sources", func() {
 		Entry("a scalar as text", `1`, false),
 		Entry("null as text", `null`, false),
 		Entry("a scalar", 1, false),
+		Entry("a nil list encodes as null", []any(nil), false),
+		Entry("a byte slice encodes as a string", []byte("true"), false),
 	)
 
 	It("splits a page that would not fit a frame", func(ctx SpecContext) {
