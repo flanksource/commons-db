@@ -19,15 +19,13 @@ type RecordingState = ReturnType<typeof useRecording>;
 /** Whether a data source is being recorded, and the window shown. */
 function RecordingBar({ state, minutes, onMinutesChange, children }: { state: RecordingState; minutes: number; onMinutesChange: (minutes: number) => void; children?: ReactNode }) {
   const { live, starting } = state;
-  const until = live?.stopAt ? new Date(live.stopAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : undefined;
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-3 text-sm">
         <div className="w-44">
           <Select aria-label="Time range" value={String(minutes)} options={RANGES} onChange={(event) => onMinutesChange(Number(event.target.value))} />
         </div>
-        <StatusDot status={live ? "success" : starting ? "info" : "neutral"} title={live ? "Recording" : starting ? "Starting" : "Not recording"} />
-        <span role="status">{live ? `Recording${until ? ` until ${until}` : ""}` : starting ? "Starting to record…" : "Not recording"}</span>
+        <RecordingStatus live={live} starting={starting} />
         {live ? (
           <>
             <Button size="sm" variant="outline" onClick={state.stop}>Stop</Button>
@@ -44,6 +42,16 @@ function RecordingBar({ state, minutes, onMinutesChange, children }: { state: Re
         <p className="text-sm text-muted-foreground">Some measurements could not be read: {state.unavailable.join("; ")}</p>
       ) : null}
     </div>
+  );
+}
+
+function RecordingStatus({ live, starting }: Pick<RecordingState, "live" | "starting">) {
+  const until = live?.stopAt ? new Date(live.stopAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : undefined;
+  return (
+    <>
+      <StatusDot status={live ? "success" : starting ? "info" : "neutral"} title={live ? "Recording" : starting ? "Starting" : "Not recording"} />
+      <span role="status">{live ? `Recording${until ? ` until ${until}` : ""}` : starting ? "Starting to record…" : "Not recording"}</span>
+    </>
   );
 }
 

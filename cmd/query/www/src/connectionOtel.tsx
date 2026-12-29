@@ -11,7 +11,6 @@ const SEARCH_DEFAULTS: OtelSearchValues = { lookback: "1h", limit: 100 };
 
 export function ConnectionOtel({ id, name, embedded = false, index }: { id: string; name: string; embedded?: boolean; /** The index searched unless the address names another. */ index?: string }) {
   const { navigate, pathname } = useRouter();
-  const hostedTitle = useHostedTraceTitle();
   const hostedActions = useHostedToolActions();
   const client = useQueryClient();
   const params = new URLSearchParams(window.location.search);
@@ -34,13 +33,7 @@ export function ConnectionOtel({ id, name, embedded = false, index }: { id: stri
     return () => { shown.current = null; };
   }, [value, trace]);
   const base = mountedRoute(`/api/v1/connection/${encodeURIComponent(id)}/browser/traces`);
-  const read = async <T,>(url: string, signal: AbortSignal): Promise<T> => {
-    const response = await fetch(url, { signal });
-    if (!response.ok) throw await responseError(response);
-    return response.json() as Promise<T>;
-  };
   const search = useTraceSearch({ queryKey: ["connection-traces", id, value], baseUrl: base, value, enabled: !trace, read: read<OtelSearchResult> });
-  const detail = useQuery({ queryKey: ["connection-trace", id, value.index, value.format, trace], queryFn: ({ signal }) => read<OtelTrace>(`${base}/${encodeURIComponent(trace!)}?${otelSearchParams({ index: value.index, format: value.format })}`, signal), enabled: !!trace, retry: false });
   const lookup = useTraceLookup(base, value);
   const href = (trace?: string, span?: string) => {
     const query = otelSearchParams(value); query.set("tab", "traces");
@@ -48,19 +41,7 @@ export function ConnectionOtel({ id, name, embedded = false, index }: { id: stri
     if (span) query.set("span", span);
     return `${pathname}?${query}`;
   };
-  // The trace alone: the search it was opened from ages out of its window.
-  const stored = otelSearchParams({ index: value.index, format: value.format });
-  const permalink = () => {
-    const query = new URLSearchParams(stored); query.set("tab", "traces"); query.set("trace", trace!);
-    return `${window.location.origin}${window.location.pathname}?${query}`;
-  };
-  const exportUrl = (format: string) => `${base}/${encodeURIComponent(trace!)}?${new URLSearchParams([...stored, ["__export", format]])}`;
-  if (trace) return <div className="min-w-0 space-y-3">
-    {!hostedTitle && <Button variant="link" onClick={() => navigate(href())}>Back to trace search</Button>}
-    {detail.isPending && <p role="status">Loading trace…</p>}
-    {detail.error && <p role="alert">{detail.error.message}</p>}
-    {detail.data && <OtelTraceDetail trace={detail.data} permalink={permalink} exportUrl={exportUrl} {...(new URLSearchParams(window.location.search).get("span") ? { selectedSpanId: new URLSearchParams(window.location.search).get("span")! } : {})} onSelectSpan={span => navigate(href(trace, span), { replace: true })} {...(hostedTitle ? { renderTitle: hostedTitle } : {})} />}
-  </div>;
+  if (trace) return <TraceDetail id={id} value={value} trace={trace} base={base} href={href} />;
   const show = (next: OtelSearchValues) => {
     setValue(next);
     const query = otelSearchParams(next); query.set("tab", "traces"); navigate(`${pathname}?${query}`, { replace: true });
@@ -87,4 +68,35 @@ function searchedMissingIndex(error: Error | null): string | undefined {
   if (!(error instanceof RequestError) || error.code !== "trace_index_not_found") return undefined;
   const index = error.context?.index;
   return typeof index === "string" ? index : undefined;
+}
+
+const read = async <T,>(url: string, signal: AbortSignal): Promise<T> => {
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw await responseError(response);
+  return response.json() as Promise<T>;
+};
+
+function TraceDetail({ id, value, trace, base, href }: {
+  id: string;
+  value: OtelSearchValues;
+  trace: string;
+  base: string;
+  href: (trace?: string, span?: string) => string;
+}) {
+  const { navigate } = useRouter();
+  const hostedTitle = useHostedTraceTitle();
+  const detail = useQuery({ queryKey: ["connection-trace", id, value.index, value.format, trace], queryFn: ({ signal }) => read<OtelTrace>(`${base}/${encodeURIComponent(trace)}?${otelSearchParams({ index: value.index, format: value.format })}`, signal), retry: false });
+  // The trace alone: the search it was opened from ages out of its window.
+  const stored = otelSearchParams({ index: value.index, format: value.format });
+  const permalink = () => {
+    const query = new URLSearchParams(stored); query.set("tab", "traces"); query.set("trace", trace);
+    return `${window.location.origin}${window.location.pathname}?${query}`;
+  };
+  const exportUrl = (format: string) => `${base}/${encodeURIComponent(trace)}?${new URLSearchParams([...stored, ["__export", format]])}`;
+  return <div className="min-w-0 space-y-3">
+    {!hostedTitle && <Button variant="link" onClick={() => navigate(href())}>Back to trace search</Button>}
+    {detail.isPending && <p role="status">Loading trace…</p>}
+    {detail.error && <p role="alert">{detail.error.message}</p>}
+    {detail.data && <OtelTraceDetail trace={detail.data} permalink={permalink} exportUrl={exportUrl} {...(new URLSearchParams(window.location.search).get("span") ? { selectedSpanId: new URLSearchParams(window.location.search).get("span")! } : {})} onSelectSpan={span => navigate(href(trace, span), { replace: true })} {...(hostedTitle ? { renderTitle: hostedTitle } : {})} />}
+  </div>;
 }
