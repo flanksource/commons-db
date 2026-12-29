@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/flanksource/clicky v1.21.136
-	github.com/flanksource/commons-db/curl v0.1.162
+	github.com/flanksource/commons-db/curl v0.1.181
 	github.com/onsi/ginkgo/v2 v2.34.0
 	github.com/onsi/gomega v1.44.0
 	github.com/spf13/cobra v1.10.2
