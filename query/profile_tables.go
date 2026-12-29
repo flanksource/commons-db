@@ -41,8 +41,9 @@ func withProfileFrame(ctx context.Context, name string) context.Context {
 // ProfileTables executes `profiles.<name>` references for a metric SQL
 // statement. Each child receives the parent's resolved params it declares
 // (the rest take the child's defaults); a reference back onto the current
-// call stack fails with the cycle's path.
-func ProfileTables(ctx context.Context, parentParams map[string]any) metrics.ProfileRows {
+// call stack fails with the cycle's path. report is given each child's result,
+// for what the statement's own must repeat of it.
+func ProfileTables(ctx context.Context, parentParams map[string]any, report func(*Result)) metrics.ProfileRows {
 	return func(name string) (metrics.ProfileTable, error) {
 		stack, _ := ctx.Value(profileStackKey{}).([]string)
 		if index := slices.Index(stack, name); index >= 0 {
@@ -74,6 +75,7 @@ func ProfileTables(ctx context.Context, parentParams map[string]any) metrics.Pro
 		if err != nil {
 			return metrics.ProfileTable{}, err
 		}
+		report(result)
 		return metrics.ProfileTable{Columns: profileTableColumns(child, result.Rows), Rows: result.Rows}, nil
 	}
 }

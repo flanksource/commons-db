@@ -32,6 +32,7 @@ require (
 	github.com/fergusstrange/embedded-postgres v1.34.0
 	github.com/flanksource/clicky v1.21.139
 	github.com/flanksource/commons v1.67.3
+	github.com/flanksource/commons-db/plugin v0.1.178
 	github.com/flanksource/deps v1.0.53
 	github.com/flanksource/deps/start v1.0.53
 	github.com/flanksource/gomplate/v4 v4.0.15
@@ -361,3 +362,5 @@ require (
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.0 // indirect
 )
+
+replace github.com/flanksource/commons-db/plugin => ./plugin

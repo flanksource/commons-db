@@ -64,6 +64,9 @@ type Result struct {
 	// is never mistaken for a complete one.
 	Truncated bool `json:"truncated,omitempty" yaml:"truncated,omitempty"`
 
+	// Warnings are what the source says its rows leave out.
+	Warnings []Warning `json:"warnings,omitempty" yaml:"warnings,omitempty"`
+
 	// Batches are what each batch of a SQL program returned, in order, when the
 	// query ran as a program rather than as a pageable query (see BatchResult).
 	// Rows then holds the last result set with columns.
@@ -154,7 +157,7 @@ func executeResolved(ctx context.Context, p Profile, resolved map[string]any, fi
 		return nil, err
 	}
 
-	result := &Result{Profile: p.Name, Rows: drained.Rows, Truncated: drained.Truncated, Batches: drained.Batches, Styles: drained.Styles}
+	result := &Result{Profile: p.Name, Rows: drained.Rows, Truncated: drained.Truncated, Warnings: drained.Warnings, Batches: drained.Batches, Styles: drained.Styles}
 	if drained.Recorded {
 		result.Recorded, result.RowCount, result.Columns = true, drained.RowCount, drained.Columns
 		if result.Columns == nil {
@@ -190,6 +193,7 @@ func executeResolved(ctx context.Context, p Profile, resolved map[string]any, fi
 			return nil, profileError(p, err)
 		}
 	}
+	result.Warnings = drained.Warnings
 	if p.Top != nil {
 		var cut bool
 		result.Rows, cut = sortAndLimit(result.Rows, p.Top.SortBy, p.Top.Limit)
@@ -246,6 +250,7 @@ func drainPages(ctx context.Context, p Profile, req ProviderRequest) (drainedPag
 			return drainedPages{}, err
 		}
 		drained.Truncated = drained.Truncated || page.Truncated
+		drained.Warnings = append(drained.Warnings, page.Warnings...)
 		drained.Rows = append(drained.Rows, page.Rows...)
 		drained.Batches = append(drained.Batches, page.Batches...)
 		// At an exact fit, keep reading any terminal provider error.
@@ -263,6 +268,7 @@ func drainPages(ctx context.Context, p Profile, req ProviderRequest) (drainedPag
 type drainedPages struct {
 	Rows      []Row
 	Truncated bool
+	Warnings  []Warning
 	Batches   []BatchResult
 	// Styles are the kept rows' styles, set only by a walk that already ran
 	// the row transforms (drainToSink).

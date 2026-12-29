@@ -230,15 +230,32 @@ type ProviderRequest struct {
 var (
 	providerRegistryMu sync.RWMutex
 	providerRegistry   = map[string]Provider{}
+	providerOwners     = map[string]*registration{}
 )
+
+// registration is one call to AddProvider. A Provider cannot tell them apart, as
+// it need not be comparable.
+type registration struct{ typ string }
 
 // RegisterProvider adds p to the global provider registry, keyed by p.Type().
 // A later registration for the same type replaces the earlier one.
-func RegisterProvider(p Provider) {
-	typ := p.Type()
+func RegisterProvider(p Provider) { AddProvider(p) }
+
+// AddProvider registers p until remove is called, which leaves a provider that
+// has since replaced p.
+func AddProvider(p Provider) (remove func()) {
+	added := &registration{typ: p.Type()}
 	providerRegistryMu.Lock()
 	defer providerRegistryMu.Unlock()
-	providerRegistry[typ] = p
+	providerRegistry[added.typ], providerOwners[added.typ] = p, added
+	return func() {
+		providerRegistryMu.Lock()
+		defer providerRegistryMu.Unlock()
+		if providerOwners[added.typ] == added {
+			delete(providerRegistry, added.typ)
+			delete(providerOwners, added.typ)
+		}
+	}
 }
 
 // GetProvider returns the registered Provider for typ, or an error listing the

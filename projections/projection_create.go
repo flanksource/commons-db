@@ -74,7 +74,7 @@ func createProjectionTarget(
 	if !ok {
 		return nil, fmt.Errorf("%s is %T, expected YAML sequence", sequenceSelector, sequenceNode)
 	}
-	rendered, err := yaml.MarshalWithOptions([]map[string]any{target}, yaml.Flow(sequence.IsFlowStyle))
+	rendered, err := yaml.MarshalWithOptions([]any{wholeNumbers(target)}, yaml.Flow(sequence.IsFlowStyle))
 	if err != nil {
 		return nil, projectionYAMLError(err)
 	}

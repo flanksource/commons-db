@@ -59,8 +59,8 @@ func ReasonOf(err error) Reason {
 	return ""
 }
 
-// toRPC is err as it crosses the wire.
-func toRPC(err error) error {
+// ToRPC is err as it crosses the wire.
+func ToRPC(err error) error {
 	var refused *Error
 	if !errors.As(err, &refused) {
 		return err
@@ -72,8 +72,8 @@ func toRPC(err error) error {
 	return &jsonrpc.RPCError{Code: codeRefused, Message: refused.Message, Data: data}
 }
 
-// fromRPC is toRPC undone.
-func fromRPC(err error) error {
+// FromRPC is ToRPC undone.
+func FromRPC(err error) error {
 	var rpcErr *jsonrpc.RPCError
 	if !jsonrpc.AsRPCError(err, &rpcErr) {
 		return err

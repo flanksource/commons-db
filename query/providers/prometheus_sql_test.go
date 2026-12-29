@@ -3,6 +3,7 @@ package providers_test
 import (
 	stdctx "context"
 	"fmt"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +18,22 @@ import (
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/yaml"
 )
+
+type warningProvider struct{ warnings []query.Warning }
+
+func (warningProvider) Type() string { return "warning-test" }
+
+func (warningProvider) Execute(context.Context, query.ProviderRequest) ([]query.Row, error) {
+	return []query.Row{{"pod": "api"}}, nil
+}
+
+func (warningProvider) PagingModes() query.PagingMode { return query.PagingOffset }
+
+func (w warningProvider) Pages(context.Context, query.ProviderRequest, query.PageRequest) iter.Seq2[query.Page, error] {
+	return func(yield func(query.Page, error) bool) {
+		yield(query.Page{Rows: []query.Row{{"pod": "api"}}, Warnings: w.warnings}, nil)
+	}
+}
 
 // prometheusRecorder is an httptest Prometheus that records each request's
 // path and form and answers every query with one matrix.
@@ -180,6 +197,22 @@ var _ = Describe("profiles over profiles", func() {
 		Expect(server.forms()[0]["query"]).To(Equal(`sum by (pod)(rate(cpu{namespace="acme",tier="backend"}[5m]))`))
 		Expect(result.Rows).To(Equal([]query.Row{{"pod": "api", "peak": float64(3)}, {"pod": "web", "peak": float64(2)}}))
 	})
+
+	DescribeTable("passes on what a referenced profile warned of", func(statement string) {
+		want := []query.Warning{{Source: "names", Message: "one pod has no name", Count: 1}}
+		remove := query.AddProvider(warningProvider{warnings: want})
+		defer remove()
+		child := query.Profile{Name: "pods", Provider: query.ProviderConfig{Type: "warning-test"}}
+		result, err := query.Execute(query.WithProfileResolver(context.New(), resolverFor(child)), prometheusSQLProfile("parent", "http://127.0.0.1:1", statement))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Warnings).To(Equal(want))
+		if result.Metrics != nil {
+			Expect(result.Metrics.Notices).To(BeEmpty())
+		}
+	},
+		Entry("with rows", `SELECT pod FROM profiles.pods`),
+		Entry("without rows", `SELECT pod FROM profiles.pods WHERE pod = 'none'`),
+	)
 
 	It("fails a reference cycle with its path", func() {
 		a := prometheusSQLProfile("a", "http://127.0.0.1:1", `SELECT * FROM profiles.b`)

@@ -10,11 +10,14 @@ import (
 	"testing"
 
 	"github.com/flanksource/commons-db/cmd/query/internal/commands"
+	"github.com/flanksource/commons-db/plugin/datasource/datasourcetest"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
 func TestCommands(t *testing.T) {
+	datasourcetest.ServeFake()
+	serveProjectionStep()
 	// Connections are read from $XDG_CONFIG_HOME/flanksource/connections, so the
 	// developer's own connections would otherwise become profiles in every tree.
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

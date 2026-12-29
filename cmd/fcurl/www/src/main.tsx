@@ -4,23 +4,17 @@ import { MonacoProvider } from "@flanksource/clicky-ui/monaco";
 import type { JsonSchemaObject } from "@flanksource/clicky-ui/components";
 import {
   UiAdd,
-  UiArrowDown,
-  UiArrowUp,
   UiCheck,
   UiCode2,
-  UiCopy,
   UiEye,
   UiFileCode,
   UiFolder,
   UiGlobe,
   UiGrid,
   UiKey,
-  UiPlay,
   UiPlayCircle,
   UiSave,
-  UiStop,
   UiTerminal,
-  UiTrash,
 } from "@flanksource/clicky-ui/icons";
 import WorkerEditor from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import WorkerYaml from "./yaml.worker?worker";
@@ -36,14 +30,14 @@ import {
   update,
   save,
   scheme,
-  method,
   title,
   variables,
   prepareRun,
   type Environment,
   type Part,
 } from "./model";
-import { Editor, Form, ProtocolPicker } from "./Editor";
+import { RequestControls, RequestList } from "./Requests";
+import { Editor, Form } from "./Editor";
 import { ResponsePanel } from "./Response";
 import { Environments } from "./Environments";
 
@@ -52,6 +46,23 @@ const demo =
   "name: List projects\nmethod: GET\nurl: '{{baseUrl}}/sample/projects'\nheaders:\n  Accept: application/json\ntimeout: 10s\n---\nname: Delayed response\nmethod: GET\nurl: '{{baseUrl}}/sample/slow'\ntimeout: 10s\n";
 const empty = "name: New request\nurl: https://example.com/\n";
 const fallback: JsonSchemaObject = { type: "object", properties: {} };
+
+function useSchema(protocol: string, token: string, fail: (message: string) => void) {
+  const [schemas, setSchemas] = useState<Record<string, JsonSchemaObject>>({});
+  const schema = schemas[protocol];
+  useEffect(() => {
+    if (schema) return;
+    const ctl = new AbortController();
+    api("schema/" + protocol, token, undefined, ctl.signal)
+      .then((res) => res.json())
+      .then((s) => setSchemas((old) => ({ ...old, [protocol]: s })))
+      .catch((e) => {
+        if (!ctl.signal.aborted) fail(String(e));
+      });
+    return () => ctl.abort();
+  }, [protocol, token, schema, fail]);
+  return schema;
+}
 
 function Workspace({ session }: { session: Session }) {
   const { token, initial, capabilities } = session;
@@ -71,15 +82,14 @@ function Workspace({ session }: { session: Session }) {
   const [error, fail] = useState(""),
     [message, notify] = useState(""),
     [preview, show] = useState("");
-  const [schemas, setSchemas] = useState<Record<string, JsonSchemaObject>>({});
-  const abort = useRef<AbortController | null>(null),
-    picker = useRef<HTMLInputElement>(null);
+  const abort = useRef<AbortController | null>(null);
   const current = parts[index],
     rows = envs[env].vars;
   const parsed = useMemo(() => parts.map((p) => parse(p.text)), [parts]);
   const { value, error: invalid } = parsed[index];
+  const problem = invalid || error;
   const protocol = scheme(value, rows),
-    schema = schemas[protocol];
+    schema = useSchema(protocol, token, fail);
   const payload = useMemo(
     () => ({ sources: [{ file, text: source(parts) }], variables: variables(rows), index: index + 1 }),
     [parts, file, rows, index],
@@ -142,17 +152,6 @@ function Workspace({ session }: { session: Session }) {
       Math.min(parts.length - 2, index),
     );
   }
-  useEffect(() => {
-    if (schema) return;
-    const ctl = new AbortController();
-    api("schema/" + protocol, token, undefined, ctl.signal)
-      .then((res) => res.json())
-      .then((s) => setSchemas((old) => ({ ...old, [protocol]: s })))
-      .catch((e) => {
-        if (!ctl.signal.aborted) fail(String(e));
-      });
-    return () => ctl.abort();
-  }, [protocol, token, schema]);
   useEffect(() => {
     if (view !== "Preview") return;
     const ctl = new AbortController();
@@ -219,71 +218,13 @@ function Workspace({ session }: { session: Session }) {
     }
   }
 
+  const status = message || (busy ? "Running…" : "");
   return (
     <main className="workbench">
-      <header className="topbar">
-        <div className="brand">
-          <span>
-            <UiTerminal size={22} />
-          </span>
-          fcurl
-        </div>
-        <input
-          type="file"
-          hidden
-          ref={picker}
-          accept=".yaml,.yml,.json"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) void open(f);
-            e.target.value = "";
-          }}
-        />
-        <button disabled={busy} onClick={() => picker.current?.click()}>
-          <UiFolder />
-          Open
-        </button>
-        <button disabled={busy} title="Append HTTPS, FTP, IMAPS and DICT requests" onClick={() => {
-          replace([...parts, ...split(examples)], parts.length);
-          tab("YAML");
-        }}>
-          <UiFileCode /> Add examples
-        </button>
-        <button onClick={() => save(file, source(parts))}>
-          <UiSave />
-          Save
-        </button>
-        <div className="row push environment">
-          <UiGlobe />
-          <select
-            aria-label="Active environment"
-            disabled={busy}
-            value={env}
-            onChange={(e) => {
-              choose(+e.target.value);
-              reset();
-            }}
-          >
-            {envs.map((v, k) => (
-              <option key={k} value={k}>
-                {v.name}
-              </option>
-            ))}
-          </select>
-          <button
-            disabled={busy}
-            aria-label="Environments"
-            title="Manage variables"
-            onClick={() => configure(true)}
-          >
-            <UiKey />
-          </button>
-        </div>
-        <button className="outlined" disabled={busy} onClick={() => void run(true)}>
-          <UiPlayCircle />
-          Run all
-        </button>
-      </header>
+      <Toolbar busy={busy} env={env} envs={envs} open={open}
+        addExamples={() => { replace([...parts, ...split(examples)], parts.length); tab("YAML"); }}
+        download={() => save(file, source(parts))} choose={(i) => { choose(i); reset(); }}
+        configure={() => configure(true)} runAll={() => void run(true)} />
       <aside>
         <div className="file">
           <UiFileCode />
@@ -301,43 +242,8 @@ function Workspace({ session }: { session: Session }) {
             <UiAdd />
           </button>
         </div>
-        <div className="requests">
-          {parts.map((p, i) => {
-            const v = parsed[i].value,
-              m = method(v, rows),
-              r = results[p.id];
-            return (
-              <button
-                key={p.id}
-                aria-pressed={i === index}
-                className={v.disabled ? "muted" : ""}
-                onClick={() => {
-                  select(i);
-                  clear();
-                }}
-              >
-                <span className="row">
-                  <small className={m === "GET" ? "get" : "verb"}>{m}</small>
-                  <b>{title(v, i)}</b>
-                </span>
-                <span className="path">{String(v.url ?? "Missing URL")}</span>
-                {(r || active === p.id || !!v.disabled || parsed[i].error) && (
-                  <span className={"state " + (parsed[i].error || r?.error || r?.http_code >= 400 ? "bad" : "")}>
-                    {parsed[i].error
-                      ? "Invalid YAML"
-                      : v.disabled
-                        ? "Disabled"
-                        : active === p.id
-                          ? "Running…"
-                          : r.error
-                            ? "Failed"
-                            : (r.http_code || "OK") + " · " + Math.round(r.time_total * 1000) + " ms"}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+        <RequestList parts={parts} parsed={parsed} rows={rows} results={results} active={active} index={index}
+          select={(i) => { select(i); clear(); }} />
         <div className="aside-foot">
           <label>
             <input type="checkbox" checked={keepGoing} disabled={busy} onChange={(e) => keep(e.target.checked)} />{" "}
@@ -354,68 +260,13 @@ function Workspace({ session }: { session: Session }) {
         </div>
       </aside>
       <article>
-        <div className="row heading">
-          <h1>{title(value, index)}</h1>
-          <div className="row push tools">
-            <label>
-              <input
-                type="checkbox"
-                disabled={busy || !!invalid}
-                checked={!value.disabled}
-                onChange={(e) => formChange({ ...value, disabled: !e.target.checked })}
-              />{" "}
-              Enabled
-            </label>
-            <button disabled={busy || index === 0} title="Move up" aria-label="Move up" onClick={() => move(-1)}>
-              <UiArrowUp />
-            </button>
-            <button
-              disabled={busy || index === parts.length - 1}
-              title="Move down"
-              aria-label="Move down"
-              onClick={() => move(1)}
-            >
-              <UiArrowDown />
-            </button>
-            <button
-              disabled={busy || !!invalid}
-              title="Duplicate"
-              aria-label="Duplicate"
-              onClick={() => create(true)}
-            >
-              <UiCopy />
-            </button>
-            <button disabled={busy} title="Delete" aria-label="Delete" onClick={remove}>
-              <UiTrash />
-            </button>
-          </div>
-        </div>
-        <div className="row address">
-          <div className="url">
-            <ProtocolPicker value={value} protocol={protocol} choices={capabilities.protocols}
-              disabled={busy || !!invalid} change={formChange} />
-            <input
-              aria-label="Request URL"
-              disabled={busy || !!invalid}
-              value={String(value.url ?? "")}
-              onChange={(e) => formChange({ ...value, url: e.target.value })}
-            />
-          </div>
-          {busy ? (
-            <button className="stop" onClick={() => abort.current?.abort()}>
-              <UiStop />
-              Cancel
-            </button>
-          ) : (
-            <button className="primary" disabled={!!invalid || !!value.disabled} onClick={() => void run(false)}>
-              <UiPlay />
-              Run
-            </button>
-          )}
-        </div>
-        {(invalid || error) && (
+        <RequestControls request={parsed[index]} index={index} last={index === parts.length - 1}
+          busy={busy} protocol={protocol} protocols={capabilities.protocols} formChange={formChange}
+          move={move} duplicate={() => create(true)} remove={remove}
+          cancel={() => abort.current?.abort()} run={() => void run(false)} />
+        {problem && (
           <div role="alert" className="error">
-            {invalid || error}
+            {problem}
           </div>
         )}
         <nav className="tabs">
@@ -463,7 +314,7 @@ function Workspace({ session }: { session: Session }) {
         </section>
         <ResponsePanel key={current.id} result={results[current.id]} running={current.id === active} />
         <footer>
-          <span>{message || (busy ? "Running…" : "")}</span>
+          <span>{status}</span>
           <span className="push">
             {done.length} completed · {failed} failed
           </span>
@@ -485,6 +336,80 @@ function Workspace({ session }: { session: Session }) {
     </main>
   );
 }
+
+function Toolbar({ busy, env, envs, open, addExamples, download, choose, configure, runAll }: {
+  busy: boolean;
+  env: number;
+  envs: Environment[];
+  open: (file: File) => Promise<void>;
+  addExamples: () => void;
+  download: () => void;
+  choose: (index: number) => void;
+  configure: () => void;
+  runAll: () => void;
+}) {
+  const picker = useRef<HTMLInputElement>(null);
+  return (
+    <header className="topbar">
+      <div className="brand">
+        <span>
+          <UiTerminal size={22} />
+        </span>
+        fcurl
+      </div>
+      <input
+        type="file"
+        hidden
+        ref={picker}
+        accept=".yaml,.yml,.json"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void open(f);
+          e.target.value = "";
+        }}
+      />
+      <button disabled={busy} onClick={() => picker.current?.click()}>
+        <UiFolder />
+        Open
+      </button>
+      <button disabled={busy} title="Append HTTPS, FTP, IMAPS and DICT requests" onClick={addExamples}>
+        <UiFileCode /> Add examples
+      </button>
+      <button onClick={download}>
+        <UiSave />
+        Save
+      </button>
+      <div className="row push environment">
+        <UiGlobe />
+        <select
+          aria-label="Active environment"
+          disabled={busy}
+          value={env}
+          onChange={(e) => choose(+e.target.value)}
+        >
+          {envs.map((v, k) => (
+            <option key={k} value={k}>
+              {v.name}
+            </option>
+          ))}
+        </select>
+        <button
+          disabled={busy}
+          aria-label="Environments"
+          title="Manage variables"
+          onClick={configure}
+        >
+          <UiKey />
+        </button>
+      </div>
+      <button className="outlined" disabled={busy} onClick={runAll}>
+        <UiPlayCircle />
+        Run all
+      </button>
+    </header>
+  );
+}
+
 const root = createRoot(document.getElementById("root")!);
 api("session")
   .then((res) => res.json())

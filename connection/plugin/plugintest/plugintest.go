@@ -35,7 +35,7 @@ func Check(ctx context.Context, options Options) error {
 	entries, err := registry.List(ctx, c.typ, plugin.ListRequest{})
 	c.wrong(err)
 	sound := c.entries(info, entries)
-	c.missing()
+	c.missing(info)
 	if options.Resolve == nil {
 		options.Resolve = references(sound)
 	}
@@ -102,11 +102,16 @@ func (c *checker) entries(info plugin.Info, entries []plugin.Entry) []plugin.Ent
 		} else if encode(described) != encode(entry) {
 			c.wrong(fmt.Errorf("describe entry %d answers another entry than list", i))
 		}
+		if slices.Contains(info.Capabilities, plugin.CapabilitySignIn) {
+			if _, err := c.registry.SignInStatus(c.ctx, reference); err != nil {
+				c.wrong(fmt.Errorf("sign-in status of entry %d: %w", i, err))
+			}
+		}
 	}
 	return sound
 }
 
-func (c *checker) missing() {
+func (c *checker) missing(info plugin.Info) {
 	reference := plugin.Reference{Type: c.typ, Name: "no-such-connection-plugintest"}
 	_, err := c.registry.Describe(c.ctx, reference)
 	if plugin.ReasonOf(err) != plugin.ReasonNotFound {
@@ -114,6 +119,12 @@ func (c *checker) missing() {
 	}
 	if _, err = c.registry.Resolve(c.ctx, reference); plugin.ReasonOf(err) != plugin.ReasonNotFound {
 		c.wrong(fmt.Errorf("resolve an unknown connection: expected a %s refusal, got %w", plugin.ReasonNotFound, orNothing(err)))
+	}
+	if !slices.Contains(info.Capabilities, plugin.CapabilitySignIn) {
+		return
+	}
+	if _, err = c.registry.SignInStatus(c.ctx, reference); plugin.ReasonOf(err) != plugin.ReasonNotFound {
+		c.wrong(fmt.Errorf("sign-in status of an unknown connection: expected a %s refusal, got %w", plugin.ReasonNotFound, orNothing(err)))
 	}
 }
 

@@ -72,7 +72,7 @@ var _ = Describe("the per-run __connection override", func() {
 
 	It("rejects a provider that takes no stored connection", func() {
 		_, err := OverrideConnection(ctx, query.Profile{Name: "x", Provider: query.ProviderConfig{Type: "no-such-provider"}}, "connection://es")
-		Expect(err).To(MatchError(ContainSubstring(`provider "no-such-provider" does not take a connection override`)))
+		Expect(err).To(MatchError(ContainSubstring(`provider "no-such-provider" does not take a connection override: there is no provider of that name, nor a datasource-no-such-provider plugin`)))
 		Expect(err.(*ConnectionOverrideError).Code).To(Equal("connection_override_unsupported"))
 	})
 

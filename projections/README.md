@@ -170,7 +170,7 @@ spec:
       value: source.body.state
 ```
 
-`http` requires `target` and `url`. It accepts shared HTTPConnection authentication, including a named `connection`, basic auth, bearer, OAuth and TLS settings. Requests have a 30-second timeout and default to GET. Each response becomes `source.body`, with `source.url` and the target's scalar fields. `select` must match exactly one value. HTTP 202 is retried up to `attempts` (default 5), waiting `wait` (default 2s). Other failed requests, malformed responses and exhausted 202 waits omit the row and emit a warning. Cancellation stops the source. Verify validates URL templates against existing entries without requests.
+`http` requires `target` and `url`. It accepts shared HTTPConnection authentication, including a named `connection`, basic auth, bearer, OAuth and TLS settings. `$(NAME)` in `bearer`, `username`, `password` and header values is read from the environment, and one that is not set fails the source. As a gavel `projection` step it sees only variables that start with `PROJECTION_`. Requests have a 30-second timeout and default to GET. Each response becomes `source.body`, with `source.url` and the target's scalar fields. `select` must match exactly one value. HTTP 202 is retried up to `attempts` (default 5), waiting `wait` (default 2s). Other failed requests, malformed responses and exhausted 202 waits omit the row and emit a warning. Cancellation stops the source. Verify validates URL templates against existing entries without requests.
 
 ## Profile: a Query profile's rows
 

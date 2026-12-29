@@ -74,9 +74,19 @@ var modules = []moduleSpec{
 		module: "github.com/flanksource/commons-db/cmd/query",
 		dependencies: []string{
 			"github.com/flanksource/commons-db",
+			"github.com/flanksource/commons-db/plugin",
 			"github.com/flanksource/commons-db/recordstore",
 			"github.com/flanksource/commons-db/tracing",
 		},
+	},
+	{
+		file:         "go.mod",
+		module:       "github.com/flanksource/commons-db",
+		dependencies: []string{"github.com/flanksource/commons-db/plugin"},
+	},
+	{
+		file:   "plugin/go.mod",
+		module: "github.com/flanksource/commons-db/plugin",
 	},
 }
 

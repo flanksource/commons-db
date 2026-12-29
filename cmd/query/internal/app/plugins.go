@@ -2,10 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/flanksource/commons-db/connection/plugin"
+	"github.com/flanksource/commons-db/plugin/datasource"
+	"github.com/flanksource/commons-db/query/datasources"
 )
 
 // pluginStopTimeout bounds releasing the plugins' leases on the way out.
@@ -28,5 +31,23 @@ func ClosePlugins(registry *plugin.Registry) error {
 	return nil
 }
 
-// Close stops the connection plugins the app started.
-func (a *App) Close() error { return ClosePlugins(a.plugins) }
+// openDataSources makes the data source plugins on this host providers, starting
+// none, and returns what undoes it.
+func openDataSources() (func() error, error) {
+	registry := datasource.Open(datasource.Options{Host: "query", Binaries: datasources.Discover(datasources.DefaultSearchPath())})
+	release, err := datasources.Register(registry)
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		release()
+		if err := registry.Close(); err != nil {
+			return fmt.Errorf("stop data source plugins: %w", err)
+		}
+		return nil
+	}, nil
+}
+
+// Close stops the plugins the app started. Its data sources go first, as they
+// may be reading through a connection plugin's credentials.
+func (a *App) Close() error { return errors.Join(a.closeSources(), ClosePlugins(a.plugins)) }

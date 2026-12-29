@@ -2,16 +2,21 @@ package projections
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
 
 	"github.com/flanksource/commons-db/connection"
 	"github.com/flanksource/commons-db/context"
+	"github.com/flanksource/commons-db/types"
 	chttp "github.com/flanksource/commons/http"
 	"github.com/ohler55/ojg/jp"
 )
@@ -46,7 +51,7 @@ func projectionEntries(p Projection, values map[string]any) ([]map[string]any, e
 	}
 	selected := make([]map[string]any, 0, len(entries))
 	for _, entry := range entries {
-		eligible, err := projectionTargetEligible(compiled, entry, values)
+		_, eligible, err := filterProjectionTarget(compiled, entry, values)
 		if err != nil {
 			return nil, fmt.Errorf("spec.target.filter: %w", err)
 		}
@@ -57,8 +62,36 @@ func projectionEntries(p Projection, values map[string]any) ([]map[string]any, e
 	return selected, nil
 }
 
+var environmentReference = regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_]*)\)`)
+
+// fromEnvironment is q with each $(NAME) of its credentials and headers read
+// from the environment. One that is not set is an error: the request would
+// otherwise go out without its credential.
+func (q ProjectionHTTPQuery) fromEnvironment() (ProjectionHTTPQuery, error) {
+	q.Headers = slices.Clone(q.Headers)
+	values := map[string]*types.EnvVar{"bearer": &q.Bearer, "username": &q.Username, "password": &q.Password}
+	for i := range q.Headers {
+		values[fmt.Sprintf("headers[%d]", i)] = &q.Headers[i]
+	}
+	var problems []error
+	for _, field := range slices.Sorted(maps.Keys(values)) {
+		values[field].ValueStatic = environmentReference.ReplaceAllStringFunc(values[field].ValueStatic, func(reference string) string {
+			name := reference[2 : len(reference)-1]
+			value := os.Getenv(name)
+			if value == "" {
+				problems = append(problems, fmt.Errorf("spec.source.query.http.%s: %s is not set", field, name))
+			}
+			return value
+		})
+	}
+	return q, errors.Join(problems...)
+}
+
 func queryHTTPProjection(ctx context.Context, p Projection, values map[string]any) ([]map[string]any, []ProjectionWarning, error) {
-	query := *p.Spec.Source.Query.HTTP
+	query, err := p.Spec.Source.Query.HTTP.fromEnvironment()
+	if err != nil {
+		return nil, nil, err
+	}
 	compiled, err := parseProjectionURLTemplate(query.URL)
 	if err != nil {
 		return nil, nil, err

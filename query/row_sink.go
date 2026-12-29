@@ -154,6 +154,7 @@ func drainToSink(ctx context.Context, p Profile, req ProviderRequest, attached *
 func (d *sinkDrain) add(ctx context.Context, page Page) error {
 	page = d.bound(page)
 	d.drained.Truncated = d.drained.Truncated || page.Truncated
+	d.drained.Warnings = append(d.drained.Warnings, page.Warnings...)
 	d.drained.RowCount += int64(len(page.Rows))
 	if d.drained.Columns == nil && len(page.Rows) > 0 {
 		d.drained.Columns = recordedColumns(d.p, page.Rows[0])

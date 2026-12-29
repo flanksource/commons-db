@@ -3,14 +3,15 @@ package plugin
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"os"
+	"slices"
 
 	"github.com/flanksource/clicky/jsonrpc"
+
+	"github.com/flanksource/commons-db/plugin"
 )
 
-// Provider is a connection type a program serves. Injector, Minter and Leaser
-// are the optional parts: implementing one declares its capability.
+// Provider is a connection type a program serves. Injector, Minter, Leaser and
+// SignIner are the optional parts: implementing one declares its capability.
 type Provider interface {
 	// Info describes the type; Serve fills in Protocol and Capabilities.
 	Info() Info
@@ -34,20 +35,16 @@ type Leaser interface {
 }
 
 // Serve answers a host on this process's stdin and stdout until stdin closes.
-// What the process prints to os.Stdout from then on goes to stderr. A writer
-// made from os.Stdout earlier, such as a logger, still writes among the answers,
-// which the host refuses: make it on stderr.
+// See plugin.Serve for what becomes of os.Stdout.
 func Serve(ctx context.Context, provider Provider) error {
-	protocol := os.Stdout
-	os.Stdout = os.Stderr
-	return jsonrpc.NewServer(protocol, NewHandler(provider)).Serve(ctx, os.Stdin)
+	return plugin.Serve(ctx, func(plugin.Notify) jsonrpc.Handler { return NewHandler(provider) })
 }
 
 // NewHandler answers the protocol's methods with provider.
 func NewHandler(provider Provider) jsonrpc.Handler {
 	return func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		result, err := handle(ctx, provider, method, params)
-		return result, toRPC(err)
+		return result, plugin.ToRPC(err)
 	}
 }
 
@@ -56,13 +53,13 @@ func handle(ctx context.Context, provider Provider, method string, params json.R
 	case MethodInitialize:
 		return describe(provider), nil
 	case MethodList:
-		return with(params, func(request ListRequest) (any, error) { return provider.List(ctx, request) })
+		return plugin.With(params, func(request ListRequest) (any, error) { return provider.List(ctx, request) })
 	case MethodDescribe:
-		return with(params, func(request ReferenceRequest) (any, error) {
+		return plugin.With(params, func(request ReferenceRequest) (any, error) {
 			return referring(provider, request.Ref, func(reference Reference) (any, error) { return provider.Describe(ctx, reference) })
 		})
 	case MethodResolve:
-		return with(params, func(request ReferenceRequest) (any, error) {
+		return plugin.With(params, func(request ReferenceRequest) (any, error) {
 			return referring(provider, request.Ref, func(reference Reference) (any, error) { return provider.Resolve(ctx, reference) })
 		})
 	}
@@ -73,19 +70,22 @@ func handleOptional(ctx context.Context, provider Provider, method string, param
 	injector, injects := provider.(Injector)
 	minter, mints := provider.(Minter)
 	leaser, leases := provider.(Leaser)
+	signIner, signsIn := provider.(SignIner)
 	switch {
 	case method == MethodInject && injects:
-		return with(params, func(request InjectRequest) (any, error) {
+		return plugin.With(params, func(request InjectRequest) (any, error) {
 			return referring(provider, request.Ref, func(reference Reference) (any, error) { return injector.Inject(ctx, reference, request) })
 		})
 	case method == MethodRequest && mints:
-		return with(params, func(request CredentialRequest) (any, error) {
+		return plugin.With(params, func(request CredentialRequest) (any, error) {
 			return referring(provider, request.Ref, func(reference Reference) (any, error) { return minter.Request(ctx, reference, request) })
 		})
+	case slices.Contains([]string{MethodSignInStatus, MethodSignInStart, MethodSignInPoll}, method) && signsIn:
+		return handleSignIn(ctx, provider, signIner, method, params)
 	case method == MethodRenew && leases:
-		return with(params, func(request LeaseRequest) (any, error) { return leaser.Renew(ctx, request.ID) })
+		return plugin.With(params, func(request LeaseRequest) (any, error) { return leaser.Renew(ctx, request.ID) })
 	case method == MethodRelease && leases:
-		return with(params, func(request LeaseRequest) (any, error) { return struct{}{}, leaser.Release(ctx, request.ID) })
+		return plugin.With(params, func(request LeaseRequest) (any, error) { return struct{}{}, leaser.Release(ctx, request.ID) })
 	}
 	return nil, Refuse(ReasonUnsupported, "%s connections do not support %s", provider.Info().Type, method)
 }
@@ -102,15 +102,10 @@ func describe(provider Provider) Info {
 	if _, ok := provider.(Leaser); ok {
 		info.Capabilities = append(info.Capabilities, CapabilityLease)
 	}
-	return info
-}
-
-func with[P any](params json.RawMessage, answer func(P) (any, error)) (any, error) {
-	var request P
-	if err := json.Unmarshal(params, &request); err != nil {
-		return nil, jsonrpc.InvalidParams(fmt.Errorf("params are not a %T: %w", request, err))
+	if _, ok := provider.(SignIner); ok {
+		info.Capabilities = append(info.Capabilities, CapabilitySignIn)
 	}
-	return answer(request)
+	return info
 }
 
 func referring(provider Provider, ref string, answer func(Reference) (any, error)) (any, error) {

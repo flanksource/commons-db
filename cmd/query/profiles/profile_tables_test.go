@@ -24,7 +24,7 @@ func (profileRefProvider) Execute(ctx dbcontext.Context, req query.ProviderReque
 	if !ok {
 		return []query.Row{{"from": req.Query, "namespace": req.Params["namespace"]}}, nil
 	}
-	table, err := query.ProfileTables(ctx, req.Params)(name)
+	table, err := query.ProfileTables(ctx, req.Params, func(*query.Result) {})(name)
 	return table.Rows, err
 }
 

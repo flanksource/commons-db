@@ -59,23 +59,27 @@ type Options struct {
 	// Plugins add connection types from executables. Nil when the host has them
 	// off, as one serving several tenants must: a plugin resolves as the host.
 	Plugins *plugin.Registry
+	// SignInHosts lists hostnames without ports allowed to start plugin logins.
+	// Nil permits only localhost and the IPv4 and IPv6 loopback addresses.
+	SignInHosts []string
 	// Cache remembers the hosts and tools discovered for workspaces. Nil keeps
 	// them in memory, until the process ends; a shared store outlives it.
 	Cache cache.Store
 }
 
 type Service struct {
-	plugins    *plugin.Registry
-	database   DatabaseProvider
-	context    ContextProvider
-	decodeBody BodyDecoder
-	profiles   ProfileProvider
-	virtual    VirtualConnectionProvider
-	policy     Policy
-	secrets    *secretcatalog.Options
-	kekStatus  func(context.Context) KEKStatus
-	cache      cache.Store
-	browser    *connectionBrowserHandler
+	signInHosts []string
+	plugins     *plugin.Registry
+	database    DatabaseProvider
+	context     ContextProvider
+	decodeBody  BodyDecoder
+	profiles    ProfileProvider
+	virtual     VirtualConnectionProvider
+	policy      Policy
+	secrets     *secretcatalog.Options
+	kekStatus   func(context.Context) KEKStatus
+	cache       cache.Store
+	browser     *connectionBrowserHandler
 }
 
 func New(options Options) (*Service, error) {
@@ -97,8 +101,12 @@ func New(options Options) (*Service, error) {
 	if options.Cache == nil {
 		options.Cache = cache.NewMemory()
 	}
+	if options.SignInHosts == nil {
+		options.SignInHosts = []string{"localhost", "127.0.0.1", "::1"}
+	}
 	return &Service{
-		database: options.Database, context: options.Context, cache: options.Cache,
+		signInHosts: slices.Clone(options.SignInHosts),
+		database:    options.Database, context: options.Context, cache: options.Cache,
 		decodeBody: options.DecodeBody, profiles: options.Profiles, virtual: options.Virtual,
 		policy: options.Policy, secrets: options.Secrets, kekStatus: options.KEKStatus,
 		plugins: options.Plugins,
@@ -156,10 +164,10 @@ func (s *Service) Handler(prefix string, next http.Handler) http.Handler {
 	browser.next = actions
 	health := newConnectionHealthHandler(prefix, ctx, browser)
 	health.virtual = s.virtual
-	handler := s.storageHandler(browser.prefix, newConnectionSchemaHandler(browser.prefix, s, newConnectionDashboardHandler(connectionDashboardHandlerOptions{
+	handler := s.signInHandler(browser.prefix, s.storageHandler(browser.prefix, newConnectionSchemaHandler(browser.prefix, s, newConnectionDashboardHandler(connectionDashboardHandlerOptions{
 		Prefix: prefix, Context: ctx, Profiles: s.profiles, Virtual: s.virtual, Policy: s.policy, Next: health,
 		Cache: s.cache, DetectTools: browser.searchTools,
-	})))
+	}))))
 	if s.secrets == nil {
 		return localfiles.Handler(prefix, handler)
 	}

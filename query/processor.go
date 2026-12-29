@@ -225,6 +225,8 @@ func mergePages(into, next Page) Page {
 	merged := next
 	merged.Rows = append(slices.Clone(into.Rows), next.Rows...)
 	merged.Batches = append(slices.Clone(into.Batches), next.Batches...)
+	merged.Warnings = append(slices.Clone(into.Warnings), next.Warnings...)
+	merged.Truncated = into.Truncated || next.Truncated
 	if into.Styles != nil || next.Styles != nil {
 		styles := make([]map[string]string, len(merged.Rows))
 		copy(styles, into.Styles)

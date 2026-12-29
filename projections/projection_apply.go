@@ -2,12 +2,14 @@ package projections
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/flanksource/clicky/api"
 	"github.com/flanksource/clicky/api/icons"
@@ -17,6 +19,7 @@ import (
 	"github.com/goccy/go-yaml/parser"
 	"github.com/ohler55/ojg/jp"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"golang.org/x/sync/semaphore"
 )
 
 // projectionStatus is how one projection ended. It is a domain vocabulary rather than
@@ -65,6 +68,15 @@ type ProjectionApplyResult struct {
 	Stale      []string            `json:"stale" yaml:"stale"`
 	Warnings   []ProjectionWarning `json:"warnings,omitempty" yaml:"warnings,omitempty"`
 	DryRun     bool                `json:"dry_run" yaml:"dry_run"`
+}
+
+// Summary is the result on one line.
+func (r ProjectionApplyResult) Summary() string {
+	if r.Error != "" {
+		return fmt.Sprintf("%s: %s: %s", r.Projection, r.Status, projectionErrorSummary(r.Error))
+	}
+	return fmt.Sprintf("%s: %s: %d sources, %d matched, %d changed, %d created, %d stale, %d missing",
+		r.Projection, r.Status, r.Sources, r.Matched, len(r.Changed), len(r.Created), len(r.Stale), len(r.Missing))
 }
 
 // The table carries counts; the identities behind them live in RowDetail. Printing
@@ -217,6 +229,57 @@ func compileProjection(projection Projection) (*compiledProjection, error) {
 	return compiled, nil
 }
 
+type targetLock struct {
+	gate  *semaphore.Weighted
+	users int // holders and waiters
+}
+
+// targetLocks are the targets being applied to, by the file their path leads to:
+// an apply reads its target and writes it whole, so two at once would lose the
+// first's changes.
+var (
+	targetLocksMu sync.Mutex
+	targetLocks   = make(map[string]*targetLock)
+)
+
+func lockTarget(ctx context.Context, path string) (unlock func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	file, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, fmt.Errorf("target: %w", err)
+	}
+	if file, err = filepath.Abs(file); err != nil {
+		return nil, fmt.Errorf("target: %w", err)
+	}
+	targetLocksMu.Lock()
+	lock := targetLocks[file]
+	if lock == nil {
+		lock = &targetLock{gate: semaphore.NewWeighted(1)}
+		targetLocks[file] = lock
+	}
+	lock.users++
+	targetLocksMu.Unlock()
+
+	drop := func() {
+		targetLocksMu.Lock()
+		defer targetLocksMu.Unlock()
+		lock.users--
+		if lock.users == 0 {
+			delete(targetLocks, file)
+		}
+	}
+	if err := lock.gate.Acquire(ctx, 1); err != nil {
+		drop()
+		return nil, err
+	}
+	return func() {
+		lock.gate.Release(1)
+		drop()
+	}, nil
+}
+
 func applyProjection(projection Projection, source projectionSourceResult, dryRun bool) (ProjectionApplyResult, error) {
 	result := ProjectionApplyResult{
 		Projection: projection.Metadata.Name,
@@ -308,7 +371,7 @@ func applyProjection(projection Projection, source projectionSourceResult, dryRu
 		}
 	}
 	for index, target := range targets {
-		eligible, err := projectionTargetEligible(compiled, target, source.Context)
+		_, eligible, err := filterProjectionTarget(compiled, target, source.Context)
 		if err != nil {
 			return result, fmt.Errorf("projection %s target index %d filter: %w", projection.Metadata.Name, index, err)
 		}
@@ -370,14 +433,14 @@ func projectionTarget(body []byte, selector string) (map[string]any, *ast.File, 
 func matchingProjectionTargets(compiled *compiledProjection, source map[string]any, targets []map[string]any, projectionContext map[string]any) ([]int, error) {
 	var matches []int
 	for index, target := range targets {
-		eligible, err := projectionTargetEligible(compiled, target, projectionContext)
+		evaluationTarget, eligible, err := filterProjectionTarget(compiled, target, projectionContext)
 		if err != nil {
 			return nil, fmt.Errorf("filter target index %d: %w", index, err)
 		}
 		if !eligible {
 			continue
 		}
-		activation := projectionActivation(source, target, projectionContext, nil)
+		activation := projectionActivation(source, evaluationTarget, projectionContext, nil)
 		for _, program := range compiled.matches {
 			matched, err := evalProjectionBool(program, activation)
 			if err != nil {
@@ -392,11 +455,17 @@ func matchingProjectionTargets(compiled *compiledProjection, source map[string]a
 	return matches, nil
 }
 
-func projectionTargetEligible(compiled *compiledProjection, target, projectionContext map[string]any) (bool, error) {
-	if compiled.filter == nil {
-		return true, nil
+func filterProjectionTarget(compiled *compiledProjection, target, projectionContext map[string]any) (map[string]any, bool, error) {
+	// CEL sees the same numeric types as the JSON source, even after YAML writes whole numbers.
+	evaluationTarget, err := projectionMap(target)
+	if err != nil {
+		return nil, false, fmt.Errorf("copy target for expression evaluation: %w", err)
 	}
-	return evalProjectionBool(compiled.filter, projectionActivation(map[string]any{}, target, projectionContext, nil))
+	if compiled.filter == nil {
+		return evaluationTarget, true, nil
+	}
+	eligible, err := evalProjectionBool(compiled.filter, projectionActivation(map[string]any{}, evaluationTarget, projectionContext, nil))
+	return evaluationTarget, eligible, err
 }
 
 // filterProjectionSources drops source items rejected by spec.source.where and
@@ -601,7 +670,7 @@ func replaceProjectionYAML(file *ast.File, path string, value any, flowStyle boo
 	if err != nil {
 		return projectionYAMLError(err)
 	}
-	rendered, err := yaml.MarshalWithOptions(value, yaml.Flow(flowStyle))
+	rendered, err := yaml.MarshalWithOptions(wholeNumbers(value), yaml.Flow(flowStyle))
 	if err != nil {
 		return projectionYAMLError(err)
 	}
@@ -613,7 +682,7 @@ func mergeProjectionYAML(file *ast.File, path string, value any, flowStyle bool)
 	if err != nil {
 		return projectionYAMLError(err)
 	}
-	rendered, err := yaml.MarshalWithOptions(value, yaml.Flow(flowStyle))
+	rendered, err := yaml.MarshalWithOptions(wholeNumbers(value), yaml.Flow(flowStyle))
 	if err != nil {
 		return projectionYAMLError(err)
 	}

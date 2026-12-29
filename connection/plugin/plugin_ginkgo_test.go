@@ -97,7 +97,7 @@ var _ = Describe("a registry", func() {
 		registry := open("ok")
 		info, err := registry.Info(ctx, "fake")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(info.Capabilities).To(Equal([]plugin.Capability{plugin.CapabilityInject, plugin.CapabilityTemporary, plugin.CapabilityLease}))
+		Expect(info.Capabilities).To(Equal([]plugin.Capability{plugin.CapabilityInject, plugin.CapabilityTemporary, plugin.CapabilityLease, plugin.CapabilitySignIn}))
 		Expect(info.Version).To(Equal("1.2.3"))
 		Expect(registry.List(ctx, "fake", plugin.ListRequest{})).To(Equal([]plugin.Entry{entry("kenya"), entry("malawi")}))
 	})

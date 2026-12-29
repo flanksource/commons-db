@@ -112,6 +112,14 @@ export function WorkspacesTree({
   // By connection, not by workspace: looking a host up can fold a workspace
   // into another, and the one it lands in should then be the open one.
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set(selectedConnection ? [selectedConnection] : []));
+  // Reopen the host on navigation while still allowing it to be collapsed manually.
+  const [selection, setSelection] = useState({ selectedConnection, selectedKey });
+  if (selection.selectedConnection !== selectedConnection || selection.selectedKey !== selectedKey) {
+    setSelection({ selectedConnection, selectedKey });
+    if (selectedConnection && selectedKey && !open.has(selectedConnection)) {
+      setOpen(new Set(open).add(selectedConnection));
+    }
+  }
   const isOpen = ({ scopes }: Workspace) => scopes.some((scope) => open.has(scope.connectionId));
 
   const [closedKinds, setClosedKinds] = useState<ReadonlySet<string>>(new Set());
@@ -166,11 +174,6 @@ export function WorkspacesTree({
   const selected = selectedKey
     ? (roots.flatMap((root) => children(root) ?? []).flatMap((host) => children(host) ?? []).find((node) => node.key === selectedKey) ?? null)
     : null;
-
-  // Going back to a tool shows it, also under a host that was closed since.
-  useEffect(() => {
-    if (selectedConnection && selectedKey) setOpen((current) => new Set(current).add(selectedConnection));
-  }, [selectedConnection, selectedKey]);
 
   // A link straight to a tool opens a host that may be far down the list.
   const tree = useRef<HTMLDivElement>(null);

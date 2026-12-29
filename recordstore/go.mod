@@ -99,6 +99,7 @@ require (
 	github.com/exaring/otelpgx v0.11.1 // indirect
 	github.com/extism/go-sdk v1.7.1 // indirect
 	github.com/fergusstrange/embedded-postgres v1.34.0 // indirect
+	github.com/flanksource/commons-db/plugin v0.1.178 // indirect
 	github.com/flanksource/gomplate/v4 v4.0.15 // indirect
 	github.com/flanksource/is-healthy v1.0.93 // indirect
 	github.com/flanksource/sqlglot-go v1.7.15 // indirect
@@ -310,3 +311,5 @@ require (
 )
 
 replace github.com/flanksource/commons-db => ..
+
+replace github.com/flanksource/commons-db/plugin => ../plugin

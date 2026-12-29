@@ -247,6 +247,9 @@ type Page struct {
 	// Truncated says the source already decided not to give it. A caller that
 	// asked for everything needs to know the difference.
 	Truncated bool
+
+	// Warnings are what the source says its rows leave out, each on one Page.
+	Warnings []Warning
 }
 
 type PageInfo struct {

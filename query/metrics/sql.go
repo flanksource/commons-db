@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,18 +35,20 @@ type Sample struct {
 
 // Request is one metric SQL statement. Range enables `prometheus(...)` and is
 // nil for providers without range queries; Profiles enables `profiles.<name>`
-// and is nil where no profile resolver is reachable.
+// and is nil where no profile resolver is reachable. Source is the data source
+// whose tables the statement reads.
 type Request struct {
 	SQL      string
 	Args     []any
 	Labels   map[string]string
 	Range    *RangeQuery
 	Profiles ProfileRows
+	Source   *SourceTables
 }
 type Fetch func(Source, func(Sample) error) error
 
 func Execute(ctx context.Context, req Request, fetch Fetch) ([]map[string]any, error) {
-	plan, err := Plan(req.SQL)
+	plan, err := planSQL(req.SQL, req.Source.names(), req.Source)
 	if err != nil {
 		return nil, err
 	}
@@ -80,6 +83,13 @@ func Execute(ctx context.Context, req Request, fetch Fetch) ([]map[string]any, e
 		}
 		defer release()
 	}
+	if req.Source != nil {
+		release, err := attachSource(ctx, db, req.Source)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 	if err := loadTables(ctx, db, plan, req, labels, fetch); err != nil {
 		return nil, err
 	}
@@ -92,6 +102,9 @@ func (plan QueryPlan) requires(req Request, fetch Fetch) error {
 	}
 	if len(plan.Profiles) > 0 && req.Profiles == nil {
 		return fmt.Errorf("profiles.%s is not available: no profile resolver is bound to this execution", plan.Profiles[0])
+	}
+	if len(plan.Sources) > 0 && req.Source != nil {
+		return fmt.Errorf("there is no table %s (it has: %s)", plan.Sources[0].Name, strings.Join(req.Source.names(), ", "))
 	}
 	if len(plan.Sources) > 0 && fetch == nil {
 		return fmt.Errorf("metric %s is not available: this provider has no metric source", plan.Sources[0].Name)
@@ -236,26 +249,36 @@ type QueryPlan struct {
 	Sources    []Source
 	Prometheus bool
 	Profiles   []string
+	// SourceTables are the data source tables the statement reads.
+	SourceTables []string
 }
 
 // reservedTables are workspace virtual tables, never metric names.
 var reservedTables = map[string]bool{"time_series": true, "prometheus": true}
 
 // planReserved reports whether table is a workspace table or table function,
-// recording a prometheus reference on plan.
-func planReserved(table node, plan *QueryPlan) (bool, error) {
+// recording a prometheus or data source reference on plan.
+func planReserved(table node, plan *QueryPlan, sourceTables []string, source *SourceTables) (bool, error) {
 	name := table.Name()
 	if value, ok := table.Args["this"].(node); ok && value.Class == "Anonymous" {
 		name = value.Name()
-		if !reservedTables[strings.ToLower(name)] {
+		if !reservedTables[strings.ToLower(name)] && !containsFold(sourceTables, name) {
 			return false, fmt.Errorf("unsupported metric table function %q", name)
 		}
+	}
+	if table.Args["db"] == nil && containsFold(sourceTables, name) {
+		plan.SourceTables = append(plan.SourceTables, name)
+		return true, source.validatePredicates(table, name)
 	}
 	if !reservedTables[strings.ToLower(name)] || table.Args["db"] != nil {
 		return false, nil
 	}
 	plan.Prometheus = plan.Prometheus || strings.EqualFold(name, "prometheus")
 	return true, nil
+}
+
+func containsFold(names []string, name string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
 }
 
 // planProfile rewrites `profiles.<name>` onto its workspace table.
@@ -282,7 +305,12 @@ type node = *sqlglot.Expression
 func arg(k string, v any) sqlglot.Arg { return sqlglot.Arg{Key: k, Value: v} }
 func ident(s string) node             { return sqlglot.New("Identifier", arg("this", s), arg("quoted", true)) }
 
-func Plan(statement string) (QueryPlan, error) {
+// Plan rewrites statement; sourceTables are the data source tables it may read.
+func Plan(statement string, sourceTables ...string) (QueryPlan, error) {
+	return planSQL(statement, sourceTables, nil)
+}
+
+func planSQL(statement string, sourceTables []string, source *SourceTables) (QueryPlan, error) {
 	tree, err := sqlglot.ParseOne(statement, "sqlite")
 	if err != nil {
 		return QueryPlan{}, err
@@ -320,23 +348,27 @@ func Plan(statement string) (QueryPlan, error) {
 			return QueryPlan{}, err
 		}
 	}
-	ctes := map[string]bool{}
+	ctes := map[node]map[string]bool{}
 	for _, cte := range tree.FindAll("CTE") {
 		alias, _ := cte.Args["alias"].(node)
 		if alias == nil {
 			return QueryPlan{}, fmt.Errorf("CTE requires alias")
 		}
-		ctes[strings.ToLower(alias.Name())] = true
+		with := cte.Parent
+		if ctes[with] == nil {
+			ctes[with] = map[string]bool{}
+		}
+		ctes[with][strings.ToLower(alias.Name())] = true
 	}
 	plan := QueryPlan{}
 	for _, table := range tree.FindAll("Table") {
-		if reserved, err := planReserved(table, &plan); err != nil || reserved {
+		if isCTEReference(table, ctes) {
+			continue
+		}
+		if reserved, err := planReserved(table, &plan, sourceTables, source); err != nil || reserved {
 			if err != nil {
 				return plan, err
 			}
-			continue
-		}
-		if ctes[strings.ToLower(table.Name())] && table.Args["db"] == nil {
 			continue
 		}
 		if profile, err := planProfile(table, &plan); err != nil || profile {
@@ -407,7 +439,7 @@ func Plan(statement string) (QueryPlan, error) {
 			table.Set("alias", sqlglot.New("TableAlias", arg("this", ident(alias))))
 		}
 	}
-	if len(plan.Sources) == 0 && !plan.Prometheus && len(plan.Profiles) == 0 {
+	if len(plan.Sources) == 0 && !plan.Prometheus && len(plan.Profiles) == 0 && len(plan.SourceTables) == 0 {
 		return plan, fmt.Errorf("metric SQL requires a metric table, prometheus(...) or profiles.<name>")
 	}
 	for _, fn := range tree.FindAll("Anonymous") {
@@ -418,6 +450,21 @@ func Plan(statement string) (QueryPlan, error) {
 	plan.SQL, err = sqlglot.Generate(tree, "sqlite")
 	return plan, err
 }
+
+func isCTEReference(table node, ctes map[node]map[string]bool) bool {
+	ref, _ := table.Args["this"].(node)
+	if len(ctes) == 0 || table.Args["db"] != nil || ref == nil || ref.Class != "Identifier" {
+		return false
+	}
+	name := strings.ToLower(table.Name())
+	for scope := table.Parent; scope != nil; scope = scope.Parent {
+		if with, ok := scope.Args["with_"].(node); ok && ctes[with][name] {
+			return true
+		}
+	}
+	return false
+}
+
 func selectOf(n node) node {
 	for n != nil && n.Class != "Select" {
 		n = n.Parent

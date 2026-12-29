@@ -23,6 +23,8 @@ type Options struct {
 	// Profiles runs spec.source.query.profile sources; Run and Apply refuse a
 	// profile source when it is nil.
 	Profiles ProfileRunner
+	// Connection is what profile sources read through instead of their own.
+	Connection string
 }
 
 type ProjectionRunResult struct {
@@ -91,7 +93,7 @@ func Run(ctx context.Context, projections []Projection, options Options) ([]Proj
 	}
 	results := make([]ProjectionRunResult, 0, len(projections))
 	for _, p := range projections {
-		source, err := queryProjection(ctx, p, values, options.Profiles)
+		source, err := queryProjection(ctx, p, values, options)
 		if err != nil {
 			return results, fmt.Errorf("projection %s: %w", p.Metadata.Name, err)
 		}
@@ -126,10 +128,8 @@ func Apply(ctx context.Context, projections []Projection, options Options) ([]Pr
 		result := ProjectionApplyResult{Projection: p.Metadata.Name, Status: projectionSkipped, DryRun: options.DryRun}
 		if p.Spec.Target != nil {
 			applicable++
-			source, applyErr := queryProjection(ctx, p, values, options.Profiles)
-			if applyErr == nil {
-				result, applyErr = applyProjection(p, source, options.DryRun)
-			}
+			var applyErr error
+			result, applyErr = queryAndApply(ctx, p, values, options)
 			result.Status = projectionApplied
 			if len(result.Warnings) > 0 {
 				result.Status = projectionWarned
@@ -150,6 +150,24 @@ func Apply(ctx context.Context, projections []Projection, options Options) ([]Pr
 	return results, nil
 }
 
+// queryAndApply holds the target from before its source is read, since a source
+// can read the target too.
+func queryAndApply(ctx context.Context, p Projection, values map[string]any, options Options) (ProjectionApplyResult, error) {
+	unstarted := ProjectionApplyResult{Projection: p.Metadata.Name, DryRun: options.DryRun}
+	if !options.DryRun {
+		unlock, err := lockTarget(ctx, p.resolvePath(p.Spec.Target.Path))
+		if err != nil {
+			return unstarted, err
+		}
+		defer unlock()
+	}
+	source, err := queryProjection(ctx, p, values, options)
+	if err != nil {
+		return unstarted, err
+	}
+	return applyProjection(p, source, options.DryRun)
+}
+
 func preflightProjections(projections []Projection) error {
 	if len(projections) == 0 {
 		return fmt.Errorf("at least one Projection is required")
@@ -168,7 +186,7 @@ func preflightProjections(projections []Projection) error {
 	return nil
 }
 
-func queryProjection(ctx context.Context, p Projection, values map[string]any, profiles ProfileRunner) (projectionSourceResult, error) {
+func queryProjection(ctx context.Context, p Projection, values map[string]any, options Options) (projectionSourceResult, error) {
 	result := projectionSourceResult{Context: values}
 	if err := ctx.Err(); err != nil {
 		return result, err
@@ -178,7 +196,7 @@ func queryProjection(ctx context.Context, p Projection, values map[string]any, p
 	case query.Exec != nil:
 		result.Items, err = queryExecProjection(ctx, p, values)
 	case query.Profile != nil:
-		result.Items, err = queryProfileProjection(ctx, p, values, profileSource{runner: profiles, now: time.Now().UTC()})
+		result.Items, result.Warnings, err = queryProfileProjection(ctx, p, values, profileSource{runner: options.Profiles, connection: options.Connection, now: time.Now().UTC()})
 	default:
 		result.Items, result.Warnings, err = queryHTTPProjection(ctx, p, values)
 	}

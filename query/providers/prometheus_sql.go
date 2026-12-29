@@ -13,6 +13,20 @@ import (
 	"github.com/prometheus/common/model"
 )
 
+// noteWarnings keeps what a profile the statement read had to warn of, for
+// metricPages to put on the first page.
+func noteWarnings(metadata *query.MetricMetadata) func(*query.Result) {
+	return func(result *query.Result) {
+		if metadata != nil {
+			metadata.ProfileWarnings = append(metadata.ProfileWarnings, result.Warnings...)
+			metadata.ProfileTruncated = metadata.ProfileTruncated || result.Truncated
+			if result.Metrics != nil {
+				metadata.Notices = append(metadata.Notices, result.Metrics.Notices...)
+			}
+		}
+	}
+}
+
 func executePrometheusSQL(ctx context.Context, req query.ProviderRequest, client promV1.API, opts PrometheusOptions) ([]query.Row, error) {
 	if opts.Range == nil {
 		return nil, fmt.Errorf("prometheus SQL requires a range")
@@ -35,7 +49,7 @@ func executePrometheusSQL(ctx context.Context, req query.ProviderRequest, client
 	return metrics.Execute(ctx, metrics.Request{
 		SQL: req.Query, Args: req.QueryArgs, Labels: req.Labels,
 		Range:    &metrics.RangeQuery{Window: window, Fetch: rangeQuery},
-		Profiles: query.ProfileTables(ctx, req.Params),
+		Profiles: query.ProfileTables(ctx, req.Params, noteWarnings(req.MetricMetadata)),
 	}, func(s metrics.Source, emit func(metrics.Sample) error) error {
 		expression, err := prometheusSourceExpression(s, req.Labels)
 		if err != nil {

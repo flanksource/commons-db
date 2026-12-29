@@ -446,13 +446,16 @@ footer {
   padding: 6px 24px;
   border-top: 1px solid var(--line);
 }
-.backdrop {
-  position: fixed;
-  inset: 0;
+.environment-dialog {
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+}
+.environment-dialog::backdrop {
   background: #0b16254d;
-  display: grid;
-  place-items: center;
-  z-index: 100;
 }
 .env {
   display: grid;
