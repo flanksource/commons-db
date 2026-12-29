@@ -187,7 +187,8 @@ var _ = Describe("fixture step plugins", func() {
 		if mode == "cooperative" {
 			Consistently(pid, 600*time.Millisecond).Should(Equal(log.Text))
 		} else {
-			Eventually(pid, 3*time.Second).Should(And(Not(BeNil()), Not(Equal(log.Text))))
+			// A probe the old child already holds ends only when it is killed, 5s after it is told to stop.
+			Eventually(pid, 8*time.Second).Should(And(Not(BeNil()), Not(Equal(log.Text))))
 		}
 	},
 		Entry("replaces a child that ignores cancellation after the grace period", "stubborn", SpecTimeout(12*time.Second)),
