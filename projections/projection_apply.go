@@ -229,10 +229,18 @@ func compileProjection(projection Projection) (*compiledProjection, error) {
 	return compiled, nil
 }
 
+type targetLock struct {
+	gate  *semaphore.Weighted
+	users int // holders and waiters
+}
+
 // targetLocks are the targets being applied to, by the file their path leads to:
 // an apply reads its target and writes it whole, so two at once would lose the
 // first's changes.
-var targetLocks sync.Map
+var (
+	targetLocksMu sync.Mutex
+	targetLocks   = make(map[string]*targetLock)
+)
 
 func lockTarget(ctx context.Context, path string) (unlock func(), err error) {
 	if err := ctx.Err(); err != nil {
@@ -245,14 +253,31 @@ func lockTarget(ctx context.Context, path string) (unlock func(), err error) {
 	if file, err = filepath.Abs(file); err != nil {
 		return nil, fmt.Errorf("target: %w", err)
 	}
-	held, _ := targetLocks.LoadOrStore(file, semaphore.NewWeighted(1))
-	lock := held.(*semaphore.Weighted)
-	if !lock.TryAcquire(1) {
-		if err := lock.Acquire(ctx, 1); err != nil {
-			return nil, err
+	targetLocksMu.Lock()
+	lock := targetLocks[file]
+	if lock == nil {
+		lock = &targetLock{gate: semaphore.NewWeighted(1)}
+		targetLocks[file] = lock
+	}
+	lock.users++
+	targetLocksMu.Unlock()
+
+	drop := func() {
+		targetLocksMu.Lock()
+		defer targetLocksMu.Unlock()
+		lock.users--
+		if lock.users == 0 {
+			delete(targetLocks, file)
 		}
 	}
-	return func() { lock.Release(1) }, nil
+	if err := lock.gate.Acquire(ctx, 1); err != nil {
+		drop()
+		return nil, err
+	}
+	return func() {
+		lock.gate.Release(1)
+		drop()
+	}, nil
 }
 
 func applyProjection(projection Projection, source projectionSourceResult, dryRun bool) (ProjectionApplyResult, error) {

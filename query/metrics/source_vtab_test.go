@@ -56,6 +56,22 @@ var _ = Describe("data source tables", func() {
 		Expect(reads).To(BeEmpty())
 	})
 
+	It("reads an outer datasource even when a nested query defines a CTE with its name", func() {
+		rows, err := run(`SELECT id FROM configs WHERE search = 'x'
+			AND EXISTS (WITH configs AS (SELECT 1 AS n) SELECT n FROM configs) ORDER BY id`)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rows).To(Equal([]map[string]any{{"id": int64(1)}, {"id": int64(2)}}))
+		Expect(reads).To(Equal([]map[string]any{{"search": "x"}}))
+	})
+
+	It("resolves an enclosing CTE inside a subquery", func() {
+		rows, err := run(`WITH configs AS (SELECT q AS search FROM profiles.wanted)
+			SELECT 1 AS n WHERE EXISTS (SELECT 1 FROM configs WHERE search IN ('a'))`)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rows).To(Equal([]map[string]any{{"n": int64(1)}}))
+		Expect(reads).To(BeEmpty())
+	})
+
 	It("reads the rows an argument selects, with nested values as JSON text", func() {
 		rows, err := run(`SELECT * FROM configs WHERE search = 'x' AND max = '5' ORDER BY id`)
 		Expect(err).NotTo(HaveOccurred())
@@ -88,6 +104,8 @@ var _ = Describe("data source tables", func() {
 		Entry("a missing required argument", `SELECT * FROM configs`, `requires the argument "search"`),
 		Entry("a missing binding after an empty join", `SELECT * FROM profiles.empty p CROSS JOIN configs c`, `requires the argument "search"`),
 		Entry("a singleton IN without rows", `SELECT * FROM configs c WHERE c.search IN ('none')`, `"search" is an argument`),
+		Entry("IN on an outer datasource with a nested CTE", `SELECT id FROM configs WHERE search IN ('none')
+			AND EXISTS (WITH configs AS (SELECT q FROM profiles.wanted) SELECT q FROM configs)`, `"search" is an argument`),
 		Entry("an extra inequality without rows", `SELECT * FROM configs WHERE search = 'none' AND search > 'a'`, `"search" is an argument`),
 		Entry("an argument matched by LIKE", `SELECT * FROM configs WHERE search = 'x' AND max LIKE '5%'`, `"max" is an argument`),
 		Entry("an argument inside OR", `SELECT * FROM configs WHERE search = 'x' AND (max = 5 OR name = 'api')`, `"max" is an argument`),

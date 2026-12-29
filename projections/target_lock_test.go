@@ -4,22 +4,22 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"sync"
 
 	ginkgo "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
-type lockWaitContext struct {
-	context.Context
-	waiting chan struct{}
-	once    sync.Once
-}
-
-// Only a failed TryAcquire takes the path that listens for cancellation.
-func (c *lockWaitContext) Done() <-chan struct{} {
-	c.once.Do(func() { close(c.waiting) })
-	return c.Context.Done()
+func targetLockUsers(path string) func() int {
+	file, err := filepath.EvalSymlinks(path)
+	Expect(err).NotTo(HaveOccurred())
+	return func() int {
+		targetLocksMu.Lock()
+		defer targetLocksMu.Unlock()
+		if lock := targetLocks[file]; lock != nil {
+			return lock.users
+		}
+		return 0
+	}
 }
 
 var _ = ginkgo.Describe("a target being applied to", func() {
@@ -31,21 +31,29 @@ var _ = ginkgo.Describe("a target being applied to", func() {
 
 		unlock, err := lockTarget(context.Background(), target)
 		Expect(err).NotTo(HaveOccurred())
-		defer unlock()
+		users := targetLockUsers(target)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		waiter := &lockWaitContext{Context: ctx, waiting: make(chan struct{})}
 		acquired := make(chan error, 1)
 		go func() {
-			release, err := lockTarget(waiter, alias)
+			release, err := lockTarget(ctx, alias)
 			if err == nil {
 				release()
 			}
 			acquired <- err
 		}()
-		Eventually(waiter.waiting).Should(BeClosed())
-		cancel()
-		Eventually(acquired).Should(Receive(MatchError(context.Canceled)))
+		func() {
+			defer unlock()
+			Eventually(users).Should(Equal(2))
+			cancel()
+			Eventually(acquired).Should(Receive(MatchError(context.Canceled)))
+			Expect(users()).To(Equal(1))
+		}()
+		file, err := filepath.EvalSymlinks(target)
+		Expect(err).NotTo(HaveOccurred())
+		targetLocksMu.Lock()
+		defer targetLocksMu.Unlock()
+		Expect(targetLocks).NotTo(HaveKey(file))
 	})
 
 	ginkgo.It("must exist", func() {

@@ -348,20 +348,22 @@ func planSQL(statement string, sourceTables []string, source *SourceTables) (Que
 			return QueryPlan{}, err
 		}
 	}
-	ctes := map[string]bool{}
+	ctes := map[node]map[string]bool{}
 	for _, cte := range tree.FindAll("CTE") {
 		alias, _ := cte.Args["alias"].(node)
 		if alias == nil {
 			return QueryPlan{}, fmt.Errorf("CTE requires alias")
 		}
-		ctes[strings.ToLower(alias.Name())] = true
+		with := cte.Parent
+		if ctes[with] == nil {
+			ctes[with] = map[string]bool{}
+		}
+		ctes[with][strings.ToLower(alias.Name())] = true
 	}
 	plan := QueryPlan{}
 	for _, table := range tree.FindAll("Table") {
-		if table.Args["db"] == nil && ctes[strings.ToLower(table.Name())] {
-			if ref, ok := table.Args["this"].(node); ok && ref.Class == "Identifier" {
-				continue
-			}
+		if isCTEReference(table, ctes) {
+			continue
 		}
 		if reserved, err := planReserved(table, &plan, sourceTables, source); err != nil || reserved {
 			if err != nil {
@@ -448,6 +450,21 @@ func planSQL(statement string, sourceTables []string, source *SourceTables) (Que
 	plan.SQL, err = sqlglot.Generate(tree, "sqlite")
 	return plan, err
 }
+
+func isCTEReference(table node, ctes map[node]map[string]bool) bool {
+	ref, _ := table.Args["this"].(node)
+	if len(ctes) == 0 || table.Args["db"] != nil || ref == nil || ref.Class != "Identifier" {
+		return false
+	}
+	name := strings.ToLower(table.Name())
+	for scope := table.Parent; scope != nil; scope = scope.Parent {
+		if with, ok := scope.Args["with_"].(node); ok && ctes[with][name] {
+			return true
+		}
+	}
+	return false
+}
+
 func selectOf(n node) node {
 	for n != nil && n.Class != "Select" {
 		n = n.Parent
