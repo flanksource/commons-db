@@ -227,15 +227,23 @@ func compileProjection(projection Projection) (*compiledProjection, error) {
 	return compiled, nil
 }
 
-// targetLocks are the targets being applied to, by path: an apply reads its
-// target and writes it whole, so two at once would lose the first's changes.
+// targetLocks are the targets being applied to, by the file their path leads to:
+// an apply reads its target and writes it whole, so two at once would lose the
+// first's changes.
 var targetLocks sync.Map
 
-func lockTarget(path string) (unlock func()) {
-	held, _ := targetLocks.LoadOrStore(filepath.Clean(path), &sync.Mutex{})
+func lockTarget(path string) (unlock func(), err error) {
+	file, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, fmt.Errorf("target: %w", err)
+	}
+	if file, err = filepath.Abs(file); err != nil {
+		return nil, fmt.Errorf("target: %w", err)
+	}
+	held, _ := targetLocks.LoadOrStore(file, &sync.Mutex{})
 	lock := held.(*sync.Mutex)
 	lock.Lock()
-	return lock.Unlock
+	return lock.Unlock, nil
 }
 
 func applyProjection(projection Projection, source projectionSourceResult, dryRun bool) (ProjectionApplyResult, error) {
@@ -254,9 +262,6 @@ func applyProjection(projection Projection, source projectionSourceResult, dryRu
 	}
 	targetPath := projection.resolvePath(projection.Spec.Target.Path)
 	result.Target = targetPath
-	if !dryRun {
-		defer lockTarget(targetPath)()
-	}
 	body, err := os.ReadFile(targetPath)
 	if err != nil {
 		return result, err

@@ -1,6 +1,8 @@
 package datasources
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"iter"
 	"maps"
@@ -33,7 +35,22 @@ var naturalOrder = query.Order{{Column: "~position", Unique: true}}
 type Options struct {
 	Table string `json:"table,omitempty"`
 	// Arguments narrow Table. An empty one is not given.
-	Arguments map[string]any `json:"arguments,omitempty"`
+	Arguments Arguments `json:"arguments,omitempty"`
+}
+
+// Arguments keep each number as a json.Number, since a float64 would round one
+// past 2^53.
+type Arguments map[string]any
+
+func (a *Arguments) UnmarshalJSON(encoded []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.UseNumber()
+	var decoded map[string]any
+	if err := decoder.Decode(&decoded); err != nil {
+		return err
+	}
+	*a = decoded
+	return nil
 }
 
 func (p provider) Type() string { return p.typ }
@@ -176,7 +193,7 @@ func startOf(resume query.CursorPosition, page query.PageRequest) (position, err
 	}
 	text, _ := resume.Keys[0].(string)
 	index, err := strconv.Atoi(text)
-	if err != nil {
+	if err != nil || index < 0 {
 		return position{}, fmt.Errorf("cursor position %v is not a row number", resume.Keys[0])
 	}
 	if len(resume.State[query.ProviderStateKey]) == 0 {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/flanksource/commons-db/cmd/query/internal/commands"
 	"github.com/flanksource/commons-db/connection/awssdk"
@@ -27,7 +28,7 @@ func main() {
 		Args: os.Args[1:], Stdout: os.Stdout, Stderr: os.Stderr,
 		BuildInfo: commands.BuildInfo{Version: version, Commit: commit, Date: date},
 	}
-	if filepath.Base(os.Args[0]) == commands.ProjectionStep {
+	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == commands.ProjectionStep {
 		options.Stdout = os.Stderr // stdout carries the protocol
 		if err := commands.ServeProjectionStep(context.Background(), options); err != nil {
 			fmt.Fprintln(os.Stderr, err)

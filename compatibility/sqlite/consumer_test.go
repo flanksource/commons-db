@@ -27,7 +27,7 @@ var _ = Describe("SQLite dependency isolation", func() {
 			cmd.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0")
 			return cmd
 		}
-		output, err := command("mod", "edit", "-replace=github.com/flanksource/commons-db="+root).CombinedOutput()
+		output, err := command("mod", "edit", "-replace=github.com/flanksource/commons-db="+root, "-replace=github.com/flanksource/commons-db/plugin="+filepath.Join(root, "plugin")).CombinedOutput()
 		Expect(err).NotTo(HaveOccurred(), string(output))
 		output, err = command("run", "-mod=mod", ".").CombinedOutput()
 		Expect(err).NotTo(HaveOccurred(), string(output))

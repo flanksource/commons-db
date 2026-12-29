@@ -128,10 +128,8 @@ func Apply(ctx context.Context, projections []Projection, options Options) ([]Pr
 		result := ProjectionApplyResult{Projection: p.Metadata.Name, Status: projectionSkipped, DryRun: options.DryRun}
 		if p.Spec.Target != nil {
 			applicable++
-			source, applyErr := queryProjection(ctx, p, values, options)
-			if applyErr == nil {
-				result, applyErr = applyProjection(p, source, options.DryRun)
-			}
+			var applyErr error
+			result, applyErr = queryAndApply(ctx, p, values, options)
 			result.Status = projectionApplied
 			if len(result.Warnings) > 0 {
 				result.Status = projectionWarned
@@ -150,6 +148,24 @@ func Apply(ctx context.Context, projections []Projection, options Options) ([]Pr
 		return results, fmt.Errorf("%d of %d projections failed", failed, len(results))
 	}
 	return results, nil
+}
+
+// queryAndApply holds the target from before its source is read, since a source
+// can read the target too.
+func queryAndApply(ctx context.Context, p Projection, values map[string]any, options Options) (ProjectionApplyResult, error) {
+	unstarted := ProjectionApplyResult{Projection: p.Metadata.Name, DryRun: options.DryRun}
+	if !options.DryRun {
+		unlock, err := lockTarget(p.resolvePath(p.Spec.Target.Path))
+		if err != nil {
+			return unstarted, err
+		}
+		defer unlock()
+	}
+	source, err := queryProjection(ctx, p, values, options)
+	if err != nil {
+		return unstarted, err
+	}
+	return applyProjection(p, source, options.DryRun)
 }
 
 func preflightProjections(projections []Projection) error {

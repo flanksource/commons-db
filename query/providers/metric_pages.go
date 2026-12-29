@@ -61,14 +61,16 @@ func metricPages(ctx context.Context, req query.ProviderRequest, page query.Page
 			return
 		}
 		id := req.Position.PIT
+		var warnings []query.Warning
 		if id == "" {
 			rows, err := execute(ctx, req)
 			if err != nil {
 				yield(query.Page{}, err)
 				return
 			}
+			warnings = req.MetricMetadata.TakeProfileWarnings()
 			if len(rows) == 0 {
-				yield(query.Page{Rows: rows, Total: &query.Total{Exact: true}, Metrics: req.MetricMetadata}, nil)
+				yield(query.Page{Rows: rows, Total: &query.Total{Exact: true}, Metrics: req.MetricMetadata, Warnings: warnings}, nil)
 				return
 			}
 			id, err = createMetricSnapshot(ctx, scope, rows, req.MetricMetadata)
@@ -94,6 +96,7 @@ func metricPages(ctx context.Context, req query.ProviderRequest, page query.Page
 		for result, err := range provider.Pages(ctx, request, page) {
 			result.PIT = id
 			result.Metrics = item.metadata
+			result.Warnings, warnings = append(result.Warnings, warnings...), nil
 			if !yield(result, err) || err != nil {
 				return
 			}

@@ -100,7 +100,7 @@ func rows(request datasource.ReadRequest) datasource.Rows {
 	least, _ := request.Arguments["min"].(int64)
 	for id := range 5 {
 		name := fmt.Sprintf("item-%d", id)
-		if only, ok := request.Arguments["only"]; ok && only != name || id < int(least) {
+		if only, ok := request.Arguments["only"]; ok && only != name || int64(id) < least {
 			continue
 		}
 		items = append(items, map[string]any{"id": int64(1)<<53 + 1 + int64(id), "name": name, "nested": map[string]any{"index": int64(id)}})

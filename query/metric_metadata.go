@@ -17,4 +17,17 @@ type MetricSource struct {
 type MetricMetadata struct {
 	Sources []MetricSource `json:"sources,omitempty"`
 	Notices []QueryNotice  `json:"notices,omitempty"`
+	// ProfileWarnings are those of the profiles the statement read. They go on
+	// its first Page, and are not notices about the metrics themselves.
+	ProfileWarnings []Warning `json:"-" yaml:"-"`
+}
+
+// TakeProfileWarnings answers the ProfileWarnings once.
+func (m *MetricMetadata) TakeProfileWarnings() []Warning {
+	if m == nil {
+		return nil
+	}
+	warnings := m.ProfileWarnings
+	m.ProfileWarnings = nil
+	return warnings
 }

@@ -121,6 +121,26 @@ var _ = Describe("a data source provider", func() {
 		Entry("of SQL", profile("SELECT name FROM items ORDER BY name", nil)),
 	)
 
+	DescribeTable("refuses to resume before the first row", func(p query.Profile) {
+		register("good")
+		var problem error
+		for _, err := range query.ExecutePages(ctx, p, query.PageRequest{Limit: 2, Strategy: query.PagingCursor, After: []any{"-1"}}) {
+			problem = err
+			break
+		}
+		Expect(problem).To(MatchError(ContainSubstring("cursor position -1 is not a row number")))
+	},
+		Entry("of a table", profile("", items)),
+		Entry("of SQL", profile("SELECT name FROM items ORDER BY name", nil)),
+	)
+
+	It("gives a table a whole number past 2^53 as it is", func() {
+		register("good")
+		result, err := query.Execute(ctx, profile("", map[string]any{"table": "items", "arguments": map[string]any{"min": int64(9007199254740997)}}))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Rows).To(BeEmpty())
+	})
+
 	It("binds a parameter's value rather than writing it into SQL, also when the table is empty text", func() {
 		register("good")
 		registered, err := query.GetProvider("fake")

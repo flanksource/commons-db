@@ -82,6 +82,36 @@ var _ = Describe("data sources", func() {
 		Expect(err).To(HaveOccurred())
 	})
 
+	DescribeTable("reads a whole number exactly or not at all", func(number string, want any) {
+		converted, err := datasource.Argument{Name: "min", Type: datasource.TypeInteger}.Convert(json.Number(number))
+		if want == nil {
+			Expect(err).To(HaveOccurred())
+			return
+		}
+		Expect(err).NotTo(HaveOccurred())
+		Expect(converted).To(Equal(want))
+	},
+		Entry("an exponent", "1e3", int64(1000)),
+		Entry("a zero fraction", "9007199254740993.0", int64(9007199254740993)),
+		Entry("the largest", "9223372036854775807", int64(9223372036854775807)),
+		Entry("one past the largest", "9223372036854775808", nil),
+		Entry("a fraction a float64 rounds away", "1.0000000000000001", nil),
+		Entry("a fraction a float64 takes for zero", "1e-400", nil),
+	)
+
+	DescribeTable("takes only an object or a list for JSON", func(value any, valid bool) {
+		_, err := datasource.Argument{Name: "rule", Type: datasource.TypeJSON}.Convert(value)
+		Expect(err == nil).To(Equal(valid))
+	},
+		Entry("an object as text", `{}`, true),
+		Entry("a list as text", `[1]`, true),
+		Entry("an object", map[string]any{"id": 1}, true),
+		Entry("a list", []any{1}, true),
+		Entry("a scalar as text", `1`, false),
+		Entry("null as text", `null`, false),
+		Entry("a scalar", 1, false),
+	)
+
 	It("splits a page that would not fit a frame", func(ctx SpecContext) {
 		page, err := open("good").Read(ctx, "fake", datasource.ReadRequest{Table: "big", Limit: 100})
 		Expect(err).NotTo(HaveOccurred())

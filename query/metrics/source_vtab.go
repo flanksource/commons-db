@@ -15,7 +15,7 @@ import (
 )
 
 // SourceTables lets SQL read a data source's tables. Each argument of a table
-// is a hidden column, given by comparing it with = or by calling the table:
+// is a hidden column, given by comparing it with = or IN, or by calling the table:
 // `configs('type=AWS::EC2')`.
 type SourceTables struct {
 	Tables []datasource.Table

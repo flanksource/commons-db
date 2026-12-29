@@ -13,15 +13,12 @@ import (
 	"github.com/prometheus/common/model"
 )
 
-// noteWarnings puts what a profile the statement read had to warn of among the
-// metric notices, as a metric provider's own rows have nowhere else to say it.
+// noteWarnings keeps what a profile the statement read had to warn of, for
+// metricPages to put on the first page.
 func noteWarnings(metadata *query.MetricMetadata) func(*query.Result) {
 	return func(result *query.Result) {
-		if metadata == nil {
-			return
-		}
-		for _, warning := range result.Warnings {
-			metadata.Notices = append(metadata.Notices, query.QueryNotice{Severity: "warning", Message: "profiles." + result.Profile + ": " + warning.Source + ": " + warning.Message})
+		if metadata != nil {
+			metadata.ProfileWarnings = append(metadata.ProfileWarnings, result.Warnings...)
 		}
 	}
 }

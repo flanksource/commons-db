@@ -53,15 +53,13 @@ func Register(registry *datasource.Registry) (release func(), err error) {
 			return nil, errors.New(taken)
 		}
 	}
-	var added []query.Provider
+	var removals []func()
 	for _, typ := range registry.Types() {
-		p := provider{typ: typ, registry: registry}
-		query.RegisterProvider(p)
-		added = append(added, p)
+		removals = append(removals, query.AddProvider(provider{typ: typ, registry: registry}))
 	}
 	return func() {
-		for _, p := range added {
-			query.UnregisterProvider(p)
+		for _, remove := range removals {
+			remove()
 		}
 	}, nil
 }

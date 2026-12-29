@@ -100,23 +100,22 @@ var _ = Describe("fixture step plugins", func() {
 			outcome fixturestep.Outcome
 			logs    []string
 			done    int
+			err     error
 		}
 		results := make(chan result, 2)
 		for _, name := range []string{"one", "two"} {
 			go func() {
-				defer GinkgoRecover()
 				var got result
-				var err error
-				got.outcome, err = registry.Execute(ctx, "fake", request(name), fixturestep.Events{
+				got.outcome, got.err = registry.Execute(ctx, "fake", request(name), fixturestep.Events{
 					Log:      func(log fixturestep.Log) { got.logs = append(got.logs, log.Text) },
 					Progress: func(progress fixturestep.Progress) { got.done = progress.Done },
 				})
-				Expect(err).NotTo(HaveOccurred())
 				results <- got
 			}()
 		}
 		for range 2 {
 			got := <-results
+			Expect(got.err).NotTo(HaveOccurred())
 			name := got.outcome.Outputs["name"].(string)
 			Expect(got.logs).To(Equal([]string{name + " line 0", name + " line 1", name + " line 2"}))
 			Expect(got.done).To(Equal(1))
