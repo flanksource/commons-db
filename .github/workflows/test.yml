@@ -61,13 +61,14 @@ jobs:
           cache: true
           cache-dependency-path: |
             go.sum
+            plugin/go.sum
             recordstore/go.sum
             tracing/go.sum
             git/comments/go.sum
             cmd/query/go.sum
 
       - name: Configure Go workspace
-        run: go work init . ./recordstore ./tracing ./cmd/query ./git/comments
+        run: go work init . ./plugin ./recordstore ./tracing ./cmd/query ./git/comments
 
       - name: Test release module preparation
         run: GOWORK=off go test ./.github/scripts/release-modules
@@ -312,6 +313,7 @@ jobs:
           cache: true
           cache-dependency-path: |
             go.sum
+            plugin/go.sum
             recordstore/go.sum
             tracing/go.sum
             git/comments/go.sum
@@ -342,7 +344,7 @@ jobs:
       # Each module must tidy on its own, the way a consumer resolves it, so the
       # check runs without the workspace.
       - name: Check go.mod files are tidy
-        run: make tidy-check GO_MODULES=". recordstore tracing cmd/query git/comments"
+        run: make tidy-check GO_MODULES=". plugin recordstore tracing cmd/query git/comments"
 
       - name: Lint with gavel
         uses: flanksource/gavel@e547486747e3964ea6d18dbb1573adb73692ac35 # v0.0.189

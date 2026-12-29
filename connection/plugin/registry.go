@@ -20,12 +20,8 @@ import (
 	"github.com/flanksource/commons-db/models"
 )
 
-const (
-	defaultIdle    = 5 * time.Minute
-	defaultTimeout = time.Minute
-	// maxPages bounds a plugin whose list never ends.
-	maxPages = 1000
-)
+// maxPages bounds a plugin whose list never ends.
+const maxPages = 1000
 
 type Options struct {
 	// Binaries are the plugins to use, normally Discover(DefaultSearchPath()).
@@ -69,12 +65,6 @@ func (r *Registry) granting() (done func(), err error) {
 type leaseKey struct{ typ, id string }
 
 func Open(options Options) *Registry {
-	if options.Idle == 0 {
-		options.Idle = defaultIdle
-	}
-	if options.Timeout == 0 {
-		options.Timeout = defaultTimeout
-	}
 	registry := &Registry{binaries: slices.Clone(options.Binaries), clients: map[string]*client{}, leases: map[leaseKey]struct{}{}}
 	for _, binary := range options.Binaries {
 		if binary.Problem == "" {
@@ -124,7 +114,7 @@ func (r *Registry) List(ctx context.Context, typ string, request ListRequest) ([
 	var entries []Entry
 	for range maxPages {
 		var page ListResponse
-		if err := client.call(ctx, MethodList, request, &page); err != nil {
+		if err := client.Call(ctx, MethodList, request, &page); err != nil {
 			return nil, err
 		}
 		entries = append(entries, page.Items...)
@@ -133,7 +123,7 @@ func (r *Registry) List(ctx context.Context, typ string, request ListRequest) ([
 		}
 		request.Cursor = page.Next
 	}
-	return nil, fmt.Errorf("%s: its list has more than %d pages", client.binary.Path, maxPages)
+	return nil, fmt.Errorf("%s: its list has more than %d pages", client.Binary().Path, maxPages)
 }
 
 // Describe is the connection reference names, without its credentials.
@@ -184,7 +174,7 @@ func (r *Registry) Request(ctx context.Context, request CredentialRequest) (*mod
 	}
 	r.track(reference.Type, resolved.Lease)
 	if resolved.Lease == nil || resolved.Lease.ExpiresAt.IsZero() {
-		problem := fmt.Errorf("%s: its temporary credential for %s has no expiry", r.clients[reference.Type].binary.Path, reference)
+		problem := fmt.Errorf("%s: its temporary credential for %s has no expiry", r.clients[reference.Type].Binary().Path, reference)
 		return nil, nil, r.refuse(ctx, reference.Type, resolved.Lease, problem)
 	}
 	connection, err := model(reference, resolved)
@@ -253,7 +243,7 @@ func (r *Registry) Close(ctx context.Context) error {
 		}
 	}
 	for _, client := range r.clients {
-		problems = append(problems, client.close())
+		problems = append(problems, client.Close())
 	}
 	return errors.Join(problems...)
 }
@@ -311,7 +301,7 @@ func (r *Registry) Conflict(db *gorm.DB, answered *models.Connection, reference 
 		return nil
 	}
 	return fmt.Errorf("%s names both a stored connection (%s) and one from %s: rename the stored connection",
-		reference, cmp.Or(stored.Source, stored.ID.String()), r.clients[reference.Type].binary.Path)
+		reference, cmp.Or(stored.Source, stored.ID.String()), r.clients[reference.Type].Binary().Path)
 }
 
 // stores reports whether stored is itself named reference. A store also
@@ -356,7 +346,7 @@ func (r *Registry) call(ctx context.Context, typ, method string, params, result 
 	if err != nil {
 		return err
 	}
-	return client.call(ctx, method, params, result)
+	return client.Call(ctx, method, params, result)
 }
 
 func (r *Registry) requires(ctx context.Context, typ string, capability Capability) error {

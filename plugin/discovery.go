@@ -7,15 +7,18 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-
-	"github.com/flanksource/commons-db/query/schema"
 )
 
-const (
-	// DirVariable lists the directories searched before $PATH.
-	DirVariable = "CONNECTION_PLUGINS_DIR"
-	prefix      = "connection-"
-)
+// Family is one sort of plugin: the executables whose names start with Prefix.
+type Family struct {
+	// Prefix comes before the type in an executable's name, such as "connection-".
+	Prefix string
+	// DirVariable names the variable listing the directories searched before $PATH.
+	DirVariable string
+	// Problem is why a plugin may not add typ, such as a built-in of that name; ""
+	// when it may. Nil allows every type.
+	Problem func(typ string) string
+}
 
 var typeName = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 
@@ -24,12 +27,12 @@ type SearchPath struct {
 	Dirs, Path string
 }
 
-// DefaultSearchPath is this process's own CONNECTION_PLUGINS_DIR and $PATH.
-func DefaultSearchPath() SearchPath {
-	return SearchPath{Dirs: os.Getenv(DirVariable), Path: os.Getenv("PATH")}
+// SearchPath is this process's own DirVariable and $PATH.
+func (f Family) SearchPath() SearchPath {
+	return SearchPath{Dirs: os.Getenv(f.DirVariable), Path: os.Getenv("PATH")}
 }
 
-// Binary is an executable that adds a connection type.
+// Binary is an executable that adds a type.
 type Binary struct {
 	Type string
 	Path string
@@ -39,10 +42,10 @@ type Binary struct {
 	Problem string
 }
 
-// Discover finds the connection-<type> executables in search, by type. The
-// first of a type wins. It runs none of them, and skips relative directories,
+// Discover finds the family's executables in search, by type. The first of a
+// type wins. It runs none of them, and skips relative directories,
 // which would let the working directory add a plugin.
-func Discover(search SearchPath) []Binary {
+func (f Family) Discover(search SearchPath) []Binary {
 	found := map[string]*Binary{}
 	var searched []string
 	for _, dir := range slices.Concat(filepath.SplitList(search.Dirs), filepath.SplitList(search.Path)) {
@@ -55,12 +58,12 @@ func Discover(search SearchPath) []Binary {
 			continue // a search path may name directories that do not exist
 		}
 		for _, file := range files {
-			typ, path := pluginType(file.Name()), filepath.Join(dir, file.Name())
+			typ, path := f.typeOf(file.Name()), filepath.Join(dir, file.Name())
 			if typ == "" || !executable(path) {
 				continue
 			}
 			if first, ok := found[typ]; !ok {
-				found[typ] = &Binary{Type: typ, Path: path, Problem: clash(typ)}
+				found[typ] = &Binary{Type: typ, Path: path, Problem: f.problem(typ)}
 			} else if !sameFile(first.Path, path) {
 				first.Hidden = append(first.Hidden, path)
 			}
@@ -74,22 +77,22 @@ func Discover(search SearchPath) []Binary {
 	return binaries
 }
 
-func pluginType(file string) string {
+func (f Family) typeOf(file string) string {
 	if runtime.GOOS == "windows" {
 		file = strings.TrimSuffix(file, ".exe")
 	}
-	typ, ok := strings.CutPrefix(file, prefix)
+	typ, ok := strings.CutPrefix(file, f.Prefix)
 	if !ok || !typeName.MatchString(typ) {
 		return ""
 	}
 	return typ
 }
 
-func clash(typ string) string {
-	if builtIn := strings.ReplaceAll(typ, "-", "_"); slices.Contains(schema.ConnectionTypes(), builtIn) {
-		return "connection type " + builtIn + " is built in, and a plugin cannot replace it"
+func (f Family) problem(typ string) string {
+	if f.Problem == nil {
+		return ""
 	}
-	return ""
+	return f.Problem(typ)
 }
 
 func executable(path string) bool {

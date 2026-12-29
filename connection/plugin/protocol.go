@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/flanksource/commons-db/connection/crd"
+	"github.com/flanksource/commons-db/plugin"
 )
 
 // Protocol is the version this package speaks. Another minor version of the
@@ -21,16 +22,16 @@ const Protocol = "flanksource.connections/v1"
 
 // The protocol's methods.
 const (
-	MethodInitialize = "initialize"           // InitializeRequest → Info
-	MethodList       = "connections/list"     // ListRequest → ListResponse
-	MethodDescribe   = "connections/describe" // ReferenceRequest → Entry
-	MethodResolve    = "connections/resolve"  // ReferenceRequest → Resolved
-	MethodInject     = "connections/inject"   // InjectRequest → Injection
-	MethodRequest    = "credentials/request"  // CredentialRequest → Resolved
-	MethodRenew      = "lease/renew"          // LeaseRequest → Lease
-	MethodRelease    = "lease/release"        // LeaseRequest → {}
-	MethodSave       = "connections/save"     // with CapabilityManage
-	MethodDelete     = "connections/delete"   // with CapabilityManage
+	MethodInitialize = plugin.MethodInitialize // InitializeRequest → Info
+	MethodList       = "connections/list"      // ListRequest → ListResponse
+	MethodDescribe   = "connections/describe"  // ReferenceRequest → Entry
+	MethodResolve    = "connections/resolve"   // ReferenceRequest → Resolved
+	MethodInject     = "connections/inject"    // InjectRequest → Injection
+	MethodRequest    = "credentials/request"   // CredentialRequest → Resolved
+	MethodRenew      = "lease/renew"           // LeaseRequest → Lease
+	MethodRelease    = "lease/release"         // LeaseRequest → {}
+	MethodSave       = "connections/save"      // with CapabilityManage
+	MethodDelete     = "connections/delete"    // with CapabilityManage
 )
 
 // Capability is an optional part of the protocol a plugin serves.
@@ -43,11 +44,7 @@ const (
 	CapabilityManage    Capability = "manage"
 )
 
-type InitializeRequest struct {
-	Protocol string `json:"protocol"`
-	// Host names the program asking, such as gavel.
-	Host string `json:"host,omitempty"`
-}
+type InitializeRequest = plugin.InitializeRequest
 
 // Info is what a plugin says of the type it adds.
 type Info struct {

@@ -12,6 +12,7 @@ require (
 	github.com/flanksource/clicky/valkey v1.21.101
 	github.com/flanksource/commons v1.67.3
 	github.com/flanksource/commons-db v0.1.178
+	github.com/flanksource/commons-db/plugin v0.1.178
 	github.com/flanksource/commons-db/recordstore v0.1.178
 	github.com/flanksource/commons-db/tracing v0.1.178
 	github.com/flanksource/deps v1.0.60
@@ -381,3 +382,5 @@ replace github.com/flanksource/commons-db => ../..
 replace github.com/flanksource/commons-db/recordstore => ../../recordstore
 
 replace github.com/flanksource/commons-db/tracing => ../../tracing
+
+replace github.com/flanksource/commons-db/plugin => ../../plugin

@@ -208,3 +208,5 @@ require (
 )
 
 replace github.com/flanksource/commons-db => ../..
+
+replace github.com/flanksource/commons-db/plugin => ../../plugin
