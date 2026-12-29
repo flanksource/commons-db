@@ -26,7 +26,7 @@ var _ = Describe("Nested projection targets", func() {
 		Expect(yaml.Unmarshal(body, &result)).To(Succeed())
 		Expect(result).To(Equal(map[string]any{"servers": []any{
 			map[string]any{"name": "alpha", "disks": []any{map[string]any{"name": "data", "capacity": uint64(100)}}},
-			map[string]any{"name": "beta", "disks": []any{map[string]any{"name": "logs", "capacity": uint64(200)}, map[string]any{"name": "selected", "capacity": uint64(300), "p50": float64(0)}}},
+			map[string]any{"name": "beta", "disks": []any{map[string]any{"name": "logs", "capacity": uint64(200)}, map[string]any{"name": "selected", "capacity": uint64(300), "p50": uint64(0)}}},
 		}}))
 	})
 	It("adds nested measurements without replacing their existing parent or sibling measurements", func() {

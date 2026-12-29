@@ -664,7 +664,7 @@ func replaceProjectionYAML(file *ast.File, path string, value any, flowStyle boo
 	if err != nil {
 		return projectionYAMLError(err)
 	}
-	rendered, err := yaml.MarshalWithOptions(value, yaml.Flow(flowStyle))
+	rendered, err := yaml.MarshalWithOptions(wholeNumbers(value), yaml.Flow(flowStyle))
 	if err != nil {
 		return projectionYAMLError(err)
 	}
@@ -676,7 +676,7 @@ func mergeProjectionYAML(file *ast.File, path string, value any, flowStyle bool)
 	if err != nil {
 		return projectionYAMLError(err)
 	}
-	rendered, err := yaml.MarshalWithOptions(value, yaml.Flow(flowStyle))
+	rendered, err := yaml.MarshalWithOptions(wholeNumbers(value), yaml.Flow(flowStyle))
 	if err != nil {
 		return projectionYAMLError(err)
 	}
