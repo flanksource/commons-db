@@ -177,11 +177,12 @@ jobs:
       # compiles the benchmarks but runs none; --bench=false would instead re-run
       # that package's ginkgo suite under plain go test.
       - name: Test with gavel
-        uses: flanksource/gavel@e547486747e3964ea6d18dbb1573adb73692ac35 # v0.0.189
+        uses: flanksource/gavel@b23a955b382e4237915be28de57ed44ecfeb0df5 # v0.0.288
         with:
           args: test --ignore ./e2e ${{ needs.changes.outputs.testIgnore }} --bench=^$ --timeout 25m --test-timeout 10m
           artifact-name: gavel-test
           gavel-server: ${{ env.GAVEL_RESULTS_SERVER }}
+          checks: "false"
           comment-header: gavel-test
           # GITHUB_TOKEN is read-only on fork PRs, so the sticky comment would fail.
           comment: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
@@ -351,7 +352,7 @@ jobs:
         run: make tidy-check GO_MODULES=". recordstore tracing cmd/query git/comments"
 
       - name: Lint with gavel
-        uses: flanksource/gavel@e547486747e3964ea6d18dbb1573adb73692ac35 # v0.0.189
+        uses: flanksource/gavel@b23a955b382e4237915be28de57ed44ecfeb0df5 # v0.0.288
         # gavel installs golangci-lint by resolving its stable release through the
         # GitHub API; unauthenticated, a shared runner hits the rate limit and the
         # install fails, so the read-only workflow token authenticates it.
@@ -365,6 +366,7 @@ jobs:
           args: lint ${{ needs.changes.outputs.lintIgnore }} --timeout 10m
           artifact-name: gavel-lint
           gavel-server: ${{ env.GAVEL_RESULTS_SERVER }}
+          checks: "false"
           comment-header: gavel-lint
           comment: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
           fail-on-error: "true"

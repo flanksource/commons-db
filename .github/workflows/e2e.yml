@@ -99,11 +99,12 @@ jobs:
         run: docker logs --tail 40 deps-start-opensearch
 
       - name: Test with gavel
-        uses: flanksource/gavel@e547486747e3964ea6d18dbb1573adb73692ac35 # v0.0.189
+        uses: flanksource/gavel@b23a955b382e4237915be28de57ed44ecfeb0df5 # v0.0.288
         with:
           args: test ./e2e --framework ginkgo --timeout 30m --test-timeout 10m
           artifact-name: gavel-e2e-${{ matrix.os }}
           gavel-server: ${{ env.GAVEL_RESULTS_SERVER }}
+          checks: "false"
           comment-header: gavel-e2e
           # GITHUB_TOKEN is read-only on fork PRs, so the sticky comment would fail.
           comment: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
