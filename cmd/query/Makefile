@@ -18,6 +18,7 @@ install:
 		pin=$$(go run ./internal/webassetprep); \
 		test -n "$$pin"; \
 		go install -trimpath -ldflags "$(LDFLAGS) -X github.com/flanksource/commons-db/cmd/query/www.localAssetPin=$$pin" .
+	@bin=$$(go env GOBIN); ln -sf query "$${bin:-$$(go env GOPATH)/bin}/fixture-projection"
 
 lint:
 	go vet ./...

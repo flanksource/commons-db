@@ -1,0 +1,160 @@
+package fixturestep_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/flanksource/commons-db/plugin"
+	"github.com/flanksource/commons-db/plugin/fixturestep"
+)
+
+func TestFixtureStep(t *testing.T) {
+	if len(os.Args) > 2 && os.Args[len(os.Args)-2] == "fixture" {
+		if err := fixturestep.Serve(context.Background(), fake{mode: os.Args[len(os.Args)-1]}); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	RegisterFailHandler(Fail)
+	RunSpecs(t, "Fixture step plugins")
+}
+
+type fake struct{ mode string }
+
+func (f fake) Info() fixturestep.Info {
+	info := fixturestep.Info{Kind: "fake", Label: "Fake", Schema: json.RawMessage(`{"type":"object"}`), Connections: []fixturestep.ConnectionKey{{Key: "connection"}}}
+	if f.mode == "misnamed" {
+		info.Kind = "other"
+	}
+	return info
+}
+
+func (f fake) Execute(ctx context.Context, request fixturestep.ExecuteRequest, run fixturestep.Run) (fixturestep.Outcome, error) {
+	switch f.mode {
+	case "crash":
+		os.Exit(7)
+	case "slow":
+		<-ctx.Done()
+		return fixturestep.Outcome{}, ctx.Err()
+	case "statusless":
+		return fixturestep.Outcome{}, nil
+	case "failing":
+		return fixturestep.Outcome{Status: fixturestep.StatusFailed, Message: "1 of 2 failed"}, nil
+	}
+	for i := range 3 {
+		if err := run.Log(fmt.Sprintf("%s line %d", request.Step, i)); err != nil {
+			return fixturestep.Outcome{}, err
+		}
+	}
+	if err := run.Progress(fixturestep.Progress{Done: 1, Total: 2}); err != nil {
+		return fixturestep.Outcome{}, err
+	}
+	var config map[string]any
+	if err := json.Unmarshal(request.Config, &config); err != nil {
+		return fixturestep.Outcome{}, err
+	}
+	return fixturestep.Outcome{Status: fixturestep.StatusPassed, Outputs: config, Handle: json.RawMessage(`{"at":1}`),
+		Findings: []fixturestep.Finding{{Severity: fixturestep.SeverityWarning, Message: "stale"}}}, nil
+}
+
+func (fake) Observe(_ context.Context, request fixturestep.ObserveRequest) (fixturestep.Observation, error) {
+	return fixturestep.Observation{Outputs: map[string]any{"handle": string(request.Handle)}}, nil
+}
+
+func open(mode string) *fixturestep.Registry {
+	GinkgoHelper()
+	dir := GinkgoT().TempDir()
+	script := fmt.Sprintf("#!/bin/sh\nexec '%s' -test.run='^TestFixtureStep$' fixture %s\n", os.Args[0], mode)
+	Expect(os.WriteFile(filepath.Join(dir, "fixture-fake"), []byte(script), 0o700)).To(Succeed())
+	registry := fixturestep.Open(fixturestep.Options{Host: "test", Binaries: fixturestep.Family(nil).Discover(plugin.SearchPath{Dirs: dir})})
+	DeferCleanup(registry.Close)
+	return registry
+}
+
+var _ = Describe("fixture step plugins", func() {
+	request := func(name string) fixturestep.ExecuteRequest {
+		return fixturestep.ExecuteRequest{Step: name, Config: json.RawMessage(`{"name":"` + name + `"}`)}
+	}
+
+	It("describes its kind", func(ctx SpecContext) {
+		registry := open("good")
+		Expect(registry.Kinds()).To(Equal([]string{"fake"}))
+		info, err := registry.Info(ctx, "fake")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(info.Observes).To(BeTrue())
+		Expect(info.Connections).To(Equal([]fixturestep.ConnectionKey{{Key: "connection"}}))
+	})
+
+	It("gives each of two steps running together its own log, before its outcome", func(ctx SpecContext) {
+		registry := open("good")
+		type result struct {
+			outcome fixturestep.Outcome
+			logs    []string
+			done    int
+		}
+		results := make(chan result, 2)
+		for _, name := range []string{"one", "two"} {
+			go func() {
+				defer GinkgoRecover()
+				var got result
+				var err error
+				got.outcome, err = registry.Execute(ctx, "fake", request(name), fixturestep.Events{
+					Log:      func(log fixturestep.Log) { got.logs = append(got.logs, log.Text) },
+					Progress: func(progress fixturestep.Progress) { got.done = progress.Done },
+				})
+				Expect(err).NotTo(HaveOccurred())
+				results <- got
+			}()
+		}
+		for range 2 {
+			got := <-results
+			name := got.outcome.Outputs["name"].(string)
+			Expect(got.logs).To(Equal([]string{name + " line 0", name + " line 1", name + " line 2"}))
+			Expect(got.done).To(Equal(1))
+			Expect(got.outcome.Findings).To(HaveLen(1))
+		}
+	})
+
+	It("observes from the outcome's handle", func(ctx SpecContext) {
+		registry := open("good")
+		outcome, err := registry.Execute(ctx, "fake", request("one"), fixturestep.Events{})
+		Expect(err).NotTo(HaveOccurred())
+		observation, err := registry.Observe(ctx, "fake", outcome.Handle)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(observation.Outputs).To(Equal(map[string]any{"handle": `{"at":1}`}))
+	})
+
+	It("answers a failed step, which is not an error", func(ctx SpecContext) {
+		outcome, err := open("failing").Execute(ctx, "fake", request("one"), fixturestep.Events{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome).To(Equal(fixturestep.Outcome{Status: fixturestep.StatusFailed, Message: "1 of 2 failed"}))
+	})
+
+	It("cancels a step its caller gave up on, and runs the next", func(ctx SpecContext) {
+		registry := open("slow")
+		Expect(registry.Info(ctx, "fake")).To(HaveField("Kind", "fake"))
+		short, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		_, err := registry.Execute(short, "fake", request("one"), fixturestep.Events{})
+		Expect(err).To(MatchError(context.DeadlineExceeded))
+		Expect(registry.Observe(ctx, "fake", json.RawMessage(`1`))).To(HaveField("Outputs", HaveKeyWithValue("handle", "1")))
+	})
+
+	DescribeTable("reports as an error", func(ctx SpecContext, mode, message string) {
+		_, err := open(mode).Execute(ctx, "fake", request("one"), fixturestep.Events{})
+		Expect(err).To(MatchError(ContainSubstring(message)))
+	},
+		Entry("a crash", "crash", "fixture-fake"),
+		Entry("an outcome without a status", "statusless", `status "" is neither`),
+		Entry("a plugin whose name is not its kind", "misnamed", `adds fixture step "fake", and it says "other"`),
+	)
+})

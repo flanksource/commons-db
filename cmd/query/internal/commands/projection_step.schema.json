@@ -1,0 +1,47 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["paths"],
+  "properties": {
+    "paths": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string" },
+      "title": "Projections",
+      "description": "Projection files or directories, from the fixture's directory"
+    },
+    "name": {
+      "type": "string",
+      "title": "Name",
+      "description": "Runs only the projection whose metadata.name is this; every one in paths otherwise"
+    },
+    "action": {
+      "type": "string",
+      "enum": ["apply", "verify"],
+      "default": "apply",
+      "title": "Action",
+      "description": "apply reads each source and writes its target; verify checks the manifests and targets and reads no source"
+    },
+    "dryRun": {
+      "type": "boolean",
+      "default": false,
+      "title": "Dry run",
+      "description": "Reads the sources and reports what apply would change, and writes nothing"
+    },
+    "connection": {
+      "type": "string",
+      "title": "Connection",
+      "description": "The connection:// profile sources read through instead of their own. Its name is context.name"
+    },
+    "context": {
+      "type": "object",
+      "title": "Context",
+      "description": "Values the projections read as context.<key>"
+    },
+    "profiles": {
+      "type": "string",
+      "title": "Profiles",
+      "description": "The directory of Query profiles that profile sources name, from the fixture's directory; .profiles beside the fixture when there is one, else the query CLI's own"
+    }
+  }
+}
