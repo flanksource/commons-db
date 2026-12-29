@@ -2,6 +2,7 @@ package datasource_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,6 +38,19 @@ func open(mode string) *datasource.Registry {
 	return registry
 }
 
+// recorder keeps the arguments it was read with.
+type recorder struct{ arguments map[string]any }
+
+func (*recorder) Info() datasource.Info {
+	return datasource.Info{Type: "recorder", Tables: []datasource.Table{{Name: "t", Columns: []datasource.Column{{Name: "id", Type: datasource.TypeInteger}},
+		Arguments: []datasource.Argument{{Name: "id", Type: datasource.TypeInteger}, {Name: "share", Type: datasource.TypeReal}, {Name: "rule", Type: datasource.TypeJSON}}}}}
+}
+
+func (r *recorder) Read(_ context.Context, request datasource.ReadRequest) (datasource.ReadResponse, error) {
+	r.arguments = request.Arguments
+	return datasource.ReadResponse{}, nil
+}
+
 var _ = Describe("data sources", func() {
 	items := datasource.ReadRequest{Table: "items", Limit: 2}
 
@@ -51,6 +65,21 @@ var _ = Describe("data sources", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(page.Rows).To(Equal(datasource.Rows{{"id": int64(1)<<53 + 4, "name": "item-3", "nested": map[string]any{"index": int64(3)}}}))
 		Expect(page.Next).NotTo(BeEmpty())
+	})
+
+	It("gives a provider arguments of their declared types, exactly as sent", func(ctx SpecContext) {
+		provider := &recorder{}
+		_, err := datasource.NewHandler(provider)(ctx, datasource.MethodRead,
+			json.RawMessage(`{"table":"t","limit":1,"arguments":{"id":9007199254740993,"share":2,"rule":{"id":9007199254740993}}}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(provider.arguments).To(Equal(map[string]any{"id": int64(9007199254740993), "share": 2.0, "rule": map[string]any{"id": json.Number("9007199254740993")}}))
+	})
+
+	It("keeps the numbers in JSON given as text, and refuses what follows it", func() {
+		rule := datasource.Argument{Name: "rule", Type: datasource.TypeJSON}
+		Expect(rule.Convert(`{"id":9007199254740993}`)).To(Equal(map[string]any{"id": json.Number("9007199254740993")}))
+		_, err := rule.Convert(`{} {}`)
+		Expect(err).To(HaveOccurred())
 	})
 
 	It("splits a page that would not fit a frame", func(ctx SpecContext) {

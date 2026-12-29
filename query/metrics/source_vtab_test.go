@@ -26,6 +26,9 @@ var _ = Describe("data source tables", func() {
 			return nil, errBoom
 		}
 		reads = append(reads, arguments)
+		if arguments["search"] == "none" {
+			return nil, nil
+		}
 		return []map[string]any{
 			{"id": int64(1), "name": "api", "live": true, "tags": map[string]any{"env": "prod"}},
 			{"id": int64(2), "name": "web", "live": false, "tags": nil},
@@ -70,6 +73,7 @@ var _ = Describe("data source tables", func() {
 		Entry("a missing required argument", `SELECT * FROM configs`, `requires the argument "search"`),
 		Entry("an argument matched by LIKE", `SELECT * FROM configs WHERE search = 'x' AND max LIKE '5%'`, `"max" is an argument`),
 		Entry("an argument inside OR", `SELECT * FROM configs WHERE search = 'x' AND (max = 5 OR name = 'api')`, `"max" is an argument`),
+		Entry("an argument matched by >, though no row is read", `SELECT count(*) AS n FROM configs WHERE search = 'none' AND max > 0`, `"max" is an argument`),
 		Entry("a NULL argument", `SELECT * FROM configs WHERE search = NULL`, `"search" is NULL`),
 		Entry("a value of another type", `SELECT * FROM configs WHERE search = 'x' AND max = 'many'`, `argument max is not integer`),
 		Entry("a table the source does not have", `SELECT * FROM insights`, `no table insights (it has: configs)`),

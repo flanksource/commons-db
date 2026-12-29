@@ -43,7 +43,8 @@ func (p provider) PagingModes() query.PagingMode { return query.PagingOffset | q
 func (p provider) NaturalOrder(query.ProviderConfig) (query.Order, error) { return naturalOrder, nil }
 
 func (p provider) ParameterizesQuery(config query.ProviderConfig) bool {
-	return config.Options["table"] == nil
+	table := config.Options["table"]
+	return table == nil || table == ""
 }
 
 // ParameterizeQuery binds parameters as the sqlite provider does, since the
@@ -178,6 +179,9 @@ func startOf(resume query.CursorPosition, page query.PageRequest) (position, err
 	if err != nil {
 		return position{}, fmt.Errorf("cursor position %v is not a row number", resume.Keys[0])
 	}
+	if len(resume.State[query.ProviderStateKey]) == 0 {
+		return position{skip: index}, nil
+	}
 	return position{index: index}, nil
 }
 
@@ -210,7 +214,7 @@ func (p provider) tablePages(ctx context.Context, read tableRead) iter.Seq2[quer
 func (p provider) tablePage(ctx context.Context, read *tableRead) (query.Page, error) {
 	page := query.Page{Rows: []query.Row{}, HasMore: true}
 	for page.HasMore && len(page.Rows) < read.limit {
-		read.request.Limit = min(read.start.skip+read.limit-len(page.Rows), readLimit)
+		read.request.Limit = min(min(read.start.skip, readLimit)+min(read.limit-len(page.Rows), readLimit), readLimit)
 		answer, err := p.registry.Read(ctx, p.typ, read.request)
 		if err != nil {
 			return query.Page{}, err
@@ -278,7 +282,7 @@ func (p provider) sqlPages(ctx context.Context, req query.ProviderRequest, read 
 	}
 	return func(yield func(query.Page, error) bool) {
 		for start := min(read.start.index+read.start.skip, len(rows)); ; {
-			end := min(start+read.limit, len(rows))
+			end := start + min(read.limit, len(rows)-start)
 			page := query.Page{Rows: rows[start:end], HasMore: end < len(rows), Total: &query.Total{Value: int64(len(rows)), Exact: !first.Truncated}}
 			page.Truncated, page.Warnings, first.Warnings = first.Truncated, first.Warnings, nil
 			if page.HasMore {

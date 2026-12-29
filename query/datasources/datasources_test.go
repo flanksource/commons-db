@@ -2,6 +2,7 @@ package datasources_test
 
 import (
 	stdcontext "context"
+	"math"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -29,7 +30,8 @@ func register(mode string) {
 	Expect(datasourcetest.Install(dir, "fake", "TestDatasources", mode)).To(Succeed())
 	registry := datasource.Open(datasource.Options{Host: "test", Binaries: datasources.Discover(plugin.SearchPath{Dirs: dir})})
 	Expect(registry.Types()).To(Equal([]string{"fake"}))
-	release := datasources.Register(registry)
+	release, err := datasources.Register(registry)
+	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(func() {
 		release()
 		Expect(registry.Close()).To(Succeed())
@@ -95,6 +97,40 @@ var _ = Describe("a data source provider", func() {
 		Entry("of SQL", profile("SELECT name FROM items ORDER BY name", nil)),
 	)
 
+	DescribeTable("resumes after a row that is named without the plugin's cursor", func(p query.Profile) {
+		register("good")
+		for page, err := range query.ExecutePages(ctx, p, query.PageRequest{Limit: 2, Strategy: query.PagingCursor, After: []any{"2"}}) {
+			Expect(err).NotTo(HaveOccurred())
+			Expect(names(page.Rows)).To(Equal([]any{"item-2", "item-3"}))
+			break
+		}
+	},
+		Entry("of a table", profile("", items)),
+		Entry("of SQL", profile("SELECT name FROM items ORDER BY name", nil)),
+	)
+
+	DescribeTable("answers every row after an offset when the limit is the largest there is", func(p query.Profile) {
+		register("good")
+		for page, err := range query.ExecutePages(ctx, p, query.PageRequest{Limit: math.MaxInt, Offset: 1}) {
+			Expect(err).NotTo(HaveOccurred())
+			Expect(names(page.Rows)).To(Equal([]any{"item-1", "item-2", "item-3", "item-4"}))
+			break
+		}
+	},
+		Entry("of a table", profile("", items)),
+		Entry("of SQL", profile("SELECT name FROM items ORDER BY name", nil)),
+	)
+
+	It("binds a parameter's value rather than writing it into SQL, also when the table is empty text", func() {
+		register("good")
+		registered, err := query.GetProvider("fake")
+		Expect(err).NotTo(HaveOccurred())
+		binds := registered.(query.QueryParameterizationSelector).ParameterizesQuery
+		Expect(binds(query.ProviderConfig{})).To(BeTrue())
+		Expect(binds(query.ProviderConfig{Options: map[string]any{"table": ""}})).To(BeTrue())
+		Expect(binds(query.ProviderConfig{Options: items})).To(BeFalse())
+	})
+
 	It("fills an offset page that no one frame holds", func() {
 		register("good")
 		for page, err := range query.ExecutePages(ctx, profile("", map[string]any{"table": "big"}), query.PageRequest{Limit: 9, Offset: 2}) {
@@ -146,5 +182,16 @@ var _ = Describe("a data source provider", func() {
 		found := datasources.Discover(plugin.SearchPath{Dirs: dir})
 		Expect(found).To(HaveLen(1))
 		Expect(found[0].Problem).To(ContainSubstring("built in"))
+	})
+
+	It("does not register a plugin named outright over a built-in provider", func() {
+		builtIn, err := query.GetProvider("http")
+		Expect(err).NotTo(HaveOccurred())
+		registry := datasource.Open(datasource.Options{Binaries: []plugin.Binary{{Type: "another", Path: "/nowhere"}, {Type: "http", Path: "/nowhere"}}})
+		_, err = datasources.Register(registry)
+		Expect(err).To(MatchError(ContainSubstring("provider http is built in")))
+		Expect(query.GetProvider("http")).To(BeIdenticalTo(builtIn))
+		_, err = query.GetProvider("another")
+		Expect(err).To(HaveOccurred())
 	})
 })

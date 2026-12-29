@@ -21,8 +21,6 @@ const (
 	maxStep = 24 * time.Hour
 	// stopGrace is how long a plugin has to give up a step its host cancelled.
 	stopGrace = 30 * time.Second
-	// startTimeout bounds asking a plugin what it is.
-	startTimeout = time.Minute
 )
 
 type Options struct {
@@ -32,6 +30,8 @@ type Options struct {
 	Host string
 	// Idle is how long an unused plugin keeps running; 0 is five minutes.
 	Idle time.Duration
+	// Start is how long a plugin has to say what it is; 0 is one minute.
+	Start time.Duration
 }
 
 // Events is given what a running step says; a nil func ignores it.
@@ -64,7 +64,7 @@ func Open(options Options) *Registry {
 		c := &client{events: map[string]Events{}}
 		c.Client = plugin.NewClient(plugin.ClientOptions{
 			Binary: binary, Protocol: Protocol, Host: options.Host, Idle: options.Idle,
-			Timeout: maxStep, Grace: stopGrace, Accept: c.accept, OnNotification: c.notified,
+			Timeout: maxStep, Start: options.Start, Grace: stopGrace, Accept: c.accept, OnNotification: c.notified,
 		})
 		registry.clients[binary.Type] = c
 	}
@@ -150,8 +150,6 @@ func (r *Registry) Info(ctx context.Context, kind string) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, startTimeout)
-	defer cancel()
 	if err := c.Start(ctx); err != nil {
 		return Info{}, err
 	}

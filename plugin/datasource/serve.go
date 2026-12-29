@@ -51,6 +51,9 @@ func handle(ctx context.Context, provider Provider, method string, params json.R
 			if err := info.allows(request); err != nil {
 				return nil, err
 			}
+			if err := info.convertArguments(request); err != nil {
+				return nil, jsonrpc.InvalidParams(err)
+			}
 			page, err := provider.Read(ctx, request)
 			if err != nil {
 				return nil, err
@@ -59,6 +62,24 @@ func handle(ctx context.Context, provider Provider, method string, params json.R
 		})
 	}
 	return nil, jsonrpc.MethodNotFound(method)
+}
+
+// convertArguments makes request's arguments, decoded from JSON, their declared types.
+func (i Info) convertArguments(request ReadRequest) error {
+	table, err := i.Table(request.Table)
+	if err != nil {
+		return err
+	}
+	for _, argument := range table.Arguments {
+		value, given := request.Arguments[argument.Name]
+		if !given {
+			continue
+		}
+		if request.Arguments[argument.Name], err = argument.Convert(value); err != nil {
+			return fmt.Errorf("table %s: %w", table.Name, err)
+		}
+	}
+	return nil
 }
 
 // allows checks request against what i declares. Host and plugin both ask it.

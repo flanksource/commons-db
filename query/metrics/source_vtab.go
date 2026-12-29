@@ -122,12 +122,21 @@ const incompleteCost = 1e15
 // BestIndex records which arguments = gives, in IdxStr and in ArgIndex order.
 func (t *sourceTable) BestIndex(info *vtab.IndexInfo) error {
 	info.EstimatedRows, info.EstimatedCost = 1000, 1000
-	given := map[int]bool{}
+	given, equated := map[int]bool{}, map[int]bool{}
 	slots := []string{}
+	for _, constraint := range info.Constraints {
+		if constraint.Op == vtab.OpEQ {
+			equated[constraint.Column-len(t.Columns)] = true
+		}
+	}
 	for i, constraint := range info.Constraints {
 		argument := constraint.Column - len(t.Columns)
 		if argument < 0 || given[argument] {
 			continue
+		}
+		// Column would refuse it too, but is not asked when the read has no rows.
+		if !equated[argument] {
+			return t.notGiven(argument)
 		}
 		if constraint.Op != vtab.OpEQ || !constraint.Usable {
 			info.EstimatedCost = incompleteCost
@@ -145,6 +154,10 @@ func (t *sourceTable) BestIndex(info *vtab.IndexInfo) error {
 	}
 	info.IdxStr = strings.Join(slots, ",")
 	return nil
+}
+
+func (t *sourceTable) notGiven(argument int) error {
+	return fmt.Errorf("table %s: %q is an argument, which only = with a known value can give", t.Name, t.Arguments[argument].Name)
 }
 
 func (t *sourceTable) Open() (vtab.Cursor, error) { return &sourceCursor{table: t}, nil }
@@ -213,7 +226,7 @@ func (c *sourceCursor) Column(col int) (vtab.Value, error) {
 		if value, ok := c.given[argument]; ok {
 			return value, nil
 		}
-		return nil, fmt.Errorf("table %s: %q is an argument, which only = with a known value can give", c.table.Name, c.table.Arguments[argument].Name)
+		return nil, c.table.notGiven(argument)
 	}
 	name := c.table.Columns[col].Name
 	value, err := profileCell(c.rows[c.index][name])

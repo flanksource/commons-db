@@ -5,6 +5,7 @@ package datasources
 
 import (
 	"context"
+	"errors"
 
 	"github.com/flanksource/commons-db/plugin"
 	"github.com/flanksource/commons-db/plugin/datasource"
@@ -44,8 +45,14 @@ func ConnectionTypes(ctx context.Context, typ string) ([]string, bool, error) {
 }
 
 // Register makes every data source of registry a provider, for this process,
-// until release is called. The caller closes registry.
-func Register(registry *datasource.Registry) (release func()) {
+// until release is called. It registers none when one has the name of a built-in
+// provider. The caller closes registry.
+func Register(registry *datasource.Registry) (release func(), err error) {
+	for _, typ := range registry.Types() {
+		if taken := problem(typ); taken != "" {
+			return nil, errors.New(taken)
+		}
+	}
 	var added []query.Provider
 	for _, typ := range registry.Types() {
 		p := provider{typ: typ, registry: registry}
@@ -56,5 +63,5 @@ func Register(registry *datasource.Registry) (release func()) {
 		for _, p := range added {
 			query.UnregisterProvider(p)
 		}
-	}
+	}, nil
 }

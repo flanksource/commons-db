@@ -79,6 +79,23 @@ func (p *programProvider) Pages(context.Context, query.ProviderRequest, query.Pa
 	}
 }
 
+// warnedProvider warns on its first page and fails on its second.
+type warnedProvider struct {
+	wholeProvider
+	warnings []query.Warning
+	err      error
+}
+
+func (*warnedProvider) PagingModes() query.PagingMode { return query.PagingOffset }
+
+func (w *warnedProvider) Pages(context.Context, query.ProviderRequest, query.PageRequest) iter.Seq2[query.Page, error] {
+	return func(yield func(query.Page, error) bool) {
+		if yield(query.Page{Rows: w.rows, Warnings: w.warnings, HasMore: true}, nil) {
+			yield(query.Page{}, w.err)
+		}
+	}
+}
+
 var _ = Describe("WithRowSink", func() {
 	ctx := context.New()
 	const pageSize = 25
@@ -171,6 +188,18 @@ var _ = Describe("WithRowSink", func() {
 
 		Expect(err).To(MatchError(terminalErr))
 		Expect(sink.opened).To(BeZero())
+	})
+
+	It("keeps the warnings of what it recorded before the read failed", func() {
+		terminalErr := errors.New("the second page failed")
+		warnings := []query.Warning{{Source: "spans", Message: "one shard did not answer"}}
+		query.RegisterProvider(&warnedProvider{wholeProvider: wholeProvider{typ: "sink-warned-error", rows: rows(20)}, warnings: warnings, err: terminalErr})
+
+		result, _, err := execute("sink-warned-error", 0)
+
+		Expect(err).To(MatchError(terminalErr))
+		Expect(result.Recorded).To(BeTrue())
+		Expect(result.Warnings).To(Equal(warnings))
 	})
 
 	It("bounds the read at Limit before the threshold decides, in both modes", func() {

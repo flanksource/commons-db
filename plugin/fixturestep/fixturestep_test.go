@@ -149,6 +149,26 @@ var _ = Describe("fixture step plugins", func() {
 		Expect(registry.Observe(ctx, "fake", json.RawMessage(`1`))).To(HaveField("Outputs", HaveKeyWithValue("handle", "1")))
 	})
 
+	It("does not wait for a plugin that never says what it is", func(ctx SpecContext) {
+		path := filepath.Join(GinkgoT().TempDir(), "fixture-fake")
+		Expect(os.WriteFile(path, []byte("#!/bin/sh\nread asked\nread never\n"), 0o700)).To(Succeed())
+		registry := fixturestep.Open(fixturestep.Options{Start: 200 * time.Millisecond, Binaries: []plugin.Binary{{Type: "fake", Path: path}}})
+		DeferCleanup(registry.Close)
+		_, err := registry.Execute(ctx, "fake", request("one"), fixturestep.Events{})
+		Expect(err).To(MatchError(ContainSubstring("deadline exceeded")))
+		_, err = registry.Observe(ctx, "fake", nil)
+		Expect(err).To(MatchError(ContainSubstring("deadline exceeded")))
+	}, SpecTimeout(10*time.Second))
+
+	DescribeTable("requires a schema that is an object", func(schema string, valid bool) {
+		err := fixturestep.Info{Kind: "fake", Schema: json.RawMessage(schema)}.Validate()
+		Expect(err == nil).To(Equal(valid))
+	},
+		Entry("empty", `{}`, true),
+		Entry("null", `null`, false),
+		Entry("a list", `[]`, false),
+	)
+
 	DescribeTable("reports as an error", func(ctx SpecContext, mode, message string) {
 		_, err := open(mode).Execute(ctx, "fake", request("one"), fixturestep.Events{})
 		Expect(err).To(MatchError(ContainSubstring(message)))

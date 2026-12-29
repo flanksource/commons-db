@@ -2,14 +2,18 @@ package datasource
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 )
 
 // Convert is value as the argument's type, from what a template or SQL gives:
-// text for any type, and 0 or 1 for a boolean.
+// text for any type, and 0 or 1 for a boolean. Numbers inside TypeJSON are each
+// a json.Number, which keeps every digit.
 func (a Argument) Convert(value any) (any, error) {
 	converted, err := convert(a.Type, value)
 	if err != nil {
@@ -39,24 +43,45 @@ func convert(typ ValueType, value any) (any, error) {
 		if !ok {
 			return value, nil
 		}
-		var decoded any
-		err := json.Unmarshal([]byte(encoded), &decoded)
-		return decoded, err
+		return decodeJSON(encoded)
 	}
 	return nil, fmt.Errorf("unknown type %q", typ)
+}
+
+func decodeJSON(encoded string) (any, error) {
+	decoder := json.NewDecoder(strings.NewReader(encoded))
+	decoder.UseNumber()
+	var decoded any
+	if err := decoder.Decode(&decoded); err != nil {
+		return nil, err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("more follows the first JSON value")
+	}
+	return decoded, nil
 }
 
 func text(value any) (any, error) {
 	switch value := value.(type) {
 	case string:
 		return value, nil
-	case bool, int, int64, float64:
+	case bool, int, int64, float64, json.Number:
 		return fmt.Sprint(value), nil
 	}
 	return nil, fmt.Errorf("got %T", value)
 }
 
 func integer(value any) (any, error) {
+	if number, ok := value.(json.Number); ok {
+		if whole, err := number.Int64(); err == nil {
+			return whole, nil
+		}
+		real, err := number.Float64()
+		if err != nil {
+			return nil, err
+		}
+		value = real
+	}
 	if real, ok := value.(float64); ok {
 		if real != math.Trunc(real) || math.Abs(real) >= 1<<53 {
 			return nil, fmt.Errorf("got %v", real)

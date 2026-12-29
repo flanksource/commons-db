@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,10 +25,13 @@ func Serve(ctx context.Context, handler func(Notify) jsonrpc.Handler) error {
 	return server.Serve(ctx, os.Stdin)
 }
 
-// With is answer over params decoded as a P.
+// With is answer over params decoded as a P. A number in a field of any type is
+// a json.Number, since a float64 would round one past 2^53.
 func With[P any](params json.RawMessage, answer func(P) (any, error)) (any, error) {
 	var request P
-	if err := json.Unmarshal(params, &request); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(params))
+	decoder.UseNumber()
+	if err := decoder.Decode(&request); err != nil {
 		return nil, jsonrpc.InvalidParams(fmt.Errorf("params are not a %T: %w", request, err))
 	}
 	return answer(request)

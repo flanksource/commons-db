@@ -33,16 +33,19 @@ func ClosePlugins(registry *plugin.Registry) error {
 
 // openDataSources makes the data source plugins on this host providers, starting
 // none, and returns what undoes it.
-func openDataSources() func() error {
+func openDataSources() (func() error, error) {
 	registry := datasource.Open(datasource.Options{Host: "query", Binaries: datasources.Discover(datasources.DefaultSearchPath())})
-	release := datasources.Register(registry)
+	release, err := datasources.Register(registry)
+	if err != nil {
+		return nil, err
+	}
 	return func() error {
 		release()
 		if err := registry.Close(); err != nil {
 			return fmt.Errorf("stop data source plugins: %w", err)
 		}
 		return nil
-	}
+	}, nil
 }
 
 // Close stops the plugins the app started. Its data sources go first, as they

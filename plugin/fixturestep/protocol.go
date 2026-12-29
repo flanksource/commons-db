@@ -168,6 +168,9 @@ func (i Info) Validate() error {
 	if err := json.Unmarshal(i.Schema, &schema); err != nil {
 		return fmt.Errorf("fixture step %s: its schema is not a JSON object: %w", i.Kind, err)
 	}
+	if schema == nil {
+		return fmt.Errorf("fixture step %s: its schema is null, not a JSON object", i.Kind)
+	}
 	return nil
 }
 

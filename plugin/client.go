@@ -15,6 +15,7 @@ import (
 const (
 	defaultIdle    = 5 * time.Minute
 	defaultTimeout = time.Minute
+	defaultStart   = time.Minute
 )
 
 // inherited are the variables every plugin sees besides its own (ownVariables):
@@ -46,6 +47,9 @@ type ClientOptions struct {
 	Idle time.Duration
 	// Timeout bounds each request; 0 is one minute.
 	Timeout time.Duration
+	// Start bounds the handshake, also when a call starts the plugin; 0 is one
+	// minute.
+	Start time.Duration
 	// Grace is how long a call may run on after its caller gives up, before the
 	// plugin is taken for stuck and replaced; 0 is Timeout.
 	Grace time.Duration
@@ -72,6 +76,9 @@ func NewClient(options ClientOptions) *Client {
 	}
 	if options.Timeout == 0 {
 		options.Timeout = defaultTimeout
+	}
+	if options.Start == 0 {
+		options.Start = defaultStart
 	}
 	if options.Grace == 0 {
 		options.Grace = options.Timeout
@@ -106,6 +113,8 @@ func ownVariables(typ string) []string {
 }
 
 func (c *Client) initialize(ctx context.Context, call jsonrpc.Call) error {
+	ctx, cancel := context.WithTimeout(ctx, c.options.Start)
+	defer cancel()
 	var answer json.RawMessage
 	if err := call(ctx, MethodInitialize, InitializeRequest{Protocol: c.options.Protocol, Host: c.options.Host}, &answer); err != nil {
 		return FromRPC(err)

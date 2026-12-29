@@ -112,6 +112,17 @@ var _ = ginkgo.Describe("the projection fixture step", func() {
 		Expect(read("target.yaml")).To(ContainSubstring("item-3"))
 	})
 
+	ginkgo.It("skips a projection without a target, and fails when none has one", func(ctx ginkgo.SpecContext) {
+		write("projections/looked-at.yaml", "apiVersion: projections.flanksource.com/v1alpha1\nkind: Projection\nmetadata: {name: looked-at}\nspec: {source: {query: {profile: {name: items, all: true}}}}\n")
+		outcome, _, err := run(ctx, `{"paths":["../projections"],"context":{"name":"beta"},"dryRun":true}`, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(fixturestep.StatusPassed))
+		outcome, _, err = run(ctx, `{"paths":["../projections"],"name":"looked-at","context":{"name":"beta"}}`, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(fixturestep.StatusFailed))
+		Expect(outcome.Message).To(ContainSubstring("has a target"))
+	})
+
 	ginkgo.It("verifies without reading a source", func(ctx ginkgo.SpecContext) {
 		outcome, _, err := run(ctx, `{"paths":["../projections"],"action":"verify"}`, nil)
 		Expect(err).NotTo(HaveOccurred())

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -167,6 +168,9 @@ func verifyStep(docs []projections.Projection) (fixturestep.Outcome, error) {
 // applyStep applies docs one after another, reporting each as it ends. One that
 // fails fails the step, and leaves the others to run.
 func applyStep(ctx dbcontext.Context, docs []projections.Projection, options projections.Options, run fixturestep.Run) (fixturestep.Outcome, error) {
+	if !slices.ContainsFunc(docs, func(doc projections.Projection) bool { return doc.Spec.Target != nil }) {
+		return fixturestep.Outcome{Status: fixturestep.StatusFailed, Message: "none of the selected projections has a target to apply to"}, nil
+	}
 	results := []projections.ProjectionApplyResult{}
 	for i, doc := range docs {
 		if err := run.Progress(fixturestep.Progress{Message: doc.Metadata.Name, Done: i, Total: len(docs)}); err != nil {

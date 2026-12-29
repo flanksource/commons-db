@@ -157,7 +157,7 @@ func executeResolved(ctx context.Context, p Profile, resolved map[string]any, fi
 		return nil, err
 	}
 
-	result := &Result{Profile: p.Name, Rows: drained.Rows, Truncated: drained.Truncated, Batches: drained.Batches, Styles: drained.Styles}
+	result := &Result{Profile: p.Name, Rows: drained.Rows, Truncated: drained.Truncated, Warnings: drained.Warnings, Batches: drained.Batches, Styles: drained.Styles}
 	if drained.Recorded {
 		result.Recorded, result.RowCount, result.Columns = true, drained.RowCount, drained.Columns
 		if result.Columns == nil {

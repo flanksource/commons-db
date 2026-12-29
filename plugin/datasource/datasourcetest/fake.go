@@ -97,7 +97,7 @@ func rows(request datasource.ReadRequest) datasource.Rows {
 		return datasource.Rows{{"key_was": request.Arguments["key"]}}
 	}
 	items := datasource.Rows{}
-	least, _ := request.Arguments["min"].(float64)
+	least, _ := request.Arguments["min"].(int64)
 	for id := range 5 {
 		name := fmt.Sprintf("item-%d", id)
 		if only, ok := request.Arguments["only"]; ok && only != name || id < int(least) {

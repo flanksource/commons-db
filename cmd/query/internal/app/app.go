@@ -113,7 +113,10 @@ func New(options Options) (*App, error) {
 		return nil, err
 	}
 	plugins := OpenPlugins()
-	closeSources := openDataSources()
+	closeSources, err := openDataSources()
+	if err != nil {
+		return nil, err
+	}
 	resolveConnections := func(ctx dbcontext.Context) dbcontext.Context {
 		ctx = ctx.WithConnectionResolver(tracePlugins.resolveConnection(snapshotManager.ResolveConnection)).
 			WithConnectionLeaseResolver(snapshotManager.AcquireConnection)
