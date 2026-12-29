@@ -86,14 +86,14 @@ export function Form({
 }) {
   const [group, setGroup] = useState("Request");
   const properties = schema.properties ?? {};
-  const sections = Object.keys(properties).filter((k) => k !== "headers" && properties[k].type === "object");
+  const sections = new Set(Object.keys(properties).filter((k) => k !== "headers" && properties[k].type === "object"));
   const tabs = ["Request", "Headers", "Body", ...sections].filter(
     (k) => (k !== "Headers" && k !== "Body") || k.toLowerCase() in properties,
   );
   const active = tabs.includes(group) ? group : "Request";
   const keys =
     active === "Request"
-      ? Object.keys(properties).filter((k) => !sections.includes(k) && k !== "headers" && k !== "body")
+      ? Object.keys(properties).filter((k) => !sections.has(k) && k !== "headers" && k !== "body")
       : [active.toLowerCase()];
   const sub: JsonSchemaObject = {
     ...schema,

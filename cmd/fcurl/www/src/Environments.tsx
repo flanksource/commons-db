@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { UiAdd, UiClose, UiTrash } from "@flanksource/clicky-ui/icons";
 import { variables, type Environment } from "./model";
 
@@ -17,15 +17,19 @@ export function Environments({
     [i, select] = useState(index),
     [error, fail] = useState("");
   const env = envs[i];
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
   function change(next: Environment) {
     set(envs.map((v, k) => (k === i ? next : v)));
   }
   return (
-    <div className="backdrop">
+    <dialog ref={dialog} className="environment-dialog" aria-label="Environments" onCancel={close}>
       <form
         className="env"
-        role="dialog"
-        aria-label="Environments"
         onSubmit={(e) => {
           e.preventDefault();
           try {
@@ -113,9 +117,9 @@ export function Environments({
             <UiAdd />
             Add variable
           </button>
-          <button className="primary push">Apply environment</button>
+          <button type="submit" className="primary push">Apply environment</button>
         </div>
       </form>
-    </div>
+    </dialog>
   );
 }

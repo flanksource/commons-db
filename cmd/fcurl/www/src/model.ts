@@ -74,7 +74,8 @@ export function variables(rows: Variable[]) {
   return vars;
 }
 export function prepareRun<T>(old: Record<string, T>, ids: string[]) {
-  return Object.fromEntries(Object.entries(old).filter(([id]) => !ids.includes(id)));
+  const pending = new Set(ids);
+  return Object.fromEntries(Object.entries(old).filter(([id]) => !pending.has(id)));
 }
 export function save(name: string, data: BlobPart) {
   const href = URL.createObjectURL(new Blob([data]));

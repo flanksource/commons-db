@@ -54,11 +54,9 @@ export function ConnectionTrace({
     target: "",
   });
   const trace = useTraceSession(id, { selected, onSelect });
-  const { state, error, hasActiveSession } = trace;
+  const { state, error } = trace;
   const busy =
     state === "starting" || state === "running" || state === "stopping";
-  const canStart = !busy && !hasActiveSession;
-  const canStop = state === "starting" || state === "running" || hasActiveSession;
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       <FilterBar
@@ -74,20 +72,7 @@ export function ConnectionTrace({
               })
             : []
         }
-        trailing={
-          <>
-            <StatusDot
-              status={STATE_STATUS[state]}
-              title={selected ? `Trace ${state}, session ${selected}` : `Trace ${state}`}
-            />
-            {selected && !hasActiveSession ? <Button size="sm" variant="ghost" onClick={trace.close}>All traces</Button> : null}
-            {state === "error" && hasActiveSession ? (
-              <Button size="sm" variant="outline" onClick={trace.retryPolling}>Retry polling</Button>
-            ) : null}
-            <Button size="sm" disabled={!canStart} onClick={() => void trace.start(filters)}>Start</Button>
-            <Button size="sm" variant="outline" disabled={!canStop} onClick={() => void trace.stop()}>Stop</Button>
-          </>
-        }
+        trailing={<TraceControls trace={trace} selected={selected} filters={filters} busy={busy} />}
       />
       {schema.error ? (
         <p role="alert" className="text-sm text-destructive">
@@ -124,4 +109,29 @@ function emptyTrace(selected: string | undefined, session: SessionInfo | undefin
   if (!session) return "Loading the trace…";
   if (!isTerminalSession(session)) return "No trace events yet.";
   return session.events && session.eventsAvailable === false ? "This trace's events are no longer stored." : "This trace captured no events.";
+}
+
+function TraceControls({ trace, selected, filters, busy }: {
+  trace: ReturnType<typeof useTraceSession>;
+  selected: string | undefined;
+  filters: TraceFilters;
+  busy: boolean;
+}) {
+  const { state, hasActiveSession } = trace;
+  const canStart = !busy && !hasActiveSession;
+  const canStop = state === "starting" || state === "running" || hasActiveSession;
+  return (
+    <>
+      <StatusDot
+        status={STATE_STATUS[state]}
+        title={selected ? `Trace ${state}, session ${selected}` : `Trace ${state}`}
+      />
+      {selected && !hasActiveSession ? <Button size="sm" variant="ghost" onClick={trace.close}>All traces</Button> : null}
+      {state === "error" && hasActiveSession ? (
+        <Button size="sm" variant="outline" onClick={trace.retryPolling}>Retry polling</Button>
+      ) : null}
+      <Button size="sm" disabled={!canStart} onClick={() => void trace.start(filters)}>Start</Button>
+      <Button size="sm" variant="outline" disabled={!canStop} onClick={() => void trace.stop()}>Stop</Button>
+    </>
+  );
 }

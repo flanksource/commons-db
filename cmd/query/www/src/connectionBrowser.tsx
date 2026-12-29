@@ -118,6 +118,38 @@ export function ConnectionBrowser({
   );
 }
 
+function useBrowserQuery(
+  id: string,
+  descriptor: BrowserDescriptor,
+  within: BrowserPlace["within"],
+  onOpenQuery: BrowserPlace["onOpenQuery"],
+  tool: BrowserTab | undefined,
+) {
+  const all = useConnectionTools(descriptor.provider);
+  const { activeTab, tabs, selectTab } = tool ? { activeTab: tool, tabs: [tool], selectTab: all.selectTab } : all;
+  // The target the browser is pointed at, so "Build profile" starts where the
+  // author left off. It is reported by the browser rather than picked here —
+  // the picker lives in the browser's navigator.
+  const [start, setStart] = useState(() => ({ ...queryStart(descriptor, within), ...offeredQuery(id) }));
+  useEffect(() => takeQuery(id), [id]);
+  const [selectedOptions, setSelectedOptions] = useState<
+    Record<string, unknown>
+  >(start.options ?? {});
+  const [selectedQuery, setSelectedQuery] = useState<string | undefined>(start.query);
+  const openQuery =
+    onOpenQuery ??
+    ((query: string, database: string) => {
+      setStart({ query, ...(database ? { database } : {}) });
+      setSelectedQuery(query);
+      selectTab("browser");
+    });
+  return {
+    activeTab, tabs, selectTab, start, selectedOptions, setSelectedOptions, setSelectedQuery, openQuery,
+    selectedQuery: selectedQuery ?? descriptor.defaultQuery,
+    editorKey: `${start.database ?? ""}/${start.query ?? ""}`,
+  };
+}
+
 function ConnectionBrowserBody({
   id,
   baseUrl,
@@ -140,24 +172,8 @@ function ConnectionBrowserBody({
   logs: ConnectionLogsView;
   tool?: BrowserTab;
 } & BrowserPlace) {
-  // The target the browser is pointed at, so "Build profile" starts where the
-  // author left off. It is reported by the browser rather than picked here —
-  // the picker lives in the browser's navigator.
-  const [start, setStart] = useState(() => ({ ...queryStart(descriptor, within), ...offeredQuery(id) }));
-  useEffect(() => takeQuery(id), [id]);
-  const [selectedOptions, setSelectedOptions] = useState<
-    Record<string, unknown>
-  >(start.options ?? {});
-  const [selectedQuery, setSelectedQuery] = useState<string | undefined>(start.query);
-  const all = useConnectionTools(descriptor.provider);
-  const { activeTab, tabs, selectTab } = tool ? { activeTab: tool, tabs: [tool], selectTab: all.selectTab } : all;
-  const openQuery =
-    onOpenQuery ??
-    ((query: string, database: string) => {
-      setStart({ query, ...(database ? { database } : {}) });
-      setSelectedQuery(query);
-      selectTab("browser");
-    });
+  const { activeTab, tabs, selectTab, start, editorKey, selectedOptions, selectedQuery, setSelectedOptions, setSelectedQuery, openQuery } =
+    useBrowserQuery(id, descriptor, within, onOpenQuery, tool);
   return (
     <div className="flex h-full min-w-0 flex-col gap-3">
       <ConnectionToolTabs activeTab={activeTab} tabs={tabs} onSelect={selectTab} />
@@ -171,7 +187,7 @@ function ConnectionBrowserBody({
         <div hidden={activeTab !== "browser"} className={tool ? "min-h-0 flex-1" : undefined}>
           <ConnectionQueryBrowser
             // It reads its start once, so a query opened from a trace is a new editor.
-            key={`${start.database ?? ""}/${start.query ?? ""}`}
+            key={editorKey}
             // A host showing one tool gives it the whole pane.
             className={tool ? "h-full" : undefined}
             id={id}
@@ -186,7 +202,7 @@ function ConnectionBrowserBody({
                 connectionName={connectionName}
                 descriptor={descriptor}
                 selectedOptions={selectedOptions}
-                query={selectedQuery ?? descriptor.defaultQuery}
+                query={selectedQuery}
                 render={renderProfileAction}
               />
             }
