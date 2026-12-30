@@ -95,7 +95,7 @@ func (t *Tree) ReadDir(name string) ([]fs.DirEntry, error) {
 	if err := t.validatePath(name); err != nil {
 		return nil, &fs.PathError{Op: "readdir", Path: name, Err: err}
 	}
-	if len(t.children[name]) == 0 {
+	if len(t.children[name]) == 0 && t.dirErrors[name] == nil {
 		if err := t.requireDirectory(name); err != nil {
 			return nil, &fs.PathError{Op: "readdir", Path: name, Err: err}
 		}

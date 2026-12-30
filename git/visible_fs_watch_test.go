@@ -151,6 +151,14 @@ var _ = Describe("Watched visible filesystem", func() {
 		Expect(err).NotTo(HaveOccurred())
 		events := subscribe(ctx, docs)
 
+		// Let Subscribe's initial refresh of revealed files take its snapshot
+		// before writing the changes that must arrive in a single batch.
+		Eventually(func() int {
+			watcher.mu.Lock()
+			defer watcher.mu.Unlock()
+			return len(watcher.scopes)
+		}).WithTimeout(wait).Should(Equal(2))
+
 		writeFixtureFile(root, "docs/a.md", "hidden by an override\n")
 		writeFixtureFile(root, "docs/deep/b.md", "changed text\n")
 		writeFixtureFile(root, "docs/c.draft.md", "ignored but revealed\n")

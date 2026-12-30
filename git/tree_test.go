@@ -111,6 +111,54 @@ var _ = Describe("native Git tree filesystem", func() {
 		Expect(listings).To(Equal(int64(9)))
 	})
 
+	It("remembers a failed directory listing without exposing partial entries", func(ctx SpecContext) {
+		fixture := newBareRepo("partial-listing")
+		fixture.commitOn(fixtureCommit{Branch: "main", Path: "mods/a.txt", Content: "local", Message: "Add file"})
+		head := fixture.changeOn("main", "Add gitlink", "update-index", "--add", "--cacheinfo", "160000,"+fixture.Main+",mods/z")
+		cache := &git.Cache{Root: GinkgoT().TempDir()}
+		timed, timings := rpchttp.WithTimings(ctx)
+		tree, err := cache.OpenTree(timed, git.TreeOptions{Directory: fixture.Path, Revision: head})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(tree.Close)
+		for range 2 {
+			_, err = fs.ReadFile(tree, "mods/a.txt")
+			Expect(err).To(MatchError(git.ErrUnsupportedSource))
+		}
+		_, err = fs.ReadDir(tree, "mods")
+		Expect(err).To(MatchError(git.ErrUnsupportedSource))
+		listings, _ := timings.Counter("git_ls_tree", "ops")
+		Expect(listings).To(Equal(int64(1)))
+	})
+
+	DescribeTable("reads sibling directories beside a root gitlink", func(ctx SpecContext, openFirst bool) {
+		fixture := newBareRepo("root-link")
+		writeFixtureFile(fixture.work(), "local.txt", "local")
+		fixture.commitOn(fixtureCommit{Branch: "main", Path: "rules/a.xml", Content: "<Rule/>", Message: "Add rules"})
+		head := fixture.changeOn("main", "Add gitlink", "update-index", "--add", "--cacheinfo", "160000,"+fixture.Main+",link")
+		cache := &git.Cache{Root: GinkgoT().TempDir()}
+		tree, err := cache.OpenTree(ctx, git.TreeOptions{Directory: fixture.Path, Revision: head})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(tree.Close)
+		if openFirst {
+			dir, err := tree.Open("rules")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(dir.Close()).To(Succeed())
+		}
+		entries, err := fs.ReadDir(tree, "rules")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entries).To(HaveLen(1))
+		Expect(entries[0].Name()).To(Equal("a.xml"))
+		dir, err := tree.Open("rules")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(dir.Close()).To(Succeed())
+		_, err = fs.ReadDir(tree, ".")
+		Expect(err).To(MatchError(git.ErrUnsupportedSource))
+		for _, name := range []string{"local.txt", "missing"} {
+			_, err = fs.ReadFile(tree, name)
+			Expect(err).To(MatchError(git.ErrUnsupportedSource))
+		}
+	}, Entry("with Open first", true), Entry("with ReadDir first", false))
+
 	It("reports the git commands it runs to an exec observer", func(ctx SpecContext) {
 		fixture := newBareRepo("observed-tree")
 		head := fixture.commitOn(fixtureCommit{Branch: "main", Path: "rules/rule.xml", Content: "<Rule/>", Message: "Add rule"})
@@ -119,6 +167,7 @@ var _ = Describe("native Git tree filesystem", func() {
 		Expect(err).NotTo(HaveOccurred())
 		commands := make(chan string, 64)
 		release := observe.Exec(func(event observe.Event) { commands <- strings.Join(event.Args, " ") })
+		defer release()
 		_, err = fs.ReadFile(tree, "rules/rule.xml")
 		Expect(errors.Join(err, tree.Close())).To(Succeed())
 		release()
