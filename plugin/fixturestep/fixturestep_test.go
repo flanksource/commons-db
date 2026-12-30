@@ -30,6 +30,11 @@ func TestFixtureStep(t *testing.T) {
 
 type fake struct{ mode string }
 
+// numbers are outputs whose whole numbers a float64 would round.
+func numbers() map[string]any {
+	return map[string]any{"id": int64(9007199254740993), "nested": map[string]any{"at": []any{int64(1767084560123456789), 1.5}}}
+}
+
 func (f fake) Info() fixturestep.Info {
 	info := fixturestep.Info{Kind: "fake", Label: "Fake", Schema: json.RawMessage(`{"type":"object"}`), Connections: []fixturestep.ConnectionKey{{Key: "connection"}}}
 	if f.mode == "misnamed" {
@@ -54,6 +59,8 @@ func (f fake) Execute(ctx context.Context, request fixturestep.ExecuteRequest, r
 	case "slow":
 		<-ctx.Done()
 		return fixturestep.Outcome{}, ctx.Err()
+	case "numbers":
+		return fixturestep.Outcome{Status: fixturestep.StatusPassed, Outputs: numbers()}, nil
 	case "statusless":
 		return fixturestep.Outcome{}, nil
 	case "failing":
@@ -78,6 +85,9 @@ func (f fake) Execute(ctx context.Context, request fixturestep.ExecuteRequest, r
 func (f fake) Observe(_ context.Context, request fixturestep.ObserveRequest) (fixturestep.Observation, error) {
 	if f.mode == "stubborn" || f.mode == "cooperative" {
 		return fixturestep.Observation{Outputs: map[string]any{"pid": fmt.Sprint(os.Getpid())}}, nil
+	}
+	if f.mode == "numbers" {
+		return fixturestep.Observation{Outputs: numbers()}, nil
 	}
 	return fixturestep.Observation{Outputs: map[string]any{"handle": string(request.Handle)}}, nil
 }
@@ -141,7 +151,17 @@ var _ = Describe("fixture step plugins", func() {
 		Expect(err).NotTo(HaveOccurred())
 		observation, err := registry.Observe(ctx, "fake", outcome.Handle)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(observation.Outputs).To(Equal(map[string]any{"handle": `{"at":1}`}))
+		Expect(observation.Outputs).To(BeEquivalentTo(map[string]any{"handle": `{"at":1}`}))
+	})
+
+	It("keeps whole numbers past 2^53 in what a step and an observation answer", func(ctx SpecContext) {
+		registry := open("numbers")
+		outcome, err := registry.Execute(ctx, "fake", request("one"), fixturestep.Events{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Outputs).To(BeEquivalentTo(numbers()))
+		observation, err := registry.Observe(ctx, "fake", nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(observation.Outputs).To(BeEquivalentTo(numbers()))
 	})
 
 	It("answers a failed step, which is not an error", func(ctx SpecContext) {
