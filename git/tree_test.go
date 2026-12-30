@@ -2,12 +2,15 @@ package git_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing/fstest"
 
+	"github.com/flanksource/clicky/exec/observe"
 	rpchttp "github.com/flanksource/clicky/rpc/http"
 	"github.com/flanksource/commons-db/git"
 	. "github.com/onsi/ginkgo/v2"
@@ -57,6 +60,49 @@ var _ = Describe("native Git tree filesystem", func() {
 		Expect(err).To(MatchError(fs.ErrNotExist))
 		listings, _ := timings.Counter("git_ls_tree", "ops")
 		Expect(listings).To(Equal(int64(1)))
+	})
+
+	It("reads files of many directories without listing each directory", func(ctx SpecContext) {
+		fixture := newBareRepo("many-directories")
+		names := make([]string, 50)
+		for i := range names {
+			names[i] = fmt.Sprintf("rules/%02d/data.xml", i)
+			writeFixtureFile(fixture.work(), names[i], names[i])
+		}
+		head := fixture.commitOn(fixtureCommit{Branch: "main", Path: "elsewhere/d.xml", Content: "<d/>", Message: "Add rules"})
+		cache := &git.Cache{Root: GinkgoT().TempDir()}
+		timed, timings := rpchttp.WithTimings(ctx)
+		tree, err := cache.OpenTree(timed, git.TreeOptions{Directory: fixture.Path, Revision: head})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { Expect(tree.Close()).To(Succeed()) })
+		for _, name := range names {
+			body, err := fs.ReadFile(tree, name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(body)).To(Equal(name))
+		}
+		_, err = fs.Stat(tree, "rules/missing/data.xml")
+		Expect(err).To(MatchError(fs.ErrNotExist))
+		listings, _ := timings.Counter("git_ls_tree", "ops")
+		Expect(listings).To(Equal(int64(9)), "eight directories, then the whole tree once")
+	})
+
+	It("reports the git commands it runs to an exec observer", func(ctx SpecContext) {
+		fixture := newBareRepo("observed-tree")
+		head := fixture.commitOn(fixtureCommit{Branch: "main", Path: "rules/rule.xml", Content: "<Rule/>", Message: "Add rule"})
+		cache := &git.Cache{Root: GinkgoT().TempDir()}
+		tree, err := cache.OpenTree(ctx, git.TreeOptions{Directory: fixture.Path, Revision: head})
+		Expect(err).NotTo(HaveOccurred())
+		commands := make(chan string, 64)
+		release := observe.Exec(func(event observe.Event) { commands <- strings.Join(event.Args, " ") })
+		_, err = fs.ReadFile(tree, "rules/rule.xml")
+		Expect(errors.Join(err, tree.Close())).To(Succeed())
+		release()
+		close(commands)
+		var ran []string
+		for command := range commands {
+			ran = append(ran, command)
+		}
+		Expect(ran).To(ContainElements(ContainSubstring("ls-tree"), ContainSubstring("cat-file")))
 	})
 
 	It("exposes object IDs and blob sizes of listed entries", func(ctx SpecContext) {

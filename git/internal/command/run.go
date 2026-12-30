@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+
+	"github.com/flanksource/clicky/exec/observe"
 )
 
 type Options struct {
@@ -48,8 +50,9 @@ func Run(ctx context.Context, options Options) (Result, error) {
 	if options.Stderr != nil {
 		cmd.Stderr = options.Stderr
 	}
-	err := cmd.Run()
-	err = errors.Join(err, ctx.Err())
+	reported := observe.Cmd(cmd)
+	err := errors.Join(cmd.Run(), ctx.Err())
+	reported.Exited(err, stderr.String())
 	finish(err, subcommand(options.Args), cmd.ProcessState)
 	return Result{Output: stdout.Bytes(), Stderr: stderr.String(), State: cmd.ProcessState}, err
 }
