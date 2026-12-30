@@ -1,0 +1,1 @@
+{"version":3,"file":"clicky-ui-zVl0KVna.js","names":[],"sources":["../../__vite-optional-peer-dep:react-rnd:@flanksource/clicky-ui"],"sourcesContent":["export default {};\nthrow new Error(`Could not resolve \"react-rnd\" imported by \"@flanksource/clicky-ui\". Is it installed?`)"],"mappings":"AACA,MAAU,MAAM,sFAAsF"}
