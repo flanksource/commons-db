@@ -63,6 +63,18 @@ var _ = Describe("Merge (in-memory sqlite)", func() {
 		Expect(totals).To(HaveKeyWithValue("alice", 150.0))
 		Expect(totals).To(HaveKeyWithValue("bob", 30.0))
 	})
+
+	DescribeTable("loads any table and column name as data", func(table, column, sql string) {
+		merged, err := processor.Merge(context.New(), sql,
+			processor.ResultSet{Name: table, Rows: []query.Row{{"id": 1, column: "a"}, {"id": 2}}})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(merged).To(Equal([]query.Row{{"id": int64(1), "value": "a"}, {"id": int64(2), "value": nil}}))
+	},
+		Entry("a quote in a column", "t", `a" TEXT, "b`, `select id, "a"" TEXT, ""b" as value from t order by id`),
+		Entry("a dotted column", "t", "pod.name", `select id, "pod.name" as value from t order by id`),
+		Entry("a backtick and a placeholder in a column", "t", "a`?", "select id, \"a`?\" as value from t order by id"),
+		Entry("a quote and a space in a table", `my "t`, "v", `select id, v as value from "my ""t" order by id`),
+	)
 })
 
 var _ = Describe("Recon", func() {

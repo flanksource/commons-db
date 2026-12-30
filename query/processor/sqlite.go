@@ -11,11 +11,12 @@
 package processor
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 
 	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/db"
+	"github.com/flanksource/commons-db/db/sqlitetable"
 	sqlite "github.com/flanksource/commons-db/internal/gormsqlite"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/metrics"
@@ -70,10 +72,10 @@ func Merge(ctx context.Context, mergeSQL string, sets ...ResultSet) ([]query.Row
 	}
 
 	for _, set := range sets {
-		if err := createTable(gormDB, set); err != nil {
+		if err := createTable(ctx, sqlDB, set); err != nil {
 			return nil, fmt.Errorf("failed to create table %q: %w", set.Name, err)
 		}
-		if err := insertRows(gormDB, set); err != nil {
+		if err := insertRows(ctx, sqlDB, set); err != nil {
 			return nil, fmt.Errorf("failed to insert into %q: %w", set.Name, err)
 		}
 	}
@@ -87,39 +89,64 @@ func Merge(ctx context.Context, mergeSQL string, sets ...ResultSet) ([]query.Row
 	return db.ScanRows[query.Row](rows)
 }
 
-func createTable(gormDB *gorm.DB, set ResultSet) error {
+func createTable(ctx context.Context, database *sql.DB, set ResultSet) error {
 	if len(set.Rows) == 0 {
 		return fmt.Errorf("cannot infer schema from an empty result set")
 	}
 
 	types := inferColumnTypes(set.Rows)
 
-	names := make([]string, 0, len(types))
-	for name := range types {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	defs := make([]string, 0, len(names))
-	for _, name := range names {
-		defs = append(defs, fmt.Sprintf(`"%s" %s`, name, types[name]))
+	defs := make([]string, 0, len(types))
+	for _, name := range slices.Sorted(maps.Keys(types)) {
+		defs = append(defs, sqlitetable.QuoteIdentifier(name)+" "+types[name])
 	}
 
-	ddl := fmt.Sprintf(`CREATE TABLE "%s" (%s)`, set.Name, strings.Join(defs, ", "))
-	return gormDB.Exec(ddl).Error
+	_, err := database.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE %s (%s)`,
+		sqlitetable.QuoteIdentifier(set.Name), strings.Join(defs, ", ")))
+	return err
 }
 
-func insertRows(gormDB *gorm.DB, set ResultSet) error {
-	toInsert := make([]map[string]any, 0, len(set.Rows))
+// insertRows quotes the column names itself: they come from the data, and gorm reads a dot in a name
+// as a qualifier.
+func insertRows(ctx context.Context, database *sql.DB, set ResultSet) error {
+	columns := map[string]bool{}
+	for _, row := range set.Rows {
+		for name := range row {
+			columns[name] = true
+		}
+	}
+	names := slices.Sorted(maps.Keys(columns))
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = sqlitetable.QuoteIdentifier(name)
+	}
+
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	insert, err := tx.PrepareContext(ctx, fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)`, sqlitetable.QuoteIdentifier(set.Name),
+		strings.Join(quoted, ", "), strings.Join(slices.Repeat([]string{"?"}, len(names)), ", ")))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = insert.Close() }()
+
 	for _, row := range set.Rows {
 		clone := map[string]any(maps.Clone(row))
 		if err := normalizeRow(clone); err != nil {
 			return err
 		}
-		toInsert = append(toInsert, clone)
+		values := make([]any, len(names))
+		for i, name := range names {
+			values[i] = clone[name]
+		}
+		if _, err := insert.ExecContext(ctx, values...); err != nil {
+			return err
+		}
 	}
-
-	return gormDB.Table(set.Name).CreateInBatches(toInsert, 100).Error
+	return tx.Commit()
 }
 
 // inferColumnTypes samples rows to pick the widest compatible SQLite type per column.
