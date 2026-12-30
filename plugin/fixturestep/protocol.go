@@ -9,6 +9,7 @@
 package fixturestep
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -112,7 +113,7 @@ type Outcome struct {
 	// Message is why it failed, or what it did, on one line.
 	Message string `json:"message,omitempty"`
 	// Outputs are what later steps and the step's own conditions read.
-	Outputs map[string]any `json:"outputs,omitempty"`
+	Outputs Outputs `json:"outputs,omitempty"`
 	// Findings are reported on the step. They do not set its Status.
 	Findings []Finding `json:"findings,omitempty"`
 	// View is a clicky document showing the result.
@@ -143,7 +144,24 @@ type ObserveRequest struct {
 }
 
 type Observation struct {
-	Outputs map[string]any `json:"outputs"`
+	Outputs Outputs `json:"outputs"`
+}
+
+// Outputs decode a whole number as an int64, so that an id past 2^53 is kept.
+type Outputs map[string]any
+
+func (o *Outputs) UnmarshalJSON(data []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var outputs map[string]any
+	if err := decoder.Decode(&outputs); err != nil {
+		return err
+	}
+	for name, value := range outputs {
+		outputs[name] = plugin.Numbers(value)
+	}
+	*o = outputs
+	return nil
 }
 
 // Log is output of the running step.

@@ -92,8 +92,8 @@ var _ = ginkgo.Describe("the projection fixture step", func() {
 		Expect(log).To(ContainSubstring("items"))
 		for _, outcome := range []fixturestep.Outcome{preview, applied} {
 			Expect(outcome.Status).To(Equal(fixturestep.StatusPassed))
-			Expect(outcome.Outputs["totals"]).To(Equal(map[string]any{"projections": 1.0, "failed": 0.0, "sources": 2.0, "matched": 0.0,
-				"changed": 0.0, "created": 2.0, "missing": 0.0, "stale": 1.0, "warnings": 1.0}))
+			Expect(outcome.Outputs["totals"]).To(Equal(map[string]any{"projections": int64(1), "failed": int64(0), "sources": int64(2), "matched": int64(0),
+				"changed": int64(0), "created": int64(2), "missing": int64(0), "stale": int64(1), "warnings": int64(1)}))
 			Expect(outcome.View).NotTo(BeEmpty())
 			Expect(outcome.Findings).To(HaveExactElements(
 				HaveField("Message", "items: fake: two items have no name"),

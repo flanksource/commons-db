@@ -136,33 +136,11 @@ func (r *Rows) UnmarshalJSON(data []byte) error {
 	}
 	for _, row := range rows {
 		for key, value := range row {
-			row[key] = number(value)
+			row[key] = plugin.Numbers(value)
 		}
 	}
 	*r = rows
 	return nil
-}
-
-func number(value any) any {
-	switch value := value.(type) {
-	case json.Number:
-		if whole, err := value.Int64(); err == nil {
-			return whole
-		}
-		if real, err := value.Float64(); err == nil {
-			return real
-		}
-		return value.String()
-	case []any:
-		for i := range value {
-			value[i] = number(value[i])
-		}
-	case map[string]any:
-		for key := range value {
-			value[key] = number(value[key])
-		}
-	}
-	return value
 }
 
 // Table is the table named name, or an error listing those there are.
