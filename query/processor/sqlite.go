@@ -24,7 +24,6 @@ import (
 
 	"github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/db"
-	"github.com/flanksource/commons-db/db/sqlitetable"
 	sqlite "github.com/flanksource/commons-db/internal/gormsqlite"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/query/metrics"
@@ -72,11 +71,8 @@ func Merge(ctx context.Context, mergeSQL string, sets ...ResultSet) ([]query.Row
 	}
 
 	for _, set := range sets {
-		if err := createTable(ctx, sqlDB, set); err != nil {
-			return nil, fmt.Errorf("failed to create table %q: %w", set.Name, err)
-		}
-		if err := insertRows(ctx, sqlDB, set); err != nil {
-			return nil, fmt.Errorf("failed to insert into %q: %w", set.Name, err)
+		if err := loadTable(ctx, sqlDB, set); err != nil {
+			return nil, fmt.Errorf("failed to load table %q: %w", set.Name, err)
 		}
 	}
 
@@ -89,36 +85,41 @@ func Merge(ctx context.Context, mergeSQL string, sets ...ResultSet) ([]query.Row
 	return db.ScanRows[query.Row](rows)
 }
 
-func createTable(ctx context.Context, database *sql.DB, set ResultSet) error {
+// SQLite's %w doubles embedded quotes but stops at NUL.
+func quoteIdentifier(ctx context.Context, database *sql.DB, name string) (string, error) {
+	if strings.ContainsRune(name, 0) {
+		return "", fmt.Errorf("identifier contains NUL: %q", name)
+	}
+	var quoted string
+	if err := database.QueryRowContext(ctx, `SELECT printf('"%w"', ?)`, name).Scan(&quoted); err != nil {
+		return "", fmt.Errorf("quote identifier %q: %w", name, err)
+	}
+	return quoted, nil
+}
+
+func loadTable(ctx context.Context, database *sql.DB, set ResultSet) error {
 	if len(set.Rows) == 0 {
 		return fmt.Errorf("cannot infer schema from an empty result set")
 	}
 
+	table, err := quoteIdentifier(ctx, database, set.Name)
+	if err != nil {
+		return err
+	}
 	types := inferColumnTypes(set.Rows)
-
+	positions := make(map[string]int, len(types))
 	defs := make([]string, 0, len(types))
-	for _, name := range slices.Sorted(maps.Keys(types)) {
-		defs = append(defs, sqlitetable.QuoteIdentifier(name)+" "+types[name])
-	}
-
-	_, err := database.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE %s (%s)`,
-		sqlitetable.QuoteIdentifier(set.Name), strings.Join(defs, ", ")))
-	return err
-}
-
-// insertRows quotes the column names itself: they come from the data, and gorm reads a dot in a name
-// as a qualifier.
-func insertRows(ctx context.Context, database *sql.DB, set ResultSet) error {
-	columns := map[string]bool{}
-	for _, row := range set.Rows {
-		for name := range row {
-			columns[name] = true
+	for i, name := range slices.Sorted(maps.Keys(types)) {
+		column, err := quoteIdentifier(ctx, database, name)
+		if err != nil {
+			return err
 		}
+		positions[name] = i
+		defs = append(defs, column+" "+types[name])
 	}
-	names := slices.Sorted(maps.Keys(columns))
-	quoted := make([]string, len(names))
-	for i, name := range names {
-		quoted[i] = sqlitetable.QuoteIdentifier(name)
+
+	if _, err := database.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE %s (%s)`, table, strings.Join(defs, ", "))); err != nil {
+		return err
 	}
 
 	tx, err := database.BeginTx(ctx, nil)
@@ -126,21 +127,17 @@ func insertRows(ctx context.Context, database *sql.DB, set ResultSet) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	insert, err := tx.PrepareContext(ctx, fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)`, sqlitetable.QuoteIdentifier(set.Name),
-		strings.Join(quoted, ", "), strings.Join(slices.Repeat([]string{"?"}, len(names)), ", ")))
+	markers := strings.Join(slices.Repeat([]string{"?"}, len(positions)), ", ")
+	insert, err := tx.PrepareContext(ctx, fmt.Sprintf(`INSERT INTO %s VALUES (%s)`, table, markers))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = insert.Close() }()
 
 	for _, row := range set.Rows {
-		clone := map[string]any(maps.Clone(row))
-		if err := normalizeRow(clone); err != nil {
+		values, err := rowValues(row, positions)
+		if err != nil {
 			return err
-		}
-		values := make([]any, len(names))
-		for i, name := range names {
-			values[i] = clone[name]
 		}
 		if _, err := insert.ExecContext(ctx, values...); err != nil {
 			return err
@@ -220,17 +217,20 @@ func goTypeToSQLite(value any) string {
 	}
 }
 
-// normalizeRow JSON-encodes complex values (maps/slices/structs) so they store
-// cleanly as SQLite BLOB/TEXT.
-func normalizeRow(row map[string]any) error {
+func rowValues(row query.Row, positions map[string]int) ([]any, error) {
+	values := make([]any, len(positions))
 	for k, v := range row {
+		i, ok := positions[k]
+		if !ok {
+			return nil, fmt.Errorf("column %q missing from inferred schema", k)
+		}
 		nv, err := normalizeValue(v)
 		if err != nil {
-			return fmt.Errorf("column %q: %w", k, err)
+			return nil, fmt.Errorf("column %q: %w", k, err)
 		}
-		row[k] = nv
+		values[i] = nv
 	}
-	return nil
+	return values, nil
 }
 
 func normalizeValue(v any) (any, error) {

@@ -64,6 +64,15 @@ var _ = Describe("Merge (in-memory sqlite)", func() {
 		Expect(totals).To(HaveKeyWithValue("bob", 30.0))
 	})
 
+	DescribeTable("rejects identifiers SQLite would truncate", func(table, column string) {
+		_, err := processor.Merge(context.New(), "select * from t",
+			processor.ResultSet{Name: table, Rows: []query.Row{{column: "a"}}})
+		Expect(err).To(MatchError(ContainSubstring("identifier contains NUL")))
+	},
+		Entry("table", "t\x00suffix", "v"),
+		Entry("column", "t", "v\x00suffix"),
+	)
+
 	DescribeTable("loads any table and column name as data", func(table, column, sql string) {
 		merged, err := processor.Merge(context.New(), sql,
 			processor.ResultSet{Name: table, Rows: []query.Row{{"id": 1, column: "a"}, {"id": 2}}})
