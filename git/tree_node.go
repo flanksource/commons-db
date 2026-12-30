@@ -7,6 +7,11 @@ import (
 	"strings"
 )
 
+// maxDirectoryListings is how many directories are listed one git process each
+// before the whole tree is listed at once: a rules tree holds one file in each
+// of thousands of directories, and one recursive listing costs a few of them.
+const maxDirectoryListings = 8
+
 func (t *Tree) node(name string) (treeNode, error) {
 	if err := t.validatePath(name); err != nil {
 		return treeNode{}, err
@@ -21,7 +26,11 @@ func (t *Tree) node(name string) (treeNode, error) {
 	if t.complete || t.listed[parent] {
 		return treeNode{}, fs.ErrNotExist
 	}
-	if err := t.listDirectory(parent); err != nil {
+	list := func() error { return t.listDirectory(parent) }
+	if len(t.listed) >= maxDirectoryListings {
+		list = t.loadNodes
+	}
+	if err := list(); err != nil {
 		return treeNode{}, err
 	}
 	if node, found := t.nodes[name]; found {

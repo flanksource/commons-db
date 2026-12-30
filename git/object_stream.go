@@ -6,17 +6,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"time"
+
+	"github.com/flanksource/clicky/exec/observe"
+	"github.com/google/uuid"
 )
 
 type objectStream struct {
 	ctx          context.Context
 	cmd          *exec.Cmd
+	reported     observe.Command
 	input        io.WriteCloser
 	output       *bufio.Reader
 	stderr       bytes.Buffer
@@ -59,7 +62,9 @@ func openObjectStream(ctx context.Context, options command) (stream *objectStrea
 		return nil, errors.Join(err, stream.input.Close())
 	}
 	stream.output = bufio.NewReader(output)
+	stream.reported = observe.Cmd(stream.cmd)
 	if err := stream.cmd.Start(); err != nil {
+		stream.reported.Exited(err, "")
 		return nil, errors.Join(err, stream.input.Close(), output.Close())
 	}
 	return stream, nil
@@ -132,6 +137,7 @@ func (stream *objectStream) stop(cause error) error {
 	if cause != nil {
 		err = errors.Join(err, stream.ctx.Err())
 	}
+	stream.reported.Exited(err, stream.stderr.String())
 	stream.finish(err, "cat-file", stream.cmd.ProcessState)
 	if !stream.started.IsZero() {
 		stream.progress.Done, stream.progress.Err = true, errors.Join(err, stream.ctx.Err())

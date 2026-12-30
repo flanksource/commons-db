@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/flanksource/clicky/exec/observe"
 )
 
 // ErrNoIdentity marks a process whose global git config lacks user.name or
@@ -43,7 +45,9 @@ func globalConfigValue(ctx context.Context, key string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", "config", "--global", "--get", key)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	reported := observe.Cmd(cmd)
 	err := cmd.Run()
+	reported.Exited(err, stderr.String())
 	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 {
 		return "", nil
 	}
