@@ -31,10 +31,11 @@ func (t *Tree) node(name string) (treeNode, error) {
 			return treeNode{}, err
 		}
 	}
-	if err := t.dirErrors[parent]; err != nil {
+	node, found := t.nodes[name]
+	if err := t.dirErrors[parent]; err != nil && !node.IsDir() {
 		return treeNode{}, err
 	}
-	if node, found := t.nodes[name]; found {
+	if found {
 		return node, nil
 	}
 	return treeNode{}, fs.ErrNotExist
@@ -66,6 +67,7 @@ func (t *Tree) listDirectory(directory string) error {
 	}
 	if t.listed == nil {
 		t.nodes, t.children, t.listed = map[string]treeNode{}, map[string][]string{}, map[string]bool{}
+		t.dirErrors = map[string]error{}
 	}
 	for _, entry := range strings.Split(string(raw), "\x00") {
 		if entry == "" {
@@ -73,7 +75,8 @@ func (t *Tree) listDirectory(directory string) error {
 		}
 		node, err := parseTreeNode(entry)
 		if err != nil {
-			return err
+			t.dirErrors[directory] = err
+			continue
 		}
 		if path.Dir(node.path) != directory {
 			return fmt.Errorf("git tree listing of %q returned %q", directory, node.path)
