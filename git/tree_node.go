@@ -19,18 +19,19 @@ func (t *Tree) node(name string) (treeNode, error) {
 	if name == "." {
 		return treeNode{path: ".", mode: fs.ModeDir | 0o555, sized: true}, nil
 	}
-	if node, found := t.nodes[name]; found {
-		return node, nil
-	}
 	parent := path.Dir(name)
-	if t.complete || t.listed[parent] {
-		return treeNode{}, fs.ErrNotExist
+	if !t.complete && !t.listed[parent] {
+		var err error
+		if len(t.listed) >= maxDirectoryListings {
+			err = t.loadNodes()
+		} else {
+			err = t.listDirectory(parent)
+		}
+		if err != nil {
+			return treeNode{}, err
+		}
 	}
-	list := func() error { return t.listDirectory(parent) }
-	if len(t.listed) >= maxDirectoryListings {
-		list = t.loadNodes
-	}
-	if err := list(); err != nil {
+	if err := t.dirErrors[parent]; err != nil {
 		return treeNode{}, err
 	}
 	if node, found := t.nodes[name]; found {
@@ -128,7 +129,7 @@ func parseTreeNode(entry string) (treeNode, error) {
 		return node, nil
 	}
 	if fields[1] != "blob" {
-		return treeNode{}, fmt.Errorf("%w: Git tree blob entry %q", ErrUnsupportedSource, entry)
+		return node, fmt.Errorf("%w: Git tree blob entry %q", ErrUnsupportedSource, entry)
 	}
 	switch fields[0] {
 	case "100644":

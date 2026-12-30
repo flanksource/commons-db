@@ -30,7 +30,7 @@ require (
 	github.com/exaring/otelpgx v0.11.1
 	github.com/extism/go-sdk v1.7.1
 	github.com/fergusstrange/embedded-postgres v1.34.0
-	github.com/flanksource/clicky v1.21.139
+	github.com/flanksource/clicky v1.21.143-0.20261230204655-d5644d7146dc
 	github.com/flanksource/commons v1.67.3
 	github.com/flanksource/commons-db/plugin v0.1.184
 	github.com/flanksource/deps v1.0.53

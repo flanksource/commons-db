@@ -39,6 +39,17 @@ var _ = Describe("a checkout that names only a worktree", func() {
 		return result
 	}
 
+	It("uses the process directory when Prepare is called without Resolve", func() {
+		GinkgoT().Chdir(source)
+		result, err := Prepare(ctx, &Setup{Checkout: &Checkout{Worktree: &Worktree{Mode: WorktreeNew}}})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(result.Cleanup)
+		Expect(result.Workspace).NotTo(BeNil())
+		Expect(result.Workspace.Source).To(Equal(source))
+		Expect(result.Cwd).NotTo(Equal(source))
+		Expect(result.Cwd).To(BeADirectory())
+	})
+
 	It("creates the worktree from the setup's directory", func() {
 		result := prepare(Checkout{Worktree: &Worktree{Mode: WorktreeNew}})
 

@@ -49,12 +49,17 @@ func (t *Tree) loadNodes() error {
 	}
 	nodes := map[string]treeNode{".": {path: ".", mode: fs.ModeDir | 0o555, sized: true}}
 	children := map[string][]string{}
+	dirErrors := map[string]error{}
 	for _, entry := range strings.Split(string(raw), "\x00") {
 		if entry == "" {
 			continue
 		}
 		node, err := parseTreeNode(entry)
 		if err != nil {
+			if node.path != "" {
+				dirErrors[path.Dir(node.path)] = err
+				continue
+			}
 			return err
 		}
 		for node.path != "." {
@@ -69,6 +74,7 @@ func (t *Tree) loadNodes() error {
 	}
 	sortChildren(children)
 	t.nodes, t.children = nodes, children
+	t.dirErrors = dirErrors
 	t.complete = true
 	return nil
 }
@@ -93,6 +99,9 @@ func (t *Tree) ReadDir(name string) ([]fs.DirEntry, error) {
 		if err := t.requireDirectory(name); err != nil {
 			return nil, &fs.PathError{Op: "readdir", Path: name, Err: err}
 		}
+	}
+	if err := t.dirErrors[name]; err != nil {
+		return nil, &fs.PathError{Op: "readdir", Path: name, Err: err}
 	}
 	entries := make([]fs.DirEntry, len(t.children[name]))
 	for index, child := range t.children[name] {
