@@ -225,21 +225,34 @@ func (s Setup) ToExec() *Exec {
 	}
 }
 
-func (c *Checkout) toGitConnection(cwd string) *connection.GitConnection {
+// IsLocal reports whether the checkout uses a local repository as its source.
+func (c *Checkout) IsLocal() bool {
+	return c.effectiveMode() == CheckoutLocal
+}
+
+// Relocates reports whether setup selects a checkout, including a local one.
+func (c *Checkout) Relocates() bool {
+	return c.effectiveMode() != CheckoutNone
+}
+
+func (c *Checkout) effectiveMode() CheckoutMode {
 	if c == nil {
-		return nil
+		return CheckoutNone
 	}
-	mode := c.Mode
-	if mode == "" {
-		switch {
-		case c.URL != "" || c.Connection != "":
-			mode = CheckoutRemote
-		case c.Path != "" || c.Worktree.toGitWorktree() != nil:
-			mode = CheckoutLocal
-		default:
-			mode = CheckoutNone
-		}
+	switch {
+	case c.Mode != "":
+		return c.Mode
+	case c.URL != "" || c.Connection != "":
+		return CheckoutRemote
+	case c.Path != "" || c.Worktree.toGitWorktree() != nil:
+		return CheckoutLocal
+	default:
+		return CheckoutNone
 	}
+}
+
+func (c *Checkout) toGitConnection(cwd string) *connection.GitConnection {
+	mode := c.effectiveMode()
 	if mode == CheckoutNone {
 		return nil
 	}
