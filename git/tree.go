@@ -31,19 +31,20 @@ type TreeInfo struct {
 
 // Tree is a read-only filesystem over one immutable Git commit.
 type Tree struct {
-	ctx      context.Context
-	info     TreeInfo
-	dir      string
-	env      []string
-	cleanup  func() error
-	release  func()
-	mu       sync.Mutex
-	closed   bool
-	complete bool
-	stream   *objectStream
-	nodes    map[string]treeNode
-	children map[string][]string
-	listed   map[string]bool
+	ctx       context.Context
+	info      TreeInfo
+	dir       string
+	env       []string
+	cleanup   func() error
+	release   func()
+	mu        sync.Mutex
+	closed    bool
+	complete  bool
+	stream    *objectStream
+	nodes     map[string]treeNode
+	children  map[string][]string
+	listed    map[string]bool
+	dirErrors map[string]error
 }
 
 // OpenTree captures the revision without writing source files or leasing a

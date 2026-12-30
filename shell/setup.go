@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -267,10 +268,7 @@ func (c *Checkout) toGitConnection(cwd string) *connection.GitConnection {
 	case CheckoutRemote:
 		git.URL = c.URL
 	case CheckoutLocal:
-		git.Path = c.Path
-		if git.Path == "" {
-			git.Path = cwd
-		}
+		git.Path = cmp.Or(c.Path, cwd, ".")
 	}
 
 	if c.Worktree != nil {

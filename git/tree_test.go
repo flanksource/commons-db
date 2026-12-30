@@ -86,6 +86,31 @@ var _ = Describe("native Git tree filesystem", func() {
 		Expect(listings).To(Equal(int64(9)), "eight directories, then the whole tree once")
 	})
 
+	It("keeps gitlink errors local after switching to recursive listings", func(ctx SpecContext) {
+		fixture := newBareRepo("gitlink-listing")
+		for i := range 12 {
+			writeFixtureFile(fixture.work(), fmt.Sprintf("rules/%02d/data.xml", i), "<Rule/>")
+		}
+		fixture.commitOn(fixtureCommit{Branch: "main", Path: "vendor/file", Content: "local", Message: "Add files"})
+		head := fixture.changeOn("main", "Add gitlink", "update-index", "--add", "--cacheinfo", "160000,"+fixture.Main+",vendor/link")
+		cache := &git.Cache{Root: GinkgoT().TempDir()}
+		timed, timings := rpchttp.WithTimings(ctx)
+		tree, err := cache.OpenTree(timed, git.TreeOptions{Directory: fixture.Path, Revision: head})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(tree.Close)
+		for i := range 12 {
+			body, err := fs.ReadFile(tree, fmt.Sprintf("rules/%02d/data.xml", i))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(body)).To(Equal("<Rule/>"))
+		}
+		_, err = fs.ReadDir(tree, "vendor")
+		Expect(err).To(MatchError(git.ErrUnsupportedSource))
+		_, err = fs.ReadFile(tree, "vendor/file")
+		Expect(err).To(MatchError(git.ErrUnsupportedSource))
+		listings, _ := timings.Counter("git_ls_tree", "ops")
+		Expect(listings).To(Equal(int64(9)))
+	})
+
 	It("reports the git commands it runs to an exec observer", func(ctx SpecContext) {
 		fixture := newBareRepo("observed-tree")
 		head := fixture.commitOn(fixtureCommit{Branch: "main", Path: "rules/rule.xml", Content: "<Rule/>", Message: "Add rule"})
