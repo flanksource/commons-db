@@ -77,6 +77,14 @@ type EnvVarSource struct {
 	// connection plugin answers: connection://[<namespace or plugin type>/]<name>.
 	// +kubebuilder:validation:Pattern=`^connection://`
 	Connection *string `json:"connection,omitempty" yaml:"connection,omitempty" protobuf:"bytes,7,opt,name=connection"`
+	// GitCredential is the password that git's credential helpers have for a
+	// host: git-credential://<host>[/<path>][?username=<username>].
+	// +kubebuilder:validation:Pattern=`^git-credential://`
+	GitCredential *string `json:"gitCredential,omitempty" yaml:"gitCredential,omitempty" protobuf:"bytes,8,opt,name=gitCredential"`
+	// Keychain is an item of the operating system's keychain:
+	// keychain://<service>/<account>.
+	// +kubebuilder:validation:Pattern=`^keychain://`
+	Keychain *string `json:"keychain,omitempty" yaml:"keychain,omitempty" protobuf:"bytes,9,opt,name=keychain"`
 }
 
 // OnePasswordScheme prefixes a 1Password secret reference (op://vault/item/field).
@@ -89,7 +97,9 @@ func (e EnvVarSource) IsEmpty() bool {
 		(e.SecretKeyRef == nil || e.SecretKeyRef.IsEmpty()) &&
 		(e.OnePassword == nil || *e.OnePassword == "") &&
 		e.OIDC == nil &&
-		(e.Connection == nil || *e.Connection == "")
+		(e.Connection == nil || *e.Connection == "") &&
+		(e.GitCredential == nil || *e.GitCredential == "") &&
+		(e.Keychain == nil || *e.Keychain == "")
 }
 
 func (e EnvVarSource) String() string {
@@ -113,6 +123,18 @@ func (e EnvVarSource) String() string {
 	}
 	if e.Connection != nil && *e.Connection != "" {
 		return connectionString(*e.Connection)
+	}
+	if e.GitCredential != nil && *e.GitCredential != "" {
+		if _, err := ParseGitCredentialReference(*e.GitCredential); err != nil {
+			return GitCredentialScheme
+		}
+		return *e.GitCredential
+	}
+	if e.Keychain != nil && *e.Keychain != "" {
+		if _, err := ParseKeychainReference(*e.Keychain); err != nil {
+			return KeychainScheme
+		}
+		return *e.Keychain
 	}
 	return ""
 }
@@ -196,6 +218,16 @@ func (e EnvVar) Value() (driver.Value, error) {
 	}
 	if e.ValueFrom.Connection != nil && *e.ValueFrom.Connection != "" {
 		if err := ValidateConnectionReference(*e.ValueFrom.Connection); err != nil {
+			return nil, err
+		}
+	}
+	if e.ValueFrom.GitCredential != nil && *e.ValueFrom.GitCredential != "" {
+		if _, err := ParseGitCredentialReference(*e.ValueFrom.GitCredential); err != nil {
+			return nil, err
+		}
+	}
+	if e.ValueFrom.Keychain != nil && *e.ValueFrom.Keychain != "" {
+		if _, err := ParseKeychainReference(*e.ValueFrom.Keychain); err != nil {
 			return nil, err
 		}
 	}
@@ -285,20 +317,12 @@ func (e *EnvVar) Scan(value any) error {
 			return nil
 		}
 
-		if strings.HasPrefix(v, OIDCScheme) {
-			source, err := parseOIDCSource(v)
-			if err != nil {
-				return err
-			}
-			*e = EnvVar{ValueFrom: &EnvVarSource{OIDC: source}}
-			return nil
+		source, err := scanAccessReference(v)
+		if err != nil {
+			return err
 		}
-
-		if strings.HasPrefix(v, ConnectionScheme) {
-			if err := ValidateConnectionReference(v); err != nil {
-				return err
-			}
-			*e = EnvVar{ValueFrom: &EnvVarSource{Connection: &v}}
+		if source != nil {
+			*e = EnvVar{ValueFrom: source}
 			return nil
 		}
 
@@ -309,6 +333,33 @@ func (e *EnvVar) Scan(value any) error {
 	default:
 		return fmt.Errorf("invalid value type: %T", value)
 	}
+}
+
+// scanAccessReference reads a reference to a credential that the process gets by
+// who it is, or nil for anything else.
+func scanAccessReference(v string) (*EnvVarSource, error) {
+	var err error
+	switch {
+	case strings.HasPrefix(v, OIDCScheme):
+		source, err := parseOIDCSource(v)
+		if err != nil {
+			return nil, err
+		}
+		return &EnvVarSource{OIDC: source}, nil
+	case strings.HasPrefix(v, ConnectionScheme):
+		if err = ValidateConnectionReference(v); err == nil {
+			return &EnvVarSource{Connection: &v}, nil
+		}
+	case strings.HasPrefix(v, GitCredentialScheme):
+		if _, err = ParseGitCredentialReference(v); err == nil {
+			return &EnvVarSource{GitCredential: &v}, nil
+		}
+	case strings.HasPrefix(v, KeychainScheme):
+		if _, err = ParseKeychainReference(v); err == nil {
+			return &EnvVarSource{Keychain: &v}, nil
+		}
+	}
+	return nil, err
 }
 
 // +kubebuilder:object:generate=true

@@ -29,6 +29,8 @@ func GetEnvValueFromCache(ctx Context, input types.EnvVar, namespace string) (va
 		timeout = oidcTimeout(ctx)
 	} else if input.ValueFrom != nil && !lo.IsEmpty(input.ValueFrom.Connection) {
 		timeout = connectionTimeout(ctx)
+	} else if input.ValueFrom != nil && (!lo.IsEmpty(input.ValueFrom.GitCredential) || !lo.IsEmpty(input.ValueFrom.Keychain)) {
+		timeout = hostCredentialTimeout(ctx)
 	}
 	ctx, cancel := ctx.WithTimeout(timeout)
 	defer cancel()
@@ -61,6 +63,12 @@ func GetEnvValueFromCache(ctx Context, input types.EnvVar, namespace string) (va
 	} else if !lo.IsEmpty(input.ValueFrom.Connection) {
 		source = input.ValueFrom.String()
 		value, err = GetConnectionCredentialFromCache(ctx, *input.ValueFrom.Connection)
+	} else if !lo.IsEmpty(input.ValueFrom.GitCredential) {
+		source = input.ValueFrom.String()
+		value, err = GetGitCredentialFromCache(ctx, *input.ValueFrom.GitCredential)
+	} else if !lo.IsEmpty(input.ValueFrom.Keychain) {
+		source = input.ValueFrom.String()
+		value, err = GetKeychainValueFromCache(ctx, *input.ValueFrom.Keychain)
 	}
 
 	if err != nil {

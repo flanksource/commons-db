@@ -8,6 +8,7 @@ import (
 	"github.com/flanksource/commons-db/k8s/light"
 	"github.com/flanksource/commons-db/kubernetes"
 	"github.com/flanksource/commons-db/models"
+	"github.com/flanksource/commons-db/types"
 )
 
 // onePassword is nil: only a context's OnePasswordReader reads 1Password.
@@ -15,6 +16,14 @@ var onePassword onePasswordClient
 
 func runOnePasswordCommand(Context, string, ...string) ([]byte, error) {
 	return nil, fmt.Errorf("read 1password without a reader: %w: attach one with WithOnePasswordReader", ErrWebAssembly)
+}
+
+func fillGitCredential(Context, types.GitCredentialReference) ([]byte, error) {
+	return nil, fmt.Errorf("run git: %w", ErrWebAssembly)
+}
+
+func readKeychain(types.KeychainReference) (string, error) {
+	return "", fmt.Errorf("read a keychain: %w", ErrWebAssembly)
 }
 
 func (k Context) wrapKubernetes(wrapped Context) Context {

@@ -97,6 +97,25 @@ var _ = Describe("a connection policy", func() {
 		Expect(layers.find("billing").Connection.Password).To(Equal(body["password"]))
 	})
 
+	DescribeTable("accepts a credential of this host only where it is a source", func(reference, source string) {
+		inPassword := map[string]any{"name": "billing", "type": models.ConnectionTypePostgres, "url": "postgres://db", "password": reference}
+		inProperty := map[string]any{"name": "billing", "type": models.ConnectionTypePostgres, "url": "postgres://db", "properties": map[string]any{"token": reference}}
+		for _, body := range []map[string]any{inPassword, inProperty} {
+			_, err := service.Create(context.Background(), body)
+			expectStatus(err, http.StatusBadRequest, "literal_secret")
+			Expect(err).To(MatchError(ContainSubstring("a " + source + " reference")))
+		}
+
+		policy := sqlPolicy
+		policy.SecretSources = []string{source}
+		_, err := newStoreService(newAppStoreProvider(layers, nil), policy).Create(context.Background(), inPassword)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(layers.find("billing").Connection.Password).To(Equal(reference))
+	},
+		Entry("git credential helper", "git-credential://github.com", SourceGitCredential),
+		Entry("keychain", "keychain://gh:github.com/ci", SourceKeychain),
+	)
+
 	It("lists, looks up and dashboards only the allowed types", func() {
 		listed, err := service.List(ListOptions{})
 		Expect(err).NotTo(HaveOccurred())
