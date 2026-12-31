@@ -16,10 +16,10 @@
     "@astrojs/starlight": "0.42.1",
     "@flanksource/facet": "0.1.88",
     "@flanksource/icons": "^1.0.66",
-    "astro": "7.3.3",
+    "astro": "7.5.5",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "sharp": "0.35.4"
+    "sharp": "0.35.6"
   },
   "devDependencies": {
     "@flanksource/facet-cli": "0.1.88",
