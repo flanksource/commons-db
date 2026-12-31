@@ -38,7 +38,7 @@ type indexScratch struct {
 }
 
 func (s indexScratch) run(ctx context.Context, stdin []byte, args ...string) (string, error) {
-	env := append(baseEnv(configPair{"core.fileMode", strconv.FormatBool(s.trustFileMode)}), "GIT_INDEX_FILE="+s.index)
+	env := append(baseEnv(configPair{"core.fileMode", strconv.FormatBool(s.trustFileMode)}, configPair{"core.ignoreCase", "false"}), "GIT_INDEX_FILE="+s.index)
 	prefix := []string{"--git-dir=" + s.mirror, "--work-tree=" + s.tree, "--literal-pathspecs"}
 	return run(ctx, command{dir: s.tree, env: env, stdin: stdin, args: append(prefix, args...)})
 }
@@ -97,8 +97,12 @@ func commitInIndex(ctx context.Context, target indexTarget, base string, request
 }
 
 // stage applies files in order to the scratch work tree, then updates the
-// index with every touched path: a present file is added, an absent one
-// removed. Deleting a file neither written earlier nor in the base fails.
+// index with every touched path: an absent file is removed, then a present one
+// added. Deleting a file neither written earlier nor in the base fails.
+//
+// A removal names its index entry and touches the work tree only for a file
+// written here: on a disk that ignores case, a path the base holds in another
+// case is the file just written.
 func (s indexScratch) stage(ctx context.Context, files []FileChange) error {
 	var paths, inBase []string
 	present := map[string]bool{}
@@ -127,6 +131,7 @@ func (s indexScratch) stage(ctx context.Context, files []FileChange) error {
 		}
 		if !seen {
 			inBase = append(inBase, path)
+			continue
 		}
 		if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("delete %s: %w", file.Path, err)
@@ -135,7 +140,25 @@ func (s indexScratch) stage(ctx context.Context, files []FileChange) error {
 	if err := s.requireEntries(ctx, inBase); err != nil {
 		return err
 	}
-	_, err := s.run(ctx, []byte(strings.Join(paths, "\x00")+"\x00"), "update-index", "--add", "--remove", "-z", "--stdin")
+	removed, added := []string{}, []string{}
+	for _, path := range paths {
+		if present[path] {
+			added = append(added, path)
+		} else {
+			removed = append(removed, path)
+		}
+	}
+	if err := s.updateIndex(ctx, "--force-remove", removed); err != nil {
+		return err
+	}
+	return s.updateIndex(ctx, "--add", added)
+}
+
+func (s indexScratch) updateIndex(ctx context.Context, mode string, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	_, err := s.run(ctx, []byte(strings.Join(paths, "\x00")+"\x00"), "update-index", mode, "-z", "--stdin")
 	return err
 }
 
