@@ -11,7 +11,7 @@ require (
 	github.com/flanksource/clicky v1.21.143-0.20261230204655-d5644d7146dc
 	github.com/flanksource/clicky/valkey v1.21.101
 	github.com/flanksource/commons v1.67.3
-	github.com/flanksource/commons-db v0.1.186
+	github.com/flanksource/commons-db v0.1.187
 	github.com/gofrs/flock v0.13.0
 	github.com/google/uuid v1.6.1-0.20241114170450-2d3c2a9cc518
 	github.com/klauspost/compress v1.21.0
@@ -99,7 +99,7 @@ require (
 	github.com/exaring/otelpgx v0.11.1 // indirect
 	github.com/extism/go-sdk v1.7.1 // indirect
 	github.com/fergusstrange/embedded-postgres v1.34.0 // indirect
-	github.com/flanksource/commons-db/plugin v0.1.186 // indirect
+	github.com/flanksource/commons-db/plugin v0.1.187 // indirect
 	github.com/flanksource/gomplate/v4 v4.0.15 // indirect
 	github.com/flanksource/is-healthy v1.0.93 // indirect
 	github.com/flanksource/sqlglot-go v1.7.15 // indirect

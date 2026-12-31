@@ -32,7 +32,7 @@ require (
 	github.com/fergusstrange/embedded-postgres v1.34.0
 	github.com/flanksource/clicky v1.21.143-0.20261230204655-d5644d7146dc
 	github.com/flanksource/commons v1.67.3
-	github.com/flanksource/commons-db/plugin v0.1.186
+	github.com/flanksource/commons-db/plugin v0.1.187
 	github.com/flanksource/deps v1.0.53
 	github.com/flanksource/deps/start v1.0.53
 	github.com/flanksource/gomplate/v4 v4.0.15
