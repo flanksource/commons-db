@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/goccy/go-yaml"
 	"github.com/golang-jwt/jwt/v5"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -135,6 +135,8 @@ var _ = Describe("webhook authentication", func() {
 		Entry("two", webhookauth.Auth{Basic: basic.Basic, Github: github.Github}, "exactly one of"),
 		Entry("a tolerance that is not a duration", webhookauth.Auth{SVIX: &webhookauth.SVIX{TimestampTolerance: "soon"}}, "verifyTimestamp"),
 		Entry("a jwksUri that is not a URL", webhookauth.Auth{JWT: &webhookauth.JWT{JWKSURI: "keys"}}, "jwksUri"),
+		Entry("a jwt from any issuer", webhookauth.Auth{JWT: &webhookauth.JWT{JWKSURI: "https://id.example.com/keys", Audience: "deploys"}}, "jwt.issuer"),
+		Entry("a jwt for any audience", webhookauth.Auth{JWT: &webhookauth.JWT{JWKSURI: "https://id.example.com/keys", Issuer: "https://id.example.com"}}, "jwt.audience"),
 	)
 
 	Describe("jwt", func() {
@@ -154,16 +156,32 @@ var _ = Describe("webhook authentication", func() {
 				_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: private.Public(), KeyID: kid, Algorithm: "ES256", Use: "sig"}}})
 			}))
 			DeferCleanup(server.Close)
-			auth = webhookauth.Auth{JWT: &webhookauth.JWT{JWKSURI: server.URL}}
+			auth = webhookauth.Auth{JWT: &webhookauth.JWT{JWKSURI: server.URL, Issuer: "https://id.example.com", Audience: "deploys"}}
 		})
-		token := func(method jwt.SigningMethod, signing any, id string, expires time.Time) map[string]string {
+		claim := func(method jwt.SigningMethod, signing any, id string, claims jwt.RegisteredClaims) map[string]string {
 			GinkgoHelper()
-			unsigned := jwt.NewWithClaims(method, jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(expires)})
+			unsigned := jwt.NewWithClaims(method, claims)
 			unsigned.Header["kid"] = id
 			text, err := unsigned.SignedString(signing)
 			Expect(err).NotTo(HaveOccurred())
 			return map[string]string{"Authorization": "Bearer " + text}
 		}
+		token := func(method jwt.SigningMethod, signing any, id string, expires time.Time) map[string]string {
+			GinkgoHelper()
+			return claim(method, signing, id, jwt.RegisteredClaims{
+				Issuer: "https://id.example.com", Audience: jwt.ClaimStrings{"other", "deploys"}, ExpiresAt: jwt.NewNumericDate(expires),
+			})
+		}
+
+		DescribeTable("refuses a token of a published key", func(claims jwt.RegisteredClaims) {
+			_, err := verify(auth, post(claim(jwt.SigningMethodES256, private, "one", claims)))
+			Expect(err).To(MatchError(webhookauth.ErrUnauthorized))
+		},
+			Entry("for another audience", jwt.RegisteredClaims{Issuer: "https://id.example.com", Audience: jwt.ClaimStrings{"other"}, ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))}),
+			Entry("from another issuer", jwt.RegisteredClaims{Issuer: "https://other.example.com", Audience: jwt.ClaimStrings{"deploys"}, ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))}),
+			Entry("that names neither", jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))}),
+			Entry("that never expires", jwt.RegisteredClaims{Issuer: "https://id.example.com", Audience: jwt.ClaimStrings{"deploys"}}),
+		)
 
 		It("accepts tokens of a published key, fetching the keys once", func() {
 			verifier, err := webhookauth.New(auth, webhookauth.Options{Resolve: resolve})
@@ -198,9 +216,12 @@ var _ = Describe("webhook authentication", func() {
 		})
 	})
 
-	It("reads the YAML shape of a Mission Control playbook", func() {
+	DescribeTable("reads the shape of a Mission Control playbook", func(decode func([]byte, any) error, text string) {
 		var auth webhookauth.Auth
-		Expect(json.NewDecoder(io.LimitReader(strings.NewReader(`{"svix":{"secret":{"value":"s"},"verifyTimestamp":"5m"}}`), 1<<10)).Decode(&auth)).To(Succeed())
+		Expect(decode([]byte(text), &auth)).To(Succeed())
 		Expect(auth).To(Equal(webhookauth.Auth{SVIX: &webhookauth.SVIX{Secret: secret("s"), TimestampTolerance: "5m"}}))
-	})
+	},
+		Entry("from YAML", yaml.Unmarshal, "svix:\n  secret:\n    value: s\n  verifyTimestamp: 5m\n"),
+		Entry("from JSON", json.Unmarshal, `{"svix":{"secret":{"value":"s"},"verifyTimestamp":"5m"}}`),
+	)
 })
