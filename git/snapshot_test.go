@@ -108,6 +108,26 @@ var _ = Describe("monthly snapshot refs", func() {
 		Expect(gitFixture(mirror, "rev-parse", sha+"^{tree}")).To(Equal(gitFixture(mirror, "rev-parse", donor.Main+"^{tree}")))
 	})
 
+	It("renames a file by letter case alone, whichever case the disk and the mirror ignore", func(ctx SpecContext) {
+		donor, _, remote := organizationFixtures()
+		repo := newRepository(remote.URL(donor), git.Auth{Username: remote.User, Password: remote.Password})
+		cache := &git.Cache{Root: fixtureTempDir()}
+		base, err := cache.Snapshot(ctx, git.SnapshotOptions{Repository: repo, Base: donor.Main, Namespace: "oipa",
+			Files: []git.FileChange{{Path: "rules/tr/Notify/XMLDATA.xml", Content: []byte("before")}}})
+		Expect(err).NotTo(HaveOccurred())
+		mirror := mirrorOf(cache, repo)
+		gitFixture(mirror, "config", "core.ignorecase", "true")
+
+		sha, err := cache.Snapshot(ctx, git.SnapshotOptions{Repository: repo, Base: base, Namespace: "oipa", Files: []git.FileChange{
+			{Path: "rules/tr/Notify/XMLData.xml", Content: []byte("after")},
+			{Path: "rules/tr/Notify/XMLDATA.xml", Delete: true},
+		}})
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gitFixture(mirror, "ls-tree", "-r", "--name-only", sha, "--", "rules/tr/")).To(Equal("rules/tr/Notify/XMLData.xml"))
+		Expect(gitFixture(mirror, "show", sha+":rules/tr/Notify/XMLData.xml")).To(Equal("after"))
+	})
+
 	It("snapshots folder and file changes with a relative cache root", func(ctx SpecContext) {
 		donor, _, remote := organizationFixtures()
 		repo := newRepository(remote.URL(donor), git.Auth{Username: remote.User, Password: remote.Password})
