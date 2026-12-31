@@ -25,7 +25,7 @@ const (
 var inherited = []string{
 	"PATH", "HOME", "USER", "TMPDIR", "KUBECONFIG", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT",
 	"AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
-	"CONNECTION_PLUGINS_DIR", "DATASOURCE_PLUGINS_DIR", "FIXTURE_PLUGINS_DIR",
+	"CONNECTION_PLUGINS_DIR", "DATASOURCE_PLUGINS_DIR", "FIXTURE_PLUGINS_DIR", "EVENT_PLUGINS_DIR",
 }
 
 // MethodInitialize is every protocol's handshake: InitializeRequest → an
@@ -51,7 +51,8 @@ type ClientOptions struct {
 	Host string
 	// Idle is how long an unused plugin keeps running; 0 is five minutes.
 	Idle time.Duration
-	// Timeout bounds each request; 0 is one minute.
+	// Timeout bounds each request; 0 is one minute. One whose params have an
+	// Unbounded method answering true ends only with its caller's context.
 	Timeout time.Duration
 	// Start bounds the handshake, also when a call starts the plugin; 0 is one
 	// minute.
@@ -175,8 +176,11 @@ func (c *Client) Start(ctx context.Context) error {
 
 // Call asks the plugin and decodes its answer into result, which may be nil.
 func (c *Client) Call(ctx context.Context, method string, params, result any) error {
-	ctx, cancel := context.WithTimeout(ctx, c.options.Timeout)
-	defer cancel()
+	if request, ok := params.(interface{ Unbounded() bool }); !ok || !request.Unbounded() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.options.Timeout)
+		defer cancel()
+	}
 	// answer is the call's own, which may outlive this one: see run.
 	var answer json.RawMessage
 	var id string
