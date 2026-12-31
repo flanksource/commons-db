@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/flanksource/clicky/jsonrpc"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -19,7 +20,11 @@ import (
 
 func TestEventSource(t *testing.T) {
 	if len(os.Args) > 2 && os.Args[len(os.Args)-2] == "events" {
-		if err := eventsource.Serve(context.Background(), fake{mode: os.Args[len(os.Args)-1]}); err != nil {
+		serve := func(mode string) error { return eventsource.Serve(context.Background(), fake{mode: mode}) }
+		if os.Args[len(os.Args)-1] == "malformed" {
+			serve = func(string) error { return plugin.Serve(context.Background(), malformed) }
+		}
+		if err := serve(os.Args[len(os.Args)-1]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -27,6 +32,28 @@ func TestEventSource(t *testing.T) {
 	}
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Event source plugins")
+}
+
+// malformed is a plugin made without this package, whose event has a time that
+// is not one.
+func malformed(notify plugin.Notify) jsonrpc.Handler {
+	return func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+		if method == plugin.MethodInitialize {
+			info := fake{}.Info()
+			info.Protocol = eventsource.Protocol
+			return info, nil
+		}
+		var request eventsource.SubscribeRequest
+		if err := json.Unmarshal(params, &request); err != nil {
+			return nil, err
+		}
+		event := map[string]any{"id": "1", "time": "yesterday", "data": 1}
+		if err := notify(eventsource.NotifyReceived, map[string]any{"runId": request.RunID, "event": event}); err != nil {
+			return nil, err
+		}
+		<-ctx.Done()
+		return nil, errors.Join(ctx.Err(), notify(plugin.NotifyCompleted, request.RunID))
+	}
 }
 
 type fake struct{ mode string }
@@ -47,6 +74,9 @@ func (f fake) Subscribe(ctx context.Context, request eventsource.SubscribeReques
 		if _, err := fmt.Sscan(request.Cursor, &after); err != nil {
 			return err
 		}
+	}
+	if f.mode == "dies" {
+		time.AfterFunc(200*time.Millisecond, func() { os.Exit(7) })
 	}
 	for i := after + 1; i <= 3; i++ {
 		id := fmt.Sprint(i)
@@ -73,7 +103,7 @@ func (f fake) Subscribe(ctx context.Context, request eventsource.SubscribeReques
 func open(mode string, options eventsource.Options) *eventsource.Registry {
 	GinkgoHelper()
 	dir := GinkgoT().TempDir()
-	script := fmt.Sprintf("#!/bin/sh\nexec '%s' -test.run='^TestEventSource$' events %s\n", os.Args[0], mode)
+	script := fmt.Sprintf("#!/bin/sh\necho started >> \"$0.starts\"\nexec '%s' -test.run='^TestEventSource$' events %s\n", os.Args[0], mode)
 	Expect(os.WriteFile(filepath.Join(dir, "event-fake"), []byte(script), 0o700)).To(Succeed())
 	options.Host, options.Binaries = "test", eventsource.Family(nil).Discover(plugin.SearchPath{Dirs: dir})
 	registry := eventsource.Open(options)
@@ -150,6 +180,19 @@ var _ = Describe("event source plugins", func() {
 		Expect(err).To(MatchError(full))
 	}, SpecTimeout(10*time.Second))
 
+	It("stops storing an event when its plugin dies, and does not start it again to acknowledge", func(ctx SpecContext) {
+		registry := open("dies", eventsource.Options{})
+		err := registry.Subscribe(ctx, "fake", request, func(ctx context.Context, _ eventsource.Event) error {
+			<-ctx.Done()
+			return nil
+		})
+		Expect(err).To(MatchError(ContainSubstring("event-fake")))
+		Expect(err).NotTo(MatchError(context.Canceled))
+		starts, err := os.ReadFile(registry.Binaries()[0].Path + ".starts")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(starts)).To(Equal("started\n"))
+	}, SpecTimeout(10*time.Second))
+
 	DescribeTable("reports as an error", func(ctx SpecContext, mode, message string) {
 		err := open(mode, eventsource.Options{}).Subscribe(ctx, "fake", request, func(context.Context, eventsource.Event) error { return nil })
 		Expect(err).To(MatchError(ContainSubstring(message)))
@@ -158,6 +201,7 @@ var _ = Describe("event source plugins", func() {
 		Entry("a subscription that ends by itself", "ends", "ended its subscription", SpecTimeout(10*time.Second)),
 		Entry("a subscription that fails", "fails", "queue was deleted", SpecTimeout(10*time.Second)),
 		Entry("an event without an id", "anonymous", "has no id", SpecTimeout(10*time.Second)),
+		Entry("an event that does not decode", "malformed", "does not decode", SpecTimeout(10*time.Second)),
 		Entry("a plugin whose name is not its kind", "misnamed", `adds event source "fake", and it says "other"`, SpecTimeout(10*time.Second)),
 	)
 })

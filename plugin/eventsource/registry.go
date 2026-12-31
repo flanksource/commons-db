@@ -55,8 +55,15 @@ type client struct {
 // storing one never holds up what else the plugin says.
 type subscription struct {
 	events chan Event
-	early  chan struct{}
-	once   sync.Once
+	// broken is the first thing the plugin did against the protocol.
+	broken chan error
+}
+
+func (s *subscription) fail(err error) {
+	select {
+	case s.broken <- err:
+	default:
+	}
 }
 
 func Open(options Options) *Registry {
@@ -97,7 +104,11 @@ func (c *client) notified(method string, params json.RawMessage) {
 		logger.Debugf("%s notified of %s, which this host does not know", c.Binary().Path, method)
 		return
 	}
-	var received Received
+	// The event is decoded apart, so that its subscription hears what is wrong with it.
+	var received struct {
+		RunID string          `json:"runId"`
+		Event json.RawMessage `json:"event"`
+	}
 	if err := json.Unmarshal(params, &received); err != nil {
 		logger.Warnf("%s sent a %s that does not decode: %v", c.Binary().Path, method, err)
 		return
@@ -108,10 +119,15 @@ func (c *client) notified(method string, params json.RawMessage) {
 	if sub == nil {
 		return // it was cancelled
 	}
+	var event Event
+	if err := json.Unmarshal(received.Event, &event); err != nil {
+		sub.fail(fmt.Errorf("sent an event that does not decode: %w", err))
+		return
+	}
 	select {
-	case sub.events <- received.Event:
+	case sub.events <- event:
 	default:
-		sub.once.Do(func() { close(sub.early) })
+		sub.fail(errors.New("sent an event before its last one was acknowledged"))
 	}
 }
 
@@ -163,15 +179,29 @@ func (r *Registry) Subscribe(ctx context.Context, kind string, request Subscribe
 		return err
 	}
 	request.RunID = rand.Text()
-	sub := &subscription{events: make(chan Event, 1), early: make(chan struct{})}
+	sub := &subscription{events: make(chan Event, 1), broken: make(chan error, 1)}
 	c.mu.Lock()
 	c.subscriptions[request.RunID] = sub
 	c.mu.Unlock()
 
 	call, cancel := context.WithCancel(ctx)
 	ended := make(chan error, 1)
-	go func() { ended <- c.Call(call, MethodSubscribe, request, nil) }()
+	go func() {
+		err := c.Call(call, MethodSubscribe, request, nil)
+		if err == nil {
+			err = fmt.Errorf("%s ended its subscription to %s", c.Binary().Path, request.Source)
+		}
+		ended <- err
+		cancel()
+	}()
+	// stop is the subscription's error: its own when it has ended, which is then
+	// why storing or acknowledging an event failed, and otherwise cause.
 	stop := func(cause error) error {
+		select {
+		case err := <-ended:
+			return err
+		default:
+		}
 		cancel()
 		logger.Debugf("%s: subscription to %s stopped: %v", c.Binary().Path, request.Source, <-ended)
 		return cause
@@ -185,12 +215,9 @@ func (r *Registry) Subscribe(ctx context.Context, kind string, request Subscribe
 	for {
 		select {
 		case err := <-ended:
-			if err == nil {
-				err = fmt.Errorf("%s ended its subscription to %s", c.Binary().Path, request.Source)
-			}
 			return err
-		case <-sub.early:
-			return stop(fmt.Errorf("%s sent %s an event before its last one was acknowledged", c.Binary().Path, request.Source))
+		case err := <-sub.broken:
+			return stop(fmt.Errorf("%s: %s: it %w", c.Binary().Path, request.Source, err))
 		case event := <-sub.events:
 			if err := event.Validate(); err != nil {
 				return stop(fmt.Errorf("%s: %s: %w", c.Binary().Path, request.Source, err))
