@@ -67,6 +67,8 @@ A string field accepts a literal or a reference. `types.EnvVar` scans a string i
 | `op://vault/item/field` | `onePassword: op://vault/item/field` | A 1Password field, through the `op` CLI |
 | `oidc://identity?target=...` | `oidc: {identity, exchange \| gcp \| azure}` | An access token, [exchanged for a workload identity](#exchanging-a-workload-identity) |
 | `connection://name` | `connection: connection://name` | The [credential of another connection](#taking-the-credential-of-another-connection), such as one from a plugin |
+| `git-credential://host` | `gitCredential: git-credential://host` | The [password git has for a host](#using-the-credentials-of-this-machine), from its credential helpers |
+| `keychain://service/account` | `keychain: keychain://service/account` | An [item of the operating system's keychain](#using-the-credentials-of-this-machine) |
 
 A reference is read in the connection's namespace, or in the context's namespace when the connection has none. A `secret://` or `configmap://` string must have exactly the form shown. Anything else is invalid and fails at scan time.
 
@@ -160,6 +162,37 @@ Whoever writes a `connection` reference uses the access of the process that reso
 The cache is shared by contexts that have the same `ConnectionCacheScope`. A resolver that answers by who is asking needs a scope for each of them, with `WithConnectionCacheScope`.
 :::
 
+### Using the credentials of this machine
+
+On a developer's machine the credential is often there already. A `github` connection can use it, and so can any other.
+
+```yaml
+apiVersion: mission-control.flanksource.com/v1
+kind: Connection
+metadata:
+  name: github
+spec:
+  github:
+    personalAccessToken:
+      valueFrom:
+        gitCredential: git-credential://github.com
+```
+
+| Reference | Reads |
+| --- | --- |
+| `git-credential://github.com` | What `git credential fill` answers for `https://github.com`, from the `osxkeychain` helper or any other that git is configured with |
+| `git-credential://github.com/acme/api?username=ci` | The same for one path and one username. git passes the path on only with `credential.useHttpPath` |
+| `keychain://gh:github.com/<username>` | The token that `gh auth login` saved |
+| `keychain://service/account` | An item of Keychain on macOS, Secret Service on Linux or Credential Manager on Windows. Write a `/` in the service or account as `%2F` |
+
+- **Git.** `git` has to be on the `PATH`. It never prompts for a password: without one the lookup fails. Helpers come from the user's and the system's git configuration, not from the repository that the process runs in. A password with a `password_expiry_utc` is cached until one minute before it ends.
+- **Prompts.** macOS can ask before it opens a keychain item, so a lookup may take two minutes.
+- **WebAssembly.** Neither is available there.
+
+:::caution
+Whoever writes one of these references uses the access of the process that resolves it. In the query service, a connection policy whose `SecretSources` leaves out `gitcredential` and `keychain` refuses them in credential fields, properties and headers. An empty policy allows them.
+:::
+
 ### Timeouts and caching
 
 Lookups use the context's properties.
@@ -172,6 +205,8 @@ Lookups use the context's properties.
 | `envvar.oidc.token.dirs` | `/var/run/secrets` | The directories, separated by commas, that an `oidc` token file may be in |
 | `envvar.connection.lookup.timeout` | `2m` | Replaces the lookup timeout for the credential of another connection. A plugin may take a minute by itself, and a connection can have a 1Password reference that prompts |
 | `envvar.connection.cache.timeout` | the cache timeout | How long the credential of another connection is cached when it has no end |
+| `envvar.host-credential.lookup.timeout` | `2m` | Replaces the lookup timeout for a `git-credential` or `keychain` reference, because the operating system may ask a person |
+| `envvar.host-credential.cache.timeout` | the cache timeout | How long a `git-credential` or `keychain` value is cached |
 | `envvar.cache.timeout` | `1m` | How long a Secret or ConfigMap value is cached |
 | `envvar.helm.cache.timeout` | the cache timeout | How long a Helm value is cached |
 

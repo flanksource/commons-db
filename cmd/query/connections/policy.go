@@ -24,15 +24,16 @@ type Policy struct {
 	// SecretSources are where a username, password or certificate may come
 	// from, and URLSources where a URL may: clicky-ui's SecretValueSource
 	// vocabulary (secret, configmap, helm, serviceaccount, onepassword, oidc,
-	// connection), plus value for a literal. A property or header can be an oidc or
-	// connection reference only if they have it too.
+	// connection), gitcredential and keychain, plus value for a literal. A property
+	// or header can be a reference that uses this host's own access (oidc,
+	// connection, gitcredential, keychain) only if they have it too.
 	SecretSources []string
 	URLSources    []string
 }
 
 // Value sources, by the reference form each is stored as: secret://,
-// configmap://, helm://, serviceaccount://, op://, oidc://, connection://, or a
-// literal value.
+// configmap://, helm://, serviceaccount://, op://, oidc://, connection://,
+// git-credential://, keychain://, or a literal value.
 const (
 	SourceSecret         = "secret"
 	SourceConfigMap      = "configmap"
@@ -41,10 +42,12 @@ const (
 	SourceOnePassword    = "onepassword"
 	SourceOIDC           = "oidc"
 	SourceConnection     = "connection"
+	SourceGitCredential  = "gitcredential"
+	SourceKeychain       = "keychain"
 	SourceValue          = "value"
 )
 
-var valueSources = []string{SourceSecret, SourceConfigMap, SourceHelm, SourceServiceAccount, SourceOnePassword, SourceOIDC, SourceConnection, SourceValue}
+var valueSources = []string{SourceSecret, SourceConfigMap, SourceHelm, SourceServiceAccount, SourceOnePassword, SourceOIDC, SourceConnection, SourceGitCredential, SourceKeychain, SourceValue}
 
 func (p Policy) validate() error {
 	known := schema.ConnectionTypes()
@@ -134,7 +137,8 @@ func (p Policy) checkProperties(connection *models.Connection) error {
 // usesHostAccess is whether a value is a credential that this host gets by who it
 // is: whoever writes the reference needs no access of their own.
 func usesHostAccess(value string) bool {
-	return strings.HasPrefix(value, types.OIDCScheme) || strings.HasPrefix(value, types.ConnectionScheme)
+	return slices.ContainsFunc([]string{types.OIDCScheme, types.ConnectionScheme, types.GitCredentialScheme, types.KeychainScheme},
+		func(scheme string) bool { return strings.HasPrefix(value, scheme) })
 }
 
 // checkKubernetesSelection refuses a connection that selects a Kubernetes
@@ -198,6 +202,10 @@ func valueSource(value string) (string, error) {
 		return SourceOIDC, nil
 	case from.Connection != nil:
 		return SourceConnection, nil
+	case from.GitCredential != nil:
+		return SourceGitCredential, nil
+	case from.Keychain != nil:
+		return SourceKeychain, nil
 	}
 	return "", fmt.Errorf("unrecognised value reference %q", value)
 }

@@ -140,6 +140,8 @@ Connection URL, username, password, certificate, and property values support the
 | `serviceaccount://<name>` | Kubernetes ServiceAccount token. |
 | `oidc://<identity>?target=<target>&...` | An access token in exchange for a workload identity: a Kubernetes ServiceAccount, EKS Pod Identity, an EC2 instance role, SPIFFE, GCP or Azure. See [connection resolution](docs/src/content/docs/connections/resolution.mdx#exchanging-a-workload-identity). |
 | `connection://[<namespace or plugin type>/]<name>` | The password or token of another connection, such as one that a plugin answers. See [connection resolution](docs/src/content/docs/connections/resolution.mdx#taking-the-credential-of-another-connection). |
+| `git-credential://<host>[/<path>][?username=<username>]` | The password that git's credential helpers have for the host, such as `osxkeychain`. See [connection resolution](docs/src/content/docs/connections/resolution.mdx#using-the-credentials-of-this-machine). |
+| `keychain://<service>/<account>` | An item of the operating system's keychain, such as `keychain://gh:github.com/<username>` for the token of `gh auth login`. |
 
 Kubernetes lookups use the connection's namespace, or the context namespace if empty, and its `properties.kubecontext` cluster when set; otherwise they use the context's local Kubernetes client. Each URI selects its source explicitly. Lookup errors propagate instead of trying another secret source.
 
