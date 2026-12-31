@@ -37,7 +37,7 @@
     "tailwindcss": "catalog:",
     "tsrs": "catalog:",
     "typescript": "^5.7.0",
-    "vite": "^8.2.1",
+    "vite": "^8.4.6",
     "vitest": "catalog:"
   }
 }
