@@ -58,6 +58,11 @@ type SVIX struct {
 type JWT struct {
 	// JWKSURI publishes the keys that sign the bearer tokens.
 	JWKSURI string `json:"jwksUri" yaml:"jwksUri"`
+	// Issuer and Audience are the iss a token must have and one of its aud. The
+	// same keys may sign tokens meant for others, so both are required, which a
+	// Mission Control playbook does not do.
+	Issuer   string `json:"issuer" yaml:"issuer"`
+	Audience string `json:"audience" yaml:"audience"`
 }
 
 type Options struct {
@@ -110,8 +115,14 @@ func New(auth Auth, options Options) (*Verifier, error) {
 		if err != nil || address.Host == "" || (address.Scheme != "https" && address.Scheme != "http") {
 			return nil, fmt.Errorf("webhook authentication: jwt.jwksUri %q is not an http(s) URL", auth.JWT.JWKSURI)
 		}
+		if auth.JWT.Issuer == "" {
+			return nil, errors.New("webhook authentication: jwt.issuer is required: the iss of the tokens to accept")
+		}
+		if auth.JWT.Audience == "" {
+			return nil, errors.New("webhook authentication: jwt.audience is required: the aud of the tokens to accept")
+		}
 		keys := &keySet{url: auth.JWT.JWKSURI}
-		v.check = func(r *http.Request, _ []byte) error { return keys.verify(r) }
+		v.check = func(r *http.Request, _ []byte) error { return keys.verify(r, *auth.JWT) }
 	}
 	if methods != 1 {
 		return nil, fmt.Errorf("webhook authentication: set exactly one of basic, github, svix and jwt, not %d", methods)
