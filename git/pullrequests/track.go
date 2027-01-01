@@ -72,7 +72,57 @@ func (c *Collection) track(ctx context.Context, scope string) error {
 	if sweep {
 		tracked.swept = time.Now()
 	}
-	return c.raiseHighWater(ctx, scope, state, signatures)
+	if err := c.raiseHighWater(ctx, scope, state, signatures); err != nil {
+		return err
+	}
+	tracked.tracked = time.Now()
+	return nil
+}
+
+// Apply stores pull as scope's, as a webhook or another reader showed it, unless
+// the held row is newer. A scope no read has loaded yet ignores it: its first
+// read lists the pull requests. The row keeps the refs it was read at, so
+// tracking still reads it again once if its head moved.
+func (c *Collection) Apply(ctx context.Context, scope string, pull git.PullRequest) error {
+	tracked := c.loaded(scope)
+	if tracked == nil {
+		return nil
+	}
+	tracked.mu.Lock()
+	defer tracked.mu.Unlock()
+	held := map[int]PullRequest{}
+	previous, found, err := c.Lookup(ctx, collection.Key{Scope: scope, ID: strconv.Itoa(pull.Number)})
+	if err != nil {
+		return err
+	}
+	if found {
+		if pull.UpdatedAt.Before(previous.UpdatedAt) {
+			return nil
+		}
+		held[pull.Number] = previous
+	}
+	return c.store(ctx, held, row(scope, tracked.source(), pull, previous.Refs))
+}
+
+// Invalidate reads pull request number of scope from the provider again, if a
+// read has loaded the scope. One the provider no longer knows is removed.
+func (c *Collection) Invalidate(ctx context.Context, scope string, number int) error {
+	if c.loaded(scope) == nil {
+		return nil
+	}
+	if _, err := c.refresh(ctx, scope, number); err != nil && !errors.Is(err, collection.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+func (c *Collection) loaded(scope string) *trackedScope {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if tracked := c.scopes[scope]; tracked != nil && tracked.source() != nil {
+		return tracked
+	}
+	return nil
 }
 
 // sweepOpen lists scope's open pull requests in one call and stores them, so an

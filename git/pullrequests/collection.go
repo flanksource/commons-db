@@ -38,6 +38,7 @@ const (
 
 	DefaultInterval      = time.Minute
 	DefaultOpenRefresh   = 15 * time.Minute
+	DefaultLiveInterval  = 15 * time.Minute
 	DefaultHistory       = 50
 	DefaultHistoryWindow = 7 * 24 * time.Hour
 
@@ -124,6 +125,12 @@ type Options struct {
 	// OpenRefresh is how often a scope's open pull requests are re-read even
 	// when no ref moved; 0 is DefaultOpenRefresh.
 	OpenRefresh time.Duration
+	// Live says whether Apply is being told of scope's changes as they happen, by
+	// webhooks say. While it is, the scope is tracked every LiveInterval instead,
+	// for what was missed. Nil is never.
+	Live func(scope string) bool
+	// LiveInterval is how often a live scope is tracked; 0 is DefaultLiveInterval.
+	LiveInterval time.Duration
 	// History is how many closed and how many merged pull requests a scope's
 	// first load lists at most; 0 is DefaultHistory.
 	History int
@@ -166,27 +173,36 @@ type Collection struct {
 
 // trackedScope is one scope a process has loaded. opening serialises the first
 // load; once it publishes src, reads never wait on it. mu serialises tracking
-// and the provider reads that store rows, and guards swept.
+// and the provider reads that store rows, and guards swept and tracked.
 type trackedScope struct {
 	opening sync.Mutex
 	src     atomic.Pointer[source]
 	mu      sync.Mutex
 	swept   time.Time
+	tracked time.Time
 }
 
 func (t *trackedScope) source() *source { return t.src.Load() }
+
+// since is how long ago the scope was last tracked.
+func (t *trackedScope) since() time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return time.Since(t.tracked)
+}
 
 // New opens the collection over opts.Store.
 func New(ctx context.Context, opts Options) (*Collection, error) {
 	switch {
 	case opts.Store == nil || opts.Open == nil || opts.OnError == nil:
 		return nil, errors.New("pull request collection needs Store, Open and OnError")
-	case opts.Interval < 0 || opts.OpenRefresh < 0 || opts.History < 0 || opts.HistoryWindow < 0:
-		return nil, fmt.Errorf("pull request collection: Interval %s, OpenRefresh %s, History %d and HistoryWindow %s must not be negative",
-			opts.Interval, opts.OpenRefresh, opts.History, opts.HistoryWindow)
+	case opts.Interval < 0 || opts.LiveInterval < 0 || opts.OpenRefresh < 0 || opts.History < 0 || opts.HistoryWindow < 0:
+		return nil, fmt.Errorf("pull request collection: Interval %s, LiveInterval %s, OpenRefresh %s, History %d and HistoryWindow %s must not be negative",
+			opts.Interval, opts.LiveInterval, opts.OpenRefresh, opts.History, opts.HistoryWindow)
 	}
 	opts.HistoryWindow = cmp.Or(opts.HistoryWindow, DefaultHistoryWindow)
 	opts.Interval = cmp.Or(opts.Interval, DefaultInterval)
+	opts.LiveInterval = cmp.Or(opts.LiveInterval, DefaultLiveInterval)
 	opts.OpenRefresh = cmp.Or(opts.OpenRefresh, DefaultOpenRefresh)
 	opts.History = cmp.Or(opts.History, DefaultHistory)
 	rows, err := collection.New(ctx, collection.Options[PullRequest]{
@@ -301,12 +317,13 @@ func (c *Collection) load(ctx context.Context, scope string) (*trackedScope, err
 		}
 	}
 	tracked.swept = time.Now()
+	tracked.tracked = tracked.swept
 	tracked.src.Store(src)
-	c.workers.Go(func() { c.trackEvery(scope) })
+	c.workers.Go(func() { c.trackEvery(scope, tracked) })
 	return tracked, nil
 }
 
-func (c *Collection) trackEvery(scope string) {
+func (c *Collection) trackEvery(scope string, tracked *trackedScope) {
 	ticker := time.NewTicker(c.opts.Interval)
 	defer ticker.Stop()
 	for {
@@ -314,6 +331,9 @@ func (c *Collection) trackEvery(scope string) {
 		case <-c.base.Done():
 			return
 		case <-ticker.C:
+			if c.opts.Live != nil && c.opts.Live(scope) && tracked.since() < c.opts.LiveInterval {
+				continue
+			}
 			if err := c.track(c.base, scope); err != nil && c.base.Err() == nil {
 				c.opts.OnError(err)
 			}

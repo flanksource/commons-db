@@ -84,6 +84,16 @@ Changes are tracked from the pull request refs the remote advertises (`RemoteRef
 
 More than five re-reads are served by one list of the open pull requests. A pull request the provider answers 404 for is dropped. Unchanged rows are not rewritten, so listeners hear only real changes. Rows outlive their last write in L2 by 30 days.
 
+### With webhooks
+
+A collection that is told of changes needs to poll only for what was missed:
+
+- `Apply(ctx, scope, pull)` stores a pull request as a webhook showed it, unless the held row is newer. It makes no provider call.
+- `Invalidate(ctx, scope, number)` reads one pull request from the provider again, and removes it if it is gone.
+- `Options.Live` says whether a scope is being told of its changes. While it is, the scope is tracked every `LiveInterval` (default 15m) instead of every `Interval`.
+
+`Apply` and `Invalidate` ignore a scope nothing has read yet, because its first read lists the pull requests. [`githubevents`](README.md#github-app-l0-caches) can drive all three: `ProjectorOptions.PullRequest` calls `Apply`, and `Projector.Live` answers `Live`.
+
 ## Publishing pull request checks
 
 Use the `git.PullRequestCheckWriter` capability of a hosted provider. Pass the base repository, PR number, and the full head SHA your service evaluated. Choose the check kind explicitly. Each call returns the provider ID of the written check.

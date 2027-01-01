@@ -71,12 +71,16 @@ type RepositoryInfo struct {
 	Name          string
 	FullName      string
 	Namespace     string
+	// NamespaceID is the stable identifier of the account that owns it, where the provider gives one (GitHub).
+	NamespaceID   string
 	CloneURL      string
 	SSHURL        string
 	WebURL        string
 	DefaultBranch string
 	Private       bool
 	Archived      bool
+	// UpdatedAt is when the repository was last changed or pushed to, where the provider says (GitHub).
+	UpdatedAt time.Time
 }
 
 // PullRequestRequest opens a pull request from Head into Base.
