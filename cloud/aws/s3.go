@@ -173,6 +173,11 @@ type PutObjectOptions struct {
 	// IsPreconditionFailed, and of several racing writers exactly one succeeds. Any
 	// other error can mean that the object was written.
 	IfAbsent bool
+	// IfMatch writes the object only while its ETag is this one. An object that
+	// changed fails with an error satisfying IsPreconditionFailed, one that is gone
+	// with one satisfying IsNotFound. Racing writers and other errors are as with
+	// IfAbsent.
+	IfMatch string
 	// Retention and LegalHold keep the object from deletion as it is written. The
 	// bucket must have ObjectLock.
 	Retention *Retention
@@ -191,6 +196,9 @@ const conditionalConflictRetries = 5
 // PutObject uploads body. The SigV4 signer hashes the payload, so the body is
 // read fully before sending.
 func (c *S3) PutObject(ctx context.Context, ref S3ObjectRef, body io.Reader, options PutObjectOptions) error {
+	if options.IfAbsent && options.IfMatch != "" {
+		return fmt.Errorf("aws s3 PutObject: %s/%s cannot both be absent and match %s", ref.Bucket, ref.Key, options.IfMatch)
+	}
 	data, err := io.ReadAll(body)
 	if err != nil {
 		return fmt.Errorf("aws s3 PutObject: reading body for %s/%s: %w", ref.Bucket, ref.Key, err)
@@ -205,10 +213,14 @@ func (c *S3) PutObject(ctx context.Context, ref S3ObjectRef, body io.Reader, opt
 	if options.Checksum || len(op.Header) > 0 || c.session.isAWS(ServiceS3) {
 		op.Header[checksumHeader], op.Header[checksumAlgorithmHeader] = checksum(data), "SHA256"
 	}
-	if !options.IfAbsent {
+	switch {
+	case options.IfAbsent:
+		op.Header["If-None-Match"] = "*"
+	case options.IfMatch != "":
+		op.Header["If-Match"] = options.IfMatch
+	default:
 		return c.svc.do(ctx, op, nil, nil)
 	}
-	op.Header["If-None-Match"] = "*"
 	for attempt := 1; ; attempt++ {
 		err := c.once.do(ctx, op, nil, nil)
 		var apiErr *APIError

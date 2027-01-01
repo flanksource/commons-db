@@ -153,6 +153,18 @@ var _ = Describe("Storage client", func() {
 		Expect(api.Requests()[0].Query["ifGenerationMatch"]).To(ConsistOf("0"))
 	})
 
+	It("overwrites only the generation that was read", func() {
+		api = newFakeAPI(func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+			writeJSON(w, 200, `{"name":"k","size":"5","generation":"1700000000000002"}`)
+		})
+		object, err := newClient(api.URL).WriteObject(ctx, gcp.WriteObjectOptions{Bucket: "bkt", Name: "k", Body: strings.NewReader("hello"), IfGeneration: 1700000000000001})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(object.Generation).To(Equal(int64(1700000000000002)))
+		Expect(api.Requests()[0].Query["ifGenerationMatch"]).To(ConsistOf("1700000000000001"))
+		_, err = newClient(api.URL).WriteObject(ctx, gcp.WriteObjectOptions{Bucket: "bkt", Name: "k", Body: strings.NewReader("x"), IfAbsent: true, IfGeneration: 1})
+		Expect(err).To(MatchError(ContainSubstring("cannot both")))
+	})
+
 	It("does not take its own object for another writer's when the answer is lost", func() {
 		tries := 0
 		api = newFakeAPI(func(w http.ResponseWriter, _ *http.Request, _ []byte) {
