@@ -29,13 +29,25 @@ var _ = Describe("Attachments in Markdown", func() {
 			"https://github.com/acme/widgets/files/7/a.txt https://github.com/other/private/files/8/b.txt",
 			git.Attachment{Link: "https://github.com/acme/widgets/files/7/a.txt", Name: "a.txt"}),
 		Entry("GitLab, relative and absolute", "https://gitlab.com/acme/cli.git", "",
-			"![s](/uploads/"+uploadSecret+"/shot.png) https://gitlab.com/acme/cli/uploads/"+uploadSecret+"/log.txt https://gitlab.com/other/app/uploads/"+uploadSecret+"/no.txt",
+			"![s](/uploads/"+uploadSecret+"/shot.png) https://gitlab.com/acme/cli/uploads/"+uploadSecret+"/log.txt https://gitlab.com/other/app/uploads/"+uploadSecret+"/no.txt https://gitlab.com/other/app/-/uploads/"+uploadSecret+"/no.txt https://gitlab.com/-/project/7/uploads/"+uploadSecret+"/no.txt",
 			git.Attachment{Link: "/uploads/" + uploadSecret + "/shot.png", Name: "shot.png"},
 			git.Attachment{Link: "https://gitlab.com/acme/cli/uploads/" + uploadSecret + "/log.txt", Name: "log.txt"}),
 		Entry("Azure DevOps, with parentheses in the name", "https://dev.azure.com/acme/Platform/_git/rules", "",
 			"[s](https://dev.azure.com/acme/Platform/_apis/git/repositories/rules/pullRequests/5/attachments/shot%20(1).png)",
 			git.Attachment{Link: "https://dev.azure.com/acme/Platform/_apis/git/repositories/rules/pullRequests/5/attachments/shot%20(1).png", Name: "shot (1).png"}),
 	)
+
+	It("lists none of another Azure DevOps organization, project or repository", func() {
+		rules := repoURL("https://dev.azure.com/acme/Platform/_git/rules", "")
+		for _, source := range []string{"other/Platform/_apis/git/repositories/rules", "acme/Other/_apis/git/repositories/rules", "acme/Platform/_apis/git/repositories/other"} {
+			Expect(rules.Attachments("https://dev.azure.com/"+source+"/pullRequests/5/attachments/shot.png")).To(BeEmpty(), source)
+		}
+	})
+
+	It("lists links of a repository cloned over SSH", func() {
+		Expect(repoURL("git@ssh.dev.azure.com:v3/acme/Platform/rules", "").Attachments(
+			"https://dev.azure.com/acme/Platform/_apis/git/repositories/rules/pullRequests/5/attachments/shot.png")).To(HaveLen(1))
+	})
 
 	It("lists none for other links or a plain git remote", func() {
 		Expect(repoURL("https://github.com/acme/widgets", "").Attachments("https://example.org/user-attachments/assets/" + mediaUUID)).To(BeEmpty())
@@ -134,7 +146,7 @@ var _ = Describe("Downloading attachments", func() {
 		})
 		client := providerClient(models.ConnectionTypeAzureDevops, api.Server.URL, nil).Provider
 		request := git.AttachmentRequest{Repository: repoURL("https://dev.azure.com/acme/Platform/_git/rules", ""), PullRequest: 5,
-			Link: "https://dev.azure.com/acme/Platform/_apis/git/repositories/other/pullRequests/5/attachments/shot.png"}
+			Link: "https://dev.azure.com/acme/Platform/_apis/git/repositories/" + mediaUUID + "/pullRequests/5/attachments/shot.png"}
 		Expect(download(ctx, client, request)).To(Equal("image"))
 		Expect(api.Calls()[0].Path).To(ContainSubstring("/repositories/rules/"))
 		request.PullRequest = 6

@@ -51,14 +51,19 @@ var attachmentUUIDPattern = regexp.MustCompile(attachmentUUID)
 // attachmentPattern matches the repository's attachment links; its last
 // non-empty group is the file's name.
 func (u RepoURL) attachmentPattern() (*regexp.Regexp, error) {
-	host, repository := regexp.QuoteMeta("https://"+u.Host), regexp.QuoteMeta("/"+u.Owner+"/"+u.Name)
+	host, repository := regexp.QuoteMeta("https://"+u.WebHost()), regexp.QuoteMeta("/"+u.Owner+"/"+u.Name)
 	switch u.Provider {
 	case models.ConnectionTypeGithub:
 		return regexp.Compile(`(?i)` + host + `(?:/user-attachments|` + repository + `)/(?:assets/(?:[0-9]+/)?(` + attachmentUUID + `)|files/[0-9]+/` + attachmentName + `)`)
 	case models.ConnectionTypeGitlab:
-		return regexp.Compile(`(?:(?i:` + host + repository + `)(?:/-)?|\B)/uploads/([0-9a-f]{32})/` + attachmentName)
+		return regexp.Compile(`(?:(?i:` + host + repository + `)(?:/-)?)?/uploads/([0-9a-f]{32})/` + attachmentName)
 	case models.ConnectionTypeAzureDevops:
-		return regexp.Compile(`(?i)https://[^\s()<>"'\[\]\\?#]+/_apis/git/repositories/[^\s()<>"'\[\]\\?#/]+/pullRequests/([0-9]+)/attachments/` + attachmentName)
+		// A link may name the project and repository by ID instead.
+		base := strings.TrimSuffix(u.azureWebBase(), "/"+url.PathEscape(u.Project)+"/_git/"+url.PathEscape(u.Name))
+		named := func(name string) string {
+			return `(?:` + regexp.QuoteMeta(url.PathEscape(name)) + `|` + attachmentUUID + `)`
+		}
+		return regexp.Compile(`(?i)` + regexp.QuoteMeta(base) + `/` + named(u.Project) + `/_apis/git/repositories/` + named(u.Name) + `/pullRequests/([0-9]+)/attachments/` + attachmentName)
 	}
 	return nil, fmt.Errorf("%w: a %s repository has no attachments", ErrAttachmentUnavailable, u.Provider)
 }
@@ -71,7 +76,12 @@ func (u RepoURL) Attachments(markdown string) []Attachment {
 		return nil
 	}
 	var found []Attachment
-	for _, match := range pattern.FindAllStringSubmatch(markdown, -1) {
+	for _, at := range pattern.FindAllStringSubmatchIndex(markdown, -1) {
+		match := pattern.FindStringSubmatch(markdown[at[0]:at[1]])
+		// A relative link inside a longer URL is another project's upload.
+		if strings.HasPrefix(match[0], "/") && at[0] > 0 && !strings.ContainsRune(" \t\r\n(\"'<[=`", rune(markdown[at[0]-1])) {
+			continue
+		}
 		if !slices.ContainsFunc(found, func(a Attachment) bool { return a.Link == match[0] }) {
 			found = append(found, Attachment{Link: match[0], Name: attachmentFilename(match)})
 		}
@@ -126,7 +136,7 @@ func (p *gitlabProvider) DownloadAttachment(ctx context.Context, request Attachm
 }
 
 // DownloadAttachment reads the attachment from the request's own repository
-// and pull request, whichever repository the link names.
+// and pull request. A repository the link names by ID is taken to be that one.
 func (p *azureProvider) DownloadAttachment(ctx context.Context, request AttachmentRequest, out io.Writer) error {
 	match, err := request.match()
 	if err != nil {
@@ -213,7 +223,7 @@ func (p *githubProvider) signedMedia(ctx context.Context, request AttachmentRequ
 			}
 			source, err := url.Parse(attribute.Val)
 			if err == nil && source.Scheme == "https" && strings.Contains(strings.ToLower(source.Path), strings.ToLower(uuid)) &&
-				(strings.EqualFold(source.Host, githubPrivateImages) || strings.EqualFold(source.Host, request.Repository.Host)) {
+				(strings.EqualFold(source.Host, githubPrivateImages) || strings.EqualFold(source.Host, request.Repository.WebHost())) {
 				return source.String(), nil
 			}
 		}
