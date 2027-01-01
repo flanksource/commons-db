@@ -22,7 +22,8 @@ type SourceCacheOptions struct {
 	// TTL is how long a local copy is served after it was filled; zero keeps
 	// it until Prune. The provider applies its own.
 	TTL time.Duration
-	// MaxSize refuses a larger source with ErrTooLarge; zero is unlimited.
+	// MaxSize refuses larger content with ErrTooLarge, wherever it is read
+	// from; zero is unlimited.
 	MaxSize int64
 }
 
@@ -65,15 +66,26 @@ func (c *SourceCache) Open(ctx context.Context, source Source) (*os.File, bool, 
 		return nil, false, errors.New("source cache: a source needs a key and a loader")
 	}
 	open := blob.OpenOptions{
-		Validate:  source.Validate,
+		Validate: func(file *os.File) error {
+			if err := c.checkSize(file); err != nil || source.Validate == nil {
+				return err
+			}
+			return source.Validate(file)
+		},
 		IsCorrupt: func(err error) bool { return errors.Is(err, ErrCorruptContent) },
 		Load: func(ctx context.Context, file *os.File) error {
 			return source.Load(ctx, &limitedWriter{writer: file, limit: c.opts.MaxSize})
 		},
 	}
 	file, hit, err := c.blobs.Open(ctx, source.Key, open)
-	if err != nil || !hit || c.opts.TTL == 0 {
-		return file, hit, err
+	if err != nil {
+		return nil, false, err
+	}
+	if err := c.checkSize(file); err != nil {
+		return nil, false, errors.Join(err, file.Close())
+	}
+	if !hit || c.opts.TTL == 0 {
+		return file, hit, nil
 	}
 	info, err := file.Stat()
 	if err != nil {
@@ -87,6 +99,18 @@ func (c *SourceCache) Open(ctx context.Context, source Source) (*os.File, bool, 
 		return nil, false, err
 	}
 	return c.blobs.Open(ctx, source.Key, open)
+}
+
+// checkSize covers copies kept by a cache with a larger limit.
+func (c *SourceCache) checkSize(file *os.File) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if c.opts.MaxSize > 0 && info.Size() > c.opts.MaxSize {
+		return fmt.Errorf("%w: more than %d bytes", ErrTooLarge, c.opts.MaxSize)
+	}
+	return nil
 }
 
 // Prune removes local copies filled before cutoff.

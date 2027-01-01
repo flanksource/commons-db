@@ -153,6 +153,16 @@ var _ = Describe("SourceCache", func() {
 		Expect(read(ctx, cache, source("12345"))).To(Equal("12345"))
 	})
 
+	It("applies its size limit to copies already kept", func() {
+		read(ctx, newCache(nil), source("123456"))
+		small := func(o *artifact.SourceCacheOptions) { o.MaxSize = 5 }
+		_, _, err := newCache(small).Open(ctx, source("123456"))
+		Expect(err).To(MatchError(artifact.ErrTooLarge), "local copy")
+		dir = filepath.Join(GinkgoT().TempDir(), "another-replica")
+		_, _, err = newCache(small).Open(ctx, source("123456"))
+		Expect(err).To(MatchError(artifact.ErrTooLarge), "shared copy")
+	})
+
 	It("drops a local copy past its TTL", func() {
 		cache := newCache(func(o *artifact.SourceCacheOptions) { o.TTL = time.Hour })
 		read(ctx, cache, source("old"))
