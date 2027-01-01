@@ -1,4 +1,4 @@
-GO_MODULES := . plugin recordstore recordstore/parquet recordstore/duckdb tracing cmd/query git/comments curl cmd/fcurl
+GO_MODULES := . plugin recordstore recordstore/parquet recordstore/duckdb tracing cmd/query cmd/gitwatch git/comments curl cmd/fcurl
 
 .PHONY: build install tidy tidy-check wasm onepassword onepassword-core
 
