@@ -12,7 +12,7 @@ import (
 	"github.com/flanksource/commons-db/query/profilestore"
 )
 
-const sampleFilterValuesPath = "/profile/" + sampleProfileName + "/filters/values"
+const sampleFilterValuesPath = "/profile/" + SampleProfileName + "/filters/values"
 
 type profileSampleFilterValuesHandler struct {
 	prefix  string
@@ -83,7 +83,7 @@ func (h *profileSampleFilterValuesHandler) ServeHTTP(w http.ResponseWriter, r *h
 		return
 	}
 	if strings.TrimSpace(request.Profile.Name) == "" {
-		request.Profile.Name = sampleProfileName
+		request.Profile.Name = SampleProfileName
 	}
 	ctx, cancel := WithProfiles(h.ctx, h.store, h.prepare, r.Context()).WithTimeout(profileSampleTimeout)
 	defer cancel()

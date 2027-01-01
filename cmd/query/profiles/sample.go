@@ -17,10 +17,10 @@ import (
 
 const profileSampleTimeout = 15 * time.Second
 
-// sampleProfileName is the {name} segment the ad-hoc sample handler owns. The
+// SampleProfileName is the {name} segment the ad-hoc sample handler owns. The
 // execute handler excludes it by name so a POST there is not read as a run of a
 // stored profile called "sample".
-const sampleProfileName = "sample"
+const SampleProfileName = "sample"
 
 type profileSampleHandler struct {
 	prefix string
@@ -64,19 +64,19 @@ func newProfileSampleHandler(prefix string, ctx dbcontext.Context, store profile
 }
 
 func (h *profileSampleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == h.prefix+"/profile/"+sampleProfileName+"/query" {
+	if r.URL.Path == h.prefix+"/profile/"+SampleProfileName+"/query" {
 		h.translateQuery(w, r)
 		return
 	}
-	if r.URL.Path == h.prefix+"/profile/"+sampleProfileName+"/mapping" {
+	if r.URL.Path == h.prefix+"/profile/"+SampleProfileName+"/mapping" {
 		h.mapping(w, r)
 		return
 	}
-	if r.URL.Path == h.prefix+"/profile/"+sampleProfileName+"/unwrap" {
+	if r.URL.Path == h.prefix+"/profile/"+SampleProfileName+"/unwrap" {
 		h.unwrap(w, r)
 		return
 	}
-	if r.URL.Path != h.prefix+"/profile/"+sampleProfileName {
+	if r.URL.Path != h.prefix+"/profile/"+SampleProfileName {
 		h.next.ServeHTTP(w, r)
 		return
 	}
