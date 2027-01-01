@@ -164,6 +164,47 @@ var _ = Describe("Branch", func() {
 			Expect(read(ctx, "README.md")).To(Equal("ours\n"))
 		})
 
+		It("returns the commit that applied a change when it is repeated after later edits", func(ctx SpecContext) {
+			_, err := branch.Save(ctx, change(created, write("README.md", "ONE\ntwo\nthree\nfour\nfive\n")))
+			Expect(err).NotTo(HaveOccurred())
+			edit := change(created, write("README.md", "one\ntwo\nthree\nfour\nFIVE\n"))
+			edit.Message = "docs: edit\n\nReviewed-by: Bea"
+			merged, err := branch.Merge(ctx, edit)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(gitAt(remote, "log", "-1", "--format=%(trailers:key=Reviewed-by,valueonly)%(trailers:key=Document-Change,valueonly)", merged)).
+				To(MatchRegexp(`^Bea\s+[0-9a-f]{64}$`))
+			later, err := branch.Save(ctx, change(merged, write("README.md", "ONE\ntwo\nthree\nfour\nlater\n")))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(branch.Merge(ctx, edit)).To(Equal(merged))
+			Expect(head()).To(Equal(later))
+			edit.Message = "docs: another edit"
+			_, err = branch.Merge(ctx, edit)
+			Expect(conflicts(err)).To(Equal([]string{"README.md"}))
+		})
+
+		It("repeats a deletion that carries the old content", func(ctx SpecContext) {
+			remove := change(created, git.FileChange{Path: "README.md", Delete: true, Content: []byte(original)}, write("kept.md", "x"))
+			merged, err := branch.Merge(ctx, remove)
+			Expect(err).NotTo(HaveOccurred())
+			remove.Message = "docs: remove again"
+			Expect(branch.Merge(ctx, remove)).To(Equal(merged))
+		})
+
+		DescribeTable("requires the full commit the edit was made on", func(ctx SpecContext, expected string) {
+			_, err := branch.Merge(ctx, change(expected, write("README.md", "stale\n")))
+			Expect(err).To(MatchError(ContainSubstring("full commit")))
+			Expect(head()).To(Equal(created))
+		}, Entry("none", ""), Entry("a branch", "rfc/queue"))
+
+		It("refuses two edits of one file", func(ctx SpecContext) {
+			twice := change(created, write("README.md", "other\n"), write("README.md", original))
+			_, err := branch.Merge(ctx, twice)
+			Expect(err).To(MatchError(ContainSubstring("more than once")))
+			_, err = branch.Save(ctx, twice)
+			Expect(err).To(MatchError(ContainSubstring("more than once")))
+			Expect(head()).To(Equal(created))
+		})
+
 		It("is a no-op when the branch already holds the change", func(ctx SpecContext) {
 			edit := change(created, write("README.md", "new\n"))
 			first, err := branch.Merge(ctx, edit)

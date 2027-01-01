@@ -6,10 +6,15 @@ package documents
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/flanksource/commons-db/git"
@@ -129,20 +134,30 @@ func (b Branch) Save(ctx context.Context, change Change) (string, error) {
 // Merge commits change like Save, first merging it with what the branch
 // gained since Expected. Edits to the same lines are a *ConflictError, which
 // errors.As finds. It
-// returns the branch's head unchanged when that already holds the change, so
-// a caller unsure whether a merge was pushed can repeat it.
+// returns the branch's head unchanged when that already holds the change.
+// Each merge records the change in its commit, so a caller unsure whether one
+// was pushed can repeat it: the same change returns the commit that applied
+// it, whatever the branch gained after, even when it was reverted.
 func (b Branch) Merge(ctx context.Context, change Change) (string, error) {
 	if _, err := b.request(change); err != nil {
 		return "", err
 	}
+	if !fullSHA.MatchString(change.Expected) {
+		return "", fmt.Errorf("merge into %s: give the full commit the edit was made on, got %q", b.Name, change.Expected)
+	}
+	identity, err := change.identity()
+	if err != nil {
+		return "", err
+	}
 	for attempt := 1; ; attempt++ {
-		merged, err := b.merge(ctx, change)
-		if err != nil {
-			return "", err
+		merged, applied, err := b.merge(ctx, change, identity)
+		if err != nil || applied != "" {
+			return applied, err
 		}
 		if len(merged.Files) == 0 {
 			return merged.Expected, nil
 		}
+		merged.Message = withTrailer(change.Message, changeTrailer+identity)
 		sha, err := b.Save(ctx, merged)
 		if !errors.Is(err, git.ErrBaseMoved) || attempt == mergeAttempts {
 			return sha, err
@@ -150,17 +165,64 @@ func (b Branch) Merge(ctx context.Context, change Change) (string, error) {
 	}
 }
 
+const changeTrailer = "Document-Change: "
+
+var (
+	fullSHA     = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	trailerLine = regexp.MustCompile(`^[A-Za-z0-9-]+: \S`)
+)
+
+// identity is the same for a repeated change and different for any other.
+func (c Change) identity() (string, error) {
+	encoded, err := json.Marshal(c)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// withTrailer adds trailer to the message's last block of trailers, if any.
+func withTrailer(message, trailer string) string {
+	message = strings.TrimSpace(message)
+	lines := strings.Split(message, "\n")
+	if len(lines) > 1 && trailerLine.MatchString(lines[len(lines)-1]) {
+		return message + "\n" + trailer
+	}
+	return message + "\n\n" + trailer
+}
+
+// applied is the commit between base and head that merged the change, or "".
+func (b Branch) applied(ctx context.Context, base, head, identity string) (string, error) {
+	if base == head {
+		return "", nil
+	}
+	commits, err := b.Cache.Log(ctx, b.Repository, git.LogOptions{Base: base, Head: head})
+	if err != nil {
+		return "", err
+	}
+	for _, commit := range commits {
+		if slices.Contains(strings.Split(commit.Body, "\n"), changeTrailer+identity) {
+			return commit.SHA, nil
+		}
+	}
+	return "", nil
+}
+
 // merge is change as an edit of the branch's head, without the files the head
-// already has as change leaves them.
-func (b Branch) merge(ctx context.Context, change Change) (_ Change, err error) {
+// already has as change leaves them, or the commit that already applied it.
+func (b Branch) merge(ctx context.Context, change Change, identity string) (_ Change, applied string, err error) {
 	head, err := b.Open(ctx, "")
 	if err != nil {
-		return Change{}, err
+		return Change{}, "", err
 	}
 	defer func() { err = errors.Join(err, head.Close()) }()
+	if applied, err := b.applied(ctx, change.Expected, head.SHA, identity); err != nil || applied != "" {
+		return Change{}, applied, err
+	}
 	base, err := b.Open(ctx, change.Expected)
 	if err != nil {
-		return Change{}, err
+		return Change{}, "", err
 	}
 	defer func() { err = errors.Join(err, base.Close()) }()
 
@@ -172,15 +234,15 @@ func (b Branch) merge(ctx context.Context, change Change) (_ Change, err error) 
 		case errors.Is(err, git.ErrMergeConflict):
 			conflict.Paths = append(conflict.Paths, file.Path)
 		case err != nil:
-			return Change{}, fmt.Errorf("merge %s: %w", file.Path, err)
+			return Change{}, "", fmt.Errorf("merge %s: %w", file.Path, err)
 		case changed:
 			merged.Files = append(merged.Files, result)
 		}
 	}
 	if len(conflict.Paths) > 0 {
-		return Change{}, conflict
+		return Change{}, "", conflict
 	}
-	return merged, nil
+	return merged, "", nil
 }
 
 // version is a file's content at a commit, or its absence.
@@ -210,7 +272,10 @@ func mergeFile(ctx context.Context, base, head fs.FS, file git.FileChange) (_ gi
 	if err != nil {
 		return file, false, err
 	}
-	theirs := version{content: file.Content, present: !file.Delete}
+	theirs := version{content: file.Content, present: true}
+	if file.Delete {
+		theirs = version{}
+	}
 	switch {
 	case ours.equal(theirs), theirs.equal(before):
 		return file, false, nil
@@ -229,10 +294,15 @@ func (b Branch) request(change Change) (git.ChangeRequest, error) {
 		return git.ChangeRequest{}, err
 	}
 	files := make([]git.FileChange, len(change.Files))
+	seen := map[string]bool{}
 	for i, file := range change.Files {
 		if !fs.ValidPath(file.Path) || file.Path == "." || strings.Contains(file.Path, `\`) {
 			return git.ChangeRequest{}, fmt.Errorf("%w: %q", ErrOutsideFolder, file.Path)
 		}
+		if seen[file.Path] {
+			return git.ChangeRequest{}, fmt.Errorf("document change edits %s more than once", file.Path)
+		}
+		seen[file.Path] = true
 		files[i] = file
 		files[i].Path = path.Join(b.Folder, file.Path)
 	}
