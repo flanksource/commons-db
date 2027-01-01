@@ -274,7 +274,7 @@ node, err := peerevents.New(peerevents.Options{Server: server, Lease: locker, Ho
 ```
 
 - **Only hints cross the wire**, object keys and never rows. Nodes ship their own chunks; there is no write leader, and nothing is lost when the elected host goes away.
-- **Who may connect:** the lease object holds a secret callers must send and the digest of the certificate they must be shown. Anyone who can read the bucket can read both.
+- **Who may connect:** the lease object holds a secret callers must send and the certificate they must be shown. Anyone who can read the bucket can read both.
 - **Two leases:** the events lease is held for as long as the host lives, and the compactor's only for a pass, so the two may be held by different hosts.
 - **When the holder cannot be reached**, events are dropped and readers find changes at their next poll.
 

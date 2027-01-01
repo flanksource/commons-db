@@ -3,6 +3,7 @@ package peerevents_test
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -137,17 +138,33 @@ var _ = Describe("hosts that share an object store", func() {
 		Eventually(got.get, 5*time.Second).Should(Equal([]chunklog.Event{changed("one")}))
 	}, SpecTimeout(40*time.Second))
 
+	It("trusts only the certificate that the lease holds", func(ctx SpecContext) {
+		dir := GinkgoT().TempDir()
+		first := join(dir, "a", peerevents.ServerOptions{})
+		Eventually(func() string { return first.elected(ctx) }, 5*time.Second).Should(Equal("a"))
+		announcement := first.server.Announcement("")
+		Expect(peerevents.Reach(ctx, announcement)).To(Succeed())
+		announcement.Certificate = join(dir, "b", peerevents.ServerOptions{}).server.Announcement("").Certificate
+		Expect(peerevents.Reach(ctx, announcement)).To(MatchError(ContainSubstring("failed to verify certificate")))
+		announcement.Certificate = nil
+		Expect(peerevents.Reach(ctx, announcement)).NotTo(Succeed())
+	}, SpecTimeout(40*time.Second))
+
 	It("answers nobody without the secret, and nobody while it is not elected", func(ctx SpecContext) {
 		dir := GinkgoT().TempDir()
 		first := join(dir, "a", peerevents.ServerOptions{})
 		Eventually(func() string { return first.elected(ctx) }, 5*time.Second).Should(Equal("a"))
 		second := join(dir, "b", peerevents.ServerOptions{})
-		client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 		post := func(h *host, secret string) int {
 			GinkgoHelper()
 			request, err := http.NewRequestWithContext(ctx, http.MethodPost, h.server.Announcement("").Endpoints[0]+"/announce", strings.NewReader("[]"))
 			Expect(err).NotTo(HaveOccurred())
 			request.Header.Set("Authorization", "Bearer "+secret)
+			certificate, err := x509.ParseCertificate(h.server.Announcement("").Certificate)
+			Expect(err).NotTo(HaveOccurred())
+			roots := x509.NewCertPool()
+			roots.AddCert(certificate)
+			client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: certificate.DNSNames[0]}}}
 			response, err := client.Do(request)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(response.Body.Close()).To(Succeed())

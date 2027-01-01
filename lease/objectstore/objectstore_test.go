@@ -120,7 +120,7 @@ var _ = Describe("an object store lease", func() {
 	})
 
 	It("tells others how to reach its holder, and stops when it is released", func(ctx SpecContext) {
-		announced := objectstore.Announcement{Endpoints: []string{"https://10.0.0.7:8443"}, CertSHA256: "abcd", Secret: "s3cret"}
+		announced := objectstore.Announcement{Endpoints: []string{"https://10.0.0.7:8443"}, Certificate: []byte("certificate"), Secret: "s3cret"}
 		held := leasetest.Hold(ctx, open(objects, func(string) objectstore.Announcement { return announced }).Mutex(key, leasetest.As("a")))
 		pointer, found, err := open(objects, nil).Pointer(ctx, key)
 		Expect(err).NotTo(HaveOccurred())

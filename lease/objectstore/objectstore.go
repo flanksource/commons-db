@@ -46,8 +46,8 @@ type Objects interface {
 type Announcement struct {
 	// Endpoints are URLs the holder serves, the ones to try first first.
 	Endpoints []string `json:"endpoints,omitempty"`
-	// CertSHA256 is the hex digest of the certificate those endpoints present.
-	CertSHA256 string `json:"certSHA256,omitempty"`
+	// Certificate is the one, in DER, that those endpoints present.
+	Certificate []byte `json:"certificate,omitempty"`
 	// Secret is what a caller proves that it can read the bucket with.
 	Secret string `json:"secret,omitempty"`
 }

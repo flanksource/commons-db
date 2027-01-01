@@ -4,10 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"crypto/tls"
-	"encoding/hex"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,9 +34,15 @@ type peer struct {
 
 // reach is the host at the first endpoint of announcement that answers as it.
 func reach(ctx context.Context, announcement objectstore.Announcement) (*peer, error) {
+	certificate, err := x509.ParseCertificate(announcement.Certificate)
+	if err != nil {
+		return nil, fmt.Errorf("the certificate in the lease: %w", err)
+	}
+	trusted := x509.NewCertPool()
+	trusted.AddCert(certificate)
 	errs := []error{errors.New("the elected host cannot be reached")}
 	for _, endpoint := range announcement.Endpoints {
-		p := newPeer(endpoint, announcement)
+		p := newPeer(endpoint, announcement.Secret, trusted)
 		if p == nil {
 			continue
 		}
@@ -54,7 +58,7 @@ func reach(ctx context.Context, announcement objectstore.Announcement) (*peer, e
 
 // newPeer is nil for a unix socket that is not on this host. One that is there by
 // the same path but another host's refuses the secret.
-func newPeer(endpoint string, announcement objectstore.Announcement) *peer {
+func newPeer(endpoint, secret string, trusted *x509.CertPool) *peer {
 	dialer := &net.Dialer{Timeout: dialTimeout}
 	transport := &http.Transport{ResponseHeaderTimeout: requestTimeout, DialContext: dialer.DialContext}
 	if socket, ok := strings.CutPrefix(endpoint, unixScheme); ok {
@@ -66,20 +70,8 @@ func newPeer(endpoint string, announcement objectstore.Announcement) *peer {
 		}
 		endpoint = "http://local"
 	}
-	transport.TLSClientConfig = &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		// The certificate is not checked against authorities but, in
-		// VerifyConnection, against the digest the lease holds.
-		InsecureSkipVerify: true,
-		VerifyConnection: func(state tls.ConnectionState) error {
-			sum := sha256.Sum256(state.PeerCertificates[0].Raw)
-			if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(announcement.CertSHA256)) != 1 {
-				return errors.New("its certificate is not the elected host's")
-			}
-			return nil
-		},
-	}
-	return &peer{base: endpoint, secret: announcement.Secret, transport: transport}
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: trusted, ServerName: serverName}
+	return &peer{base: endpoint, secret: secret, transport: transport}
 }
 
 func (p *peer) close() {

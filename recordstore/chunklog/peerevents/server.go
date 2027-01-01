@@ -5,12 +5,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -97,8 +95,7 @@ func Listen(options ServerOptions) (*Server, error) {
 		return nil, fmt.Errorf("peerevents: %w", err)
 	}
 	s := &Server{secret: rand.Text(), bus: chunklog.NewBus()}
-	sum := sha256.Sum256(certificate.Certificate[0])
-	s.announcement = objectstore.Announcement{CertSHA256: hex.EncodeToString(sum[:]), Secret: s.secret}
+	s.announcement = objectstore.Announcement{Certificate: certificate.Certificate[0], Secret: s.secret}
 	listeners := []net.Listener{tls.NewListener(plain, &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS13})}
 	if options.Socket != "" {
 		local, err := localowner.Listen(options.Socket)
@@ -267,8 +264,12 @@ func advertised(hosts []string, port int) ([]string, error) {
 	return urls, nil
 }
 
-// newCertificate is a certificate no authority signed: callers know it by its
-// digest.
+// serverName is what every certificate is for, as hosts have no name in common
+// with their endpoints.
+const serverName = "chunklog-peer"
+
+// newCertificate is a certificate no authority signed: callers trust it because
+// the lease holds it. It is valid for long enough that no host's clock matters.
 func newCertificate() (tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -283,8 +284,8 @@ func newCertificate() (tls.Certificate, error) {
 		return tls.Certificate{}, err
 	}
 	template := &x509.Certificate{
-		SerialNumber: serial, Subject: pkix.Name{CommonName: host},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(10, 0, 0),
+		SerialNumber: serial, Subject: pkix.Name{CommonName: host}, DNSNames: []string{serverName},
+		NotBefore: time.Now().AddDate(-10, 0, 0), NotAfter: time.Now().AddDate(10, 0, 0),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
