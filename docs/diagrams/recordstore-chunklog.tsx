@@ -20,11 +20,11 @@ export default function Chunklog() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>
                 <Card id={id('w1')} label="Node A" color={EXTERNAL} width={SIDE}>
-                  <Title size={16}>Writer over ndjson</Title>
-                  <Line size={13}>Appends locally, ships every FlushInterval</Line>
+                  <Title size={16}>Writer over a local store</Title>
+                  <Line size={13}>Appends locally, returns once the rows are shipped</Line>
                 </Card>
                 <Card id={id('w2')} label="Node B" color={EXTERNAL} width={SIDE}>
-                  <Title size={16}>Writer over ndjson</Title>
+                  <Title size={16}>Writer over a local store</Title>
                   <Line size={13}>Has its own node identity and seqs</Line>
                 </Card>
               </div>
@@ -35,10 +35,10 @@ export default function Chunklog() {
                   <Chip color={SHARED}>t0 · plain ndjson</Chip>
                   <Chip color={SHARED}>t1 · zstd, gseqs</Chip>
                   <Chip color={SHARED}>t2… · merged</Chip>
-                  <Chip color={SHARED}>floor</Chip>
+                  <Chip color={SHARED}>head · the commit</Chip>
                   <Chip color={SHARED}>_sqlite</Chip>
                 </Chips>
-                <Line size={13}>DirStore, S3, GCS, SFTP or SMB. Commits use PutIfAbsent.</Line>
+                <Line size={13}>DirStore, S3 or GCS. Each commit creates the next head.</Line>
               </Card>
 
               <Card id={id('compactor')} label="Compactor" color={CONTRACT} width={SIDE}>

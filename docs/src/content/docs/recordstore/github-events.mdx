@@ -1,0 +1,149 @@
+---
+title: GitHub events
+description: Store GitHub webhooks in a replicated log and keep an account's repositories, branches, pull requests and checks in L0 on every node.
+---
+
+`git/githubevents` turns GitHub webhooks into an event log, and the log into L0 caches of an account's repositories, branches, pull requests and checks. `recordstore/githublog` keeps the log in a [replicated chunk log](/recordstore/backends/chunklog/), so any node can receive a webhook and every node sees it.
+
+| Part | Package | Runs on | Does |
+| --- | --- | --- | --- |
+| `NewHandler` | `git/githubevents` | every node that receives webhooks | checks the signature, appends the event, answers 202 |
+| `Log`, `Feed`, `Snapshots` | `recordstore/githublog` | every node; snapshots on the compactor | store and read the events |
+| `Projector`, `Caches` | `git/githubevents` | every node | fold the events into L0 collections |
+| `Reconciler` | `git/githubevents` | one elected node | reads from the API what webhooks leave open |
+| `Refresher` | `git/githubevents` | one elected node | reads again what is active, and finds what had no event |
+| `Redelivery` | `git/githubevents` | one elected node | asks GitHub to send failed webhooks again |
+
+## Receiving
+
+```go
+verifier, err := webhookauth.New(webhookauth.Auth{Github: &webhookauth.Github{Token: secret}}, webhookauth.Options{Resolve: resolve})
+handler, err := githubevents.NewHandler(githubevents.HandlerOptions{Verifier: verifier, Log: githublog.Log{Backend: writer}})
+```
+
+Set the webhook's content type to `application/json`. The handler answers:
+- **202** once the event is in the log. With the writer's default ack, that means it is in the object store.
+- **503** when it could not be stored. GitHub does not send a failed webhook again by itself; `Redelivery` asks it to.
+
+An event is keyed by its `X-GitHub-Delivery` id, which a redelivery keeps, so a node stores it once. Each account has one stream, `gh.<host>.<account id>`, which a rename keeps. The signature is not stored. Events of types the caches do not use are stored too.
+
+## Storing and compacting
+
+```go
+schemas := recordstore.NewSchemas()
+err := githublog.Register(schemas)
+
+snapshots, err := githublog.NewSnapshots(githublog.SnapshotOptions{Store: store, Prefix: "github", Reader: reader})
+compactor, err := chunklog.NewCompactor(ctx, chunklog.CompactorOptions{
+    Store: store, Prefix: "github", Node: node, Lease: locker, LeaseKey: "compactor",
+    Interval: githublog.Interval, Tiers: githublog.Tiers(), Expire: githublog.Expire,
+    Hooks: []chunklog.PassHook{snapshots.Hook},
+})
+```
+
+Give the events a prefix of their own, because a compactor applies its tiers to every kind under its prefix.
+
+| Age | What happens |
+| --- | --- |
+| 30 seconds | events get their global seq |
+| 1 hour | merged into a chunk per hour |
+| 7 days | merged into a chunk per day, without their payloads |
+| 30 days | expired |
+
+The hook folds compacted events into a snapshot of the account's state, at most every 10 minutes. A node starts from the snapshot and reads only the events after it. The state outlives the events: an event expires only after it was folded in.
+
+## Caching
+
+```go
+caches, err := githubevents.OpenCaches(ctx, githubevents.CacheOptions{Database: database, OnError: onError})
+projector, err := githubevents.NewProjector(githubevents.ProjectorOptions{
+    Feed: githublog.Feed{Reader: reader, Snapshots: snapshots}, Caches: caches, Reconciler: reconciler,
+})
+go projector.Run(ctx)
+
+page, err := caches.PullRequests.Query(ctx, collection.Query[githubevents.Row[git.PullRequest]]{
+    Scopes: []string{githubevents.Stream("github.com", ownerID)}, Filters: map[string][]string{"state": {"open"}},
+})
+```
+
+| Collection | Row ID | From |
+| --- | --- | --- |
+| `Accounts` | account id | every event; `installation` for whether the App is installed or suspended |
+| `Repositories` | repository id | the repository in every event |
+| `Branches` | `<repository id>/<branch>` | `push` |
+| `PullRequests` | `<repository id>/<number>` | `pull_request` and its review events |
+| `Checks` | `<repository id>/<sha>/<type>/<name>` | `check_run`, `check_suite`, `workflow_run`, `status` |
+
+:::caution
+The caches hold private repositories and check no access. Authorize every read in the application that serves them.
+:::
+
+GitHub delivers events late, twice and out of order. Each row therefore has a version, mostly GitHub's own `updated_at`, and an older event never replaces a newer row. What was deleted leaves a tombstone, so a late event does not bring it back. Every node comes to the same rows whatever order it reads the events in.
+
+Rows of a repository that is taken away from the App are removed, because nothing would keep them current. Checks, closed pull requests and tombstones are removed 30 days after they ended.
+
+### Starting warm
+
+`Database` is a [`sqlite.DB`](/sqlite/database/) that keeps each collection's rows in a table: `github_accounts`, `github_repositories`, `github_branches`, `github_pull_requests` and `github_checks`. `OpenCaches` fills L0 from them, so a restarted process serves the rows it had at once, even while the log or GitHub cannot be reached. Once the projector has read the whole log, it brings the rows up to date in one step. `Live` is false until then. One process writes a database.
+
+### Refreshing
+
+Events do not tell of what was there before the webhook was set up, or of what a lost one said. The elected node finds that out from the API and appends what differs to the log, for every node:
+
+```go
+refresher, err := githubevents.NewRefresher(githubevents.RefresherOptions{
+    Lister: githubevents.Repositories{Open: openRepository, List: listRepositories},
+    Caches: caches, Log: log, Elected: server.Elected, Live: projector.Live,
+})
+go refresher.Run(ctx)
+```
+
+| What | Read again |
+| --- | --- |
+| The list of repositories | every hour (`Discover`) |
+| Branches and open pull requests of a repository that, or an open pull request of which, changed in the last 10 days (`Recent`) | every 15 minutes (`Active`) |
+| The same of any other repository | every day (`Quiet`) |
+| An archived repository | never, after the first time |
+| Merged and closed pull requests, finished checks | never |
+
+A read of a repository is one list of its open pull requests and one `ls-remote`. A pull request is read by itself only when it was open and is no longer listed, or to learn whether a recent one can be merged. Reads happen in the background, and rows are served as they are meanwhile. The database remembers when each repository was read, so a restart does not read them all again. Only an event reopens a closed pull request, or finding it in the list of open ones.
+
+Checks are not read again. One whose last webhook was lost stays unfinished until GitHub sends it again or it is pruned.
+
+### What the API has to say
+
+GitHub works out whether a pull request can be merged only when asked, and dates pushes to the second. The elected node reads such things from the API and appends the answer to the log as a `reconcile` event, so one read serves every node.
+
+```go
+reconciler, err := githubevents.NewReconciler(githubevents.ReconcilerOptions{
+    Source: githubevents.Repositories{Open: openRepository}, Log: log, Elected: server.Elected,
+})
+go reconciler.Run(ctx)
+```
+
+`Elected` can be a [`peerevents` server's](/recordstore/backends/chunklog/#electing-and-waking-up-over-the-bucket), or anything else that is true on one node. Two nodes reading at once only costs an extra call.
+
+### Failed deliveries
+
+```go
+deliveries, err := git.NewGitHubDeliveries(connection) // a GitHub App connection
+redelivery := &githubevents.Redelivery{Deliveries: deliveries, Elected: server.Elected}
+go redelivery.Run(ctx)
+```
+
+Every 5 minutes it lists the App's deliveries and asks again for each event that no attempt delivered. GitHub keeps deliveries for three days. Webhooks set up on a repository or organization, rather than an App, are not covered.
+
+## With git/pullrequests
+
+`git/pullrequests` polls each repository's refs every minute. Told of changes by the projector, it needs to poll only for what was missed:
+
+```go
+pulls, err := pullrequests.New(ctx, pullrequests.Options{ /* … */
+    Live: func(scope string) bool { return projector.Live(streamOf(scope)) },
+})
+options.PullRequest = func(ctx context.Context, repository githubevents.Repository, pull git.PullRequest) error {
+    return pulls.Apply(ctx, scopeOf(repository), pull)
+}
+```
+
+While `Live` is true a scope is polled every `LiveInterval` (15 minutes) instead of every `Interval`. When the log cannot be read, `Live` turns false within a minute and polling speeds up again. `Invalidate` reads one pull request again.

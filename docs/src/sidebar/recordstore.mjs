@@ -24,6 +24,7 @@ export default {
     { label: "Following and indexing", slug: "recordstore/following" },
     { label: "Probes: cursor sources", slug: "recordstore/probes" },
     { label: "Multiple processes", slug: "recordstore/multi-process" },
+    { label: "GitHub events", slug: "recordstore/github-events" },
     { label: "Writing a backend", slug: "recordstore/custom-backend" },
     { label: "Worked examples", slug: "recordstore/examples" },
     {

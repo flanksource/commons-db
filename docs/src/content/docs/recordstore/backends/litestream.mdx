@@ -39,11 +39,15 @@ backend, err := sqlite.Open(sqlite.Options{
 	SweepInterval: 10 * time.Minute,
 	Replica: &sqlite.Replica{
 		Client:            client,
+		Lease:             locker.Mutex("records", lease.LockOptions{Holder: hostname}),
+		Lost:              func(err error) { stop(err) },
 		SnapshotInterval:  6 * time.Hour,
 		SnapshotRetention: 7 * 24 * time.Hour,
 	},
 })
 ```
+
+`locker` is any [lease](/recordstore/backends/chunklog/#the-lease) backend that every host replicating to this path shares. `lease/objectstore` needs nothing but the bucket.
 
 See the [connections guide](/connections/overview/) for how an S3 connection resolves its keys.
 
@@ -54,6 +58,9 @@ See the [connections guide](/connections/overview/) for how an S3 connection res
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `Client` | yes | `func(name string) (litestream.ReplicaClient, error)`, which builds the storage client for `name`, the versioned file such as `v6/records.sqlite`. Its path must include `name`. `litestreams3.Client(conn)` returns one. |
+| `Lease` | yes | the mutex held while this process replicates, so that two hosts never write one replica. It is taken before the file is restored. |
+| `LeaseWait` | no | how long to wait for it before the open fails. Zero is a minute. Make it longer than the lease's TTL, because the holder before may have crashed. |
+| `Lost` | no | called when the lease is lost while replicating. Replication has stopped by then and does not start again in this process, so the program should exit. |
 | `SnapshotInterval` | no | how often a full copy of the file is uploaded. Zero is Litestream's default of a day. |
 | `SnapshotRetention` | no | how long snapshots, and the changes after the oldest one kept, stay in the replica: how far back a restore can go. Zero is Litestream's default of a day. |
 
@@ -91,5 +98,6 @@ Litestream signs with static keys only, so a connection that sets `AssumeRole` o
 ## Limits
 
 - **Static keys only.** No assumed roles or session tokens.
-- **One writer per replica path.** Replicate from the process that owns the file; with [`recordstore/owner`](/recordstore/multi-process/), that is the owner.
+- **One writer per replica path.** Replicate from the process that owns the file; with [`recordstore/owner`](/recordstore/multi-process/), that is the owner. A process that takes over can wait up to `LeaseWait` for the lease of one that crashed.
+- **Remove a stale file before reusing a host.** A file that exists is not restored. When another host has written the replica since, the file left on this one is behind it, so delete it before opening the store here again.
 - **The replica is a copy of the file, not a stream log.** It restores the file as it was, including expired streams not yet swept.
