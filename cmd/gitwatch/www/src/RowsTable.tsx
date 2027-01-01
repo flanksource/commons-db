@@ -1,8 +1,7 @@
-import type { ReactNode } from "react";
 import { formatDuration } from "@flanksource/clicky-ui/utils";
 import { Badge, DataTable, ProgressBar, type BadgeTone, type DataTableColumn, type DataTableProps } from "@flanksource/clicky-ui/data";
-import { SegmentedControl } from "@flanksource/clicky-ui/components";
 import { UiCircleOutline, UiFolderGit, UiGitCommit, UiGitPr, UiListChecks } from "@flanksource/clicky-ui/icons";
+import { barOf, searchOf, type Filters } from "./filters";
 import { clock, link, ranFor, type Check, type Kind, type Row, type Tone } from "./model";
 import { useNow } from "./useView";
 
@@ -48,9 +47,6 @@ function What({ row, linked }: { row: Row; linked: boolean }) {
   );
 }
 
-/** A search and the choices beside it. */
-export interface Filters { hint: string; text: string; search: (text: string) => void; choices: [string, string][]; chosen: string; choose: (id: string) => void; action?: ReactNode }
-
 const width = (pixels: number) => ({ minWidth: pixels, maxWidth: pixels });
 
 /** Rows of the live view, or of an L0 table. The keys are those to sort by, and open is the address of a row's page. */
@@ -69,14 +65,3 @@ export function RowsTable({ rows, time, what, state, duration, commit, sortable 
       {...(filters ? { externalSearch: searchOf(filters), filterBarProps: barOf(filters) } : { showGlobalFilter: false, showDensityControl: false })} {...table} />
   );
 }
-
-export const searchOf = ({ hint, text, search }: Filters) => ({ value: text, onChange: search, placeholder: hint, ariaLabel: hint });
-export const barOf = ({ choices, chosen, choose, action }: Filters) => ({
-  className: "max-sm:flex-wrap",
-  children: (
-    <>
-      {choices.length > 0 && <SegmentedControl aria-label="Show" size="sm" wrap className="max-sm:order-last max-sm:basis-full" value={chosen} onChange={choose} options={choices.map(([id, label]) => ({ id, label }))} />}
-      {action}
-    </>
-  ),
-});

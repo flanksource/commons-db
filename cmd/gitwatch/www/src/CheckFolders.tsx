@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Badge, DataTable } from "@flanksource/clicky-ui/data";
 import { UiFolder } from "@flanksource/clicky-ui/icons";
-import { barOf, searchOf, type Filters } from "./RowsTable";
+import { barOf, searchOf, type Filters } from "./filters";
 import { addressOf, type Route } from "./navigation";
 import { clock, foldersAt, type CheckFolder } from "./model";
 

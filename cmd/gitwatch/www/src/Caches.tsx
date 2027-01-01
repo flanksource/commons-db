@@ -5,7 +5,8 @@ import { CacheView } from "@flanksource/clicky-ui/devtools";
 import { useCacheResource, type SortState } from "@flanksource/clicky-ui/hooks";
 import { CheckFolders } from "./CheckFolders";
 import { addressOf, go, labelOf, listOf, repositoryTabs, type Route } from "./navigation";
-import { RowsTable, type Filters } from "./RowsTable";
+import type { Filters } from "./filters";
+import { RowsTable } from "./RowsTable";
 import { fieldsOf, lineOf, link, matching, newest, type CacheRow, type Picked, type Row, type Table } from "./model";
 
 interface Spec {

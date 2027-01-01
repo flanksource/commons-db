@@ -1,30 +1,24 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { CopyButton, Field, InputField, Panel } from "@flanksource/clicky-ui/components";
 import { Callout } from "@flanksource/clicky-ui/data";
+import { addressOf } from "./navigation";
 import { forwardCommand, validOrganization, type Setup as Settings } from "./model";
 
 const prepare = ["gh auth refresh -h github.com -s admin:org_hook", "gh extension install cli/gh-webhook"];
 const remembered = "gitwatch.organization";
 
 function useSettings() {
-  const [settings, setSettings] = useState<Settings>();
-  const [error, setError] = useState("");
-  useEffect(() => {
-    const load = async () => {
-      try {
-        const response = await fetch("/api/setup");
-        if (!response.ok) throw new Error(await response.text());
-        setSettings(await response.json());
-        setError("");
-      } catch (reason) {
-        setError(String(reason));
-      }
-    };
-    void load();
-    const timer = setInterval(load, 2000);
-    return () => clearInterval(timer);
-  }, []);
-  return { settings, error };
+  const { data: settings, error } = useQuery({
+    queryKey: ["setup"],
+    refetchInterval: 2000,
+    queryFn: async ({ signal }): Promise<Settings> => {
+      const response = await fetch("/api/setup", { signal });
+      if (!response.ok) throw new Error(await response.text());
+      return response.json();
+    },
+  });
+  return { settings, error: error ? String(error) : "" };
 }
 
 export function Setup({ account }: { account?: string }) {
@@ -69,6 +63,6 @@ function Arrival({ settings, error }: { settings?: Settings; error: string }) {
   if (settings?.rejectedAt) {
     return <Callout variant="caution" label="The secret does not match">An event arrived, but it was not signed with the secret above, so gitwatch did not keep it. Stop the command, copy it again and run it.</Callout>;
   }
-  if (settings?.receivedAt) return <Callout variant="tip" label="It works">An event arrived and its secret matches. Next time, start gitwatch and run the same command. <a className="text-primary underline" href="#live">Open the live view</a></Callout>;
+  if (settings?.receivedAt) return <Callout variant="tip" label="It works">An event arrived and its secret matches. Next time, start gitwatch and run the same command. <a className="text-primary underline" href={addressOf({ id: "live" })}>Open the live view</a></Callout>;
   return <Callout variant="note" label="Listening">Once the command runs, anything that happens in the organization will do, such as a push or a comment.</Callout>;
 }

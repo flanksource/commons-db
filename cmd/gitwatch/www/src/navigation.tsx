@@ -59,7 +59,9 @@ export const go = (route: Route) => { location.hash = addressOf(route); };
 /** The view that a route's rows come from: a repository's page shows one of several. */
 export const listOf = (at: Route): ViewID => at.id === "repositories" && at.repository ? (at.tab as ViewID | undefined) ?? repositoryTabs[0].id : at.id;
 
-export const labelOf = (id: ViewID) => [...activity, ...more].find((place) => place.id === id)!.label;
+const labels = Object.fromEntries([...activity, ...more].map(({ id, label }) => [id, label])) as Record<ViewID, string>;
+
+export const labelOf = (id: ViewID) => labels[id];
 
 /** What leads to where the page is. The last one is the page itself. */
 export function trailOf(at: Route): { label: string; to: string }[] {

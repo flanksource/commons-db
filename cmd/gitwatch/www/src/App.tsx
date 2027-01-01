@@ -72,20 +72,43 @@ function List({ at, view, now }: { at: Route; view: View; now: number }) {
 
 interface Connection { overview?: Overview; lost: boolean; now: number }
 
-function Heading({ at, overview, lost, now }: Connection & { at: Route }) {
-  const trail = trailOf(at);
-  const quiet = quietFor(overview, now), last = overview?.lastEventAt;
-  const trouble = lost ? "Reconnecting" : !overview ? "Connecting" : overview.catchingUp ? "Catching up" : quiet ? `No events for ${quiet}` : "";
+function troubleOf({ overview, lost, now }: Connection): string {
+  if (lost) return "Reconnecting";
+  if (!overview) return "Connecting";
+  if (overview.catchingUp) return "Catching up";
+  const quiet = quietFor(overview, now);
+  return quiet ? `No events for ${quiet}` : "";
+}
+
+function Heading({ at, ...connection }: Connection & { at: Route }) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-      <h1 className="flex min-w-0 flex-wrap items-center gap-x-2 text-base font-semibold">
-        {trail.map(({ label, to }, i) => i === trail.length - 1 && at.row === undefined ? <span key={to}>{label}</span>
-          : <span key={to} className="flex items-center gap-x-2"><a className="text-primary hover:underline" href={to}>{label}</a><span className="text-muted-foreground" aria-hidden="true">/</span></span>)}
-        {at.row !== undefined && <span>Details</span>}
-      </h1>
-      <span role="status"><Badge tone={trouble ? "warning" : last ? "success" : "info"}>{trouble || (last ? "Live" : "Waiting for events")}</Badge></span>
-      {last && <span className="text-sm text-muted-foreground">{quiet || lost ? `last event at ${clock(last, now)}` : `last event ${ago(now - Date.parse(last))} ago`}</span>}
+      <Trail at={at} />
+      <Status {...connection} />
     </div>
+  );
+}
+
+function Trail({ at }: { at: Route }) {
+  const trail = trailOf(at);
+  const here = at.row === undefined ? trail.pop()?.label : "Details";
+  return (
+    <h1 className="flex min-w-0 flex-wrap items-center gap-x-2 text-base font-semibold">
+      {trail.map(({ label, to }) => <span key={to} className="flex items-center gap-x-2"><a className="text-primary hover:underline" href={to}>{label}</a><span className="text-muted-foreground" aria-hidden="true">/</span></span>)}
+      <span>{here}</span>
+    </h1>
+  );
+}
+
+function Status(connection: Connection) {
+  const { overview, lost, now } = connection;
+  const trouble = troubleOf(connection), last = overview?.lastEventAt;
+  const fine = last ? <Badge tone="success">Live</Badge> : <Badge tone="info">Waiting for events</Badge>;
+  return (
+    <>
+      <span role="status">{trouble ? <Badge tone="warning">{trouble}</Badge> : fine}</span>
+      {last && <span className="text-sm text-muted-foreground">{lost || quietFor(overview, now) ? `last event at ${clock(last, now)}` : `last event ${ago(now - Date.parse(last))} ago`}</span>}
+    </>
   );
 }
 
