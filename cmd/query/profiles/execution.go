@@ -103,13 +103,13 @@ func (h *execHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// sampling is a different POST on a sibling path, so it is excluded by name
 	// rather than swallowed here.
 	if r.Method == http.MethodPost {
-		if name, ok := h.profileName(r.URL.EscapedPath()); ok && name != sampleProfileName {
+		if name, ok := h.profileName(r.URL.EscapedPath()); ok && name != SampleProfileName {
 			h.execute(w, r, name, nil)
 			return
 		}
 	}
 	if r.Method == http.MethodOptions {
-		if name, ok := h.profileName(r.URL.EscapedPath()); ok && name != sampleProfileName {
+		if name, ok := h.profileName(r.URL.EscapedPath()); ok && name != SampleProfileName {
 			// Without the origin, the preflight fails and the request it was
 			// clearing is never sent — so the methods allowed here would never
 			// be reached.

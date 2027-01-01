@@ -13,7 +13,7 @@ import (
 // sibling of it, so evaluating a path costs no second profile name: the exec
 // handler only claims single-segment /profile/{name}, and the sample handler
 // only claims that segment exactly.
-const sampleJSONPathPath = "/profile/" + sampleProfileName + "/jsonpath"
+const sampleJSONPathPath = "/profile/" + SampleProfileName + "/jsonpath"
 
 type sampleJSONPathHandler struct {
 	prefix string

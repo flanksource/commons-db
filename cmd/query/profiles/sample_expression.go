@@ -13,7 +13,7 @@ import (
 
 // sampleExpressionPath is a child of the reserved "sample" name, like the
 // jsonpath evaluator, so previewing an expression costs no second profile name.
-const sampleExpressionPath = "/profile/" + sampleProfileName + "/expression"
+const sampleExpressionPath = "/profile/" + SampleProfileName + "/expression"
 
 type sampleExpressionHandler struct {
 	prefix string

@@ -275,7 +275,7 @@ func (a *App) Serve(parent context.Context, root *cobra.Command, configDir strin
 	httpServer := &http.Server{
 		// TimingMiddleware goes inside Compress so `total` covers the handler, and
 		// it forwards Flush, which the event streams need.
-		Addr: address, Handler: rpc.Compress(rpchttp.TimingMiddleware(devtoolsHandler)),
+		Addr: address, Handler: rpc.Compress(rpchttp.TimingMiddleware(refuseCrossOriginWrites("/api/v1", devtoolsHandler))),
 		ReadTimeout: 30 * time.Second, WriteTimeout: 0, IdleTimeout: 90 * time.Second,
 	}
 	go func() {
