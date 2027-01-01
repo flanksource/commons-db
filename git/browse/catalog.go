@@ -3,6 +3,7 @@ package browse
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"golang.org/x/sync/errgroup"
 
@@ -67,6 +68,31 @@ func (s *Service) Refs(ctx context.Context, request Request) (Refs, error) {
 	}
 	if remote.Head != nil {
 		output.Head = &Ref{Name: remote.Head.Name, SHA: remote.Head.SHA}
+	}
+	return output, nil
+}
+
+// PullRequests lists the repository's open pull requests.
+func (s *Service) PullRequests(ctx context.Context, request Request) ([]PullRequest, error) {
+	opened, err := s.Open(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Client.Provider.SupportsPullRequests() {
+		return nil, git.ErrPullRequestsUnsupported
+	}
+	pulls, err := opened.Client.Provider.ListPullRequests(ctx, opened.Repository.URL, git.ListPullRequestsOptions{Limit: request.Limit})
+	if err != nil {
+		return nil, err
+	}
+	output := make([]PullRequest, 0, len(pulls))
+	for _, pull := range pulls {
+		item := PullRequest{Number: pull.Number, Title: pull.Title, Name: pull.Head, SHA: pull.HeadSHA, Base: pull.Base,
+			Author: pull.Author, Date: pull.UpdatedAt, URL: pull.URL}
+		if !strings.EqualFold(pull.HeadRepository, opened.Name) {
+			item.Repository = pull.HeadRepository
+		}
+		output = append(output, item)
 	}
 	return output, nil
 }

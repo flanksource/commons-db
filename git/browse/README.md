@@ -1,6 +1,6 @@
 # Git browsing
 
-`browse.Service` resolves configured connections and repositories for read-only UI discovery. It lists redacted connections, repositories, refs, commit pages, files, pipelines and executions. `ReadFile` requires a full commit SHA and a repository-relative regular-file path; file discovery returns that SHA alongside the paths. Credentials stay in the server-side resolver.
+`browse.Service` resolves configured connections and repositories for read-only UI discovery. It lists redacted connections, repositories, refs, open pull requests, commit pages, files, pipelines and executions. `ReadFile` requires a full commit SHA and a repository-relative regular-file path; file discovery returns that SHA alongside the paths. Credentials stay in the server-side resolver.
 
 Construct a service with `browse.Options`: `Catalog` lists configured connection models, `Resolve` hydrates the selected connection's credential references, and `CacheDir` stores shared bare Git mirrors. Provider connections accept only repositories returned by that provider's catalog. A plain Git connection pins its repository and rejects a separate repo parameter.
 

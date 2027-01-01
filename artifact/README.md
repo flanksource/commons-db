@@ -21,3 +21,16 @@ Run the integration examples from the commons-db module directory using a dispos
 ```sh
 gavel test ginkgo ./artifact/cache_provider_db_test.go --skip-hooks
 ```
+
+## Content that lives elsewhere
+
+`SourceCache` reads content from its source on demand and keeps copies: a local file, then the shared provider, then `Source.Load`. Concurrent misses of a key load it once, and a failed load keeps nothing.
+
+```go
+cache, err := artifact.NewSourceCache(artifact.SourceCacheOptions{
+    Dir: dir, Provider: provider, TTL: 24 * time.Hour, MaxSize: 25 << 20,
+})
+file, hit, err := cache.Open(ctx, artifact.Source{Key: link, Load: load})
+```
+
+Use a canonical address as the key, never a signed one that expires. Without a `Provider` the local copies are not partitioned by tenant, so leave it out only in a single-tenant process. Nothing authorizes the caller: check access before `Open`.

@@ -17,7 +17,7 @@ import (
 // Operations are the read-only GET operations; Actions the POST operations
 // that change the git cache.
 var (
-	Operations = []string{"connections", "repos", "refs", "commits", "files", "pipelines", "pipeline-executions", "cache", "cache-owners"}
+	Operations = []string{"connections", "repos", "refs", "pull-requests", "commits", "files", "pipelines", "pipeline-executions", "cache", "cache-owners"}
 	Actions    = []string{"cache-prune", "cache-evict", "cache-rebind"}
 )
 
@@ -157,6 +157,8 @@ func execute(ctx context.Context, service *browse.Service, operation string, req
 		return service.Repositories(ctx, request)
 	case "refs":
 		return service.Refs(ctx, request)
+	case "pull-requests":
+		return service.PullRequests(ctx, request)
 	case "commits":
 		return service.Commits(ctx, request)
 	case "files":
@@ -181,7 +183,7 @@ func ErrorStatus(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, browse.ErrUnknownConnection), errors.Is(err, git.ErrPathNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, git.ErrPipelinesUnsupported):
+	case errors.Is(err, git.ErrPipelinesUnsupported), errors.Is(err, git.ErrPullRequestsUnsupported):
 		return http.StatusNotImplemented
 	}
 	return http.StatusBadGateway

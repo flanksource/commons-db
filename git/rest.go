@@ -41,6 +41,8 @@ type restClient struct {
 	base         *url.URL
 	http         *commonshttp.Client
 	installation *githubInstallation
+	tls          commonshttp.TLSConfig
+	defensive    bool
 }
 
 // restClientOptions configures newRESTClient for one Provider API at BaseURL,
@@ -95,7 +97,8 @@ func newRESTClient(options restClientOptions) (*restClient, error) {
 		// sits innermost.
 		client.Use(commonshttp.Defensive(commonshttp.DefensiveOptions{Public: true, Redirect: true}))
 	}
-	return &restClient{provider: provider, base: base, http: client, installation: options.Installation}, nil
+	return &restClient{provider: provider, base: base, http: client, installation: options.Installation,
+		tls: tlsOptions, defensive: options.Client.Defensive}, nil
 }
 
 // bearerFrom authenticates each request with a bearer token source hands out for it.
@@ -146,6 +149,8 @@ type restRequest struct {
 	Body     any
 	// Out decodes the JSON response, or receives the raw body when it is an io.Writer.
 	Out any
+	// Accept replaces the default application/json.
+	Accept string
 }
 
 // do sends options and returns the response headers.
@@ -165,6 +170,9 @@ func (c *restClient) do(ctx context.Context, options restRequest) (headers http.
 			return nil, err
 		}
 		request.Header("Authorization", "Bearer "+token)
+	}
+	if options.Accept != "" {
+		request.Header("Accept", options.Accept)
 	}
 	if body != nil {
 		request.Header("Content-Type", "application/json")

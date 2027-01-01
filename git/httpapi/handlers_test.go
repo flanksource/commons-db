@@ -74,6 +74,10 @@ func gitHTTPSpecs() {
 		api.Handler("refs")(response, httptest.NewRequest(http.MethodGet, "/git/refs?connection=missing", nil))
 		Expect(response.Code).To(Equal(http.StatusNotFound))
 	})
+	It("reports a provider without pull requests as unsupported", func() {
+		Expect(httpapi.ErrorStatus(git.ErrPullRequestsUnsupported)).To(Equal(http.StatusNotImplemented))
+	})
+
 	Describe("the git cache", gitCacheHTTPSpecs)
 }
 
