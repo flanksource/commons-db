@@ -183,7 +183,7 @@ func ErrorStatus(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, browse.ErrUnknownConnection), errors.Is(err, git.ErrPathNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, git.ErrPipelinesUnsupported):
+	case errors.Is(err, git.ErrPipelinesUnsupported), errors.Is(err, git.ErrPullRequestsUnsupported):
 		return http.StatusNotImplemented
 	}
 	return http.StatusBadGateway
