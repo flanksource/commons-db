@@ -1,12 +1,13 @@
 # Distributed leases
 
-Import `github.com/flanksource/commons-db/lease` to coordinate callers that share a backend and application scope. Keep the backend client open for the lifetime of its leases. The Redis/Valkey and Kubernetes backends live in the `lease/redis` and `lease/kubernetes` subpackages, so importing `lease` alone links neither the valkey nor the client-go dependency trees. `lease/leasetest` holds the ginkgo contract every backend passes.
+Import `github.com/flanksource/commons-db/lease` to coordinate callers that share a backend and application scope. Keep the backend client open for the lifetime of its leases. The Redis/Valkey, Kubernetes and object store backends live in the `lease/redis`, `lease/kubernetes` and `lease/objectstore` subpackages, so importing `lease` alone links neither the valkey nor the client-go dependency trees. `lease/leasetest` holds the ginkgo contract every backend passes.
 
 | Constructor | Client | Coordination boundary |
 | --- | --- | --- |
 | `NewSQLServer(db, Options{Scope: "deploy"})` | `*sql.DB` using the SQL Server driver | The current database and application scope |
 | `redis.New(client, ExpiringOptions{Options: Options{Scope: "deploy"}})` from `lease/redis` | `valkey.Client` connected to a Redis or Valkey primary | The primary's database and application scope |
 | `kubernetes.New(client, ExpiringOptions{Options: Options{Scope: "deploy"}})` from `lease/kubernetes` | A namespaced `CoordinationV1().Leases(namespace)` client | The cluster, namespace, and application scope |
+| `objectstore.New(objectstore.S3(client, bucket), objectstore.Options{ExpiringOptions: …, Prefix: "leases"})` from `lease/objectstore` | An S3 or GCS client, or `objectstore.Dir(dir)` | The bucket, prefix, and application scope |
 | `NewFile(dir, Options{Scope: "deploy"})` | A directory on a local filesystem | The processes on one host that share `dir`, and the application scope |
 
 ## Names and holders
@@ -81,7 +82,9 @@ Kubernetes requires `get`, `create`, and `update` on `coordination.k8s.io` Lease
 
 The file backend holds `flock` locks on `<dir>/<digest>.lock`, where the digest covers the scope and key. A mutex or writer takes it exclusively and a reader takes it shared. A waiting writer also holds `<dir>/<digest>.intent` exclusively, which turns new readers away until it acquires or leaves. The operating system releases a lock when its process exits, so a file lease never expires and is never lost. `GroupLock` returns `group locks are not supported by the file backend`. Use the file backend only on a local filesystem: `flock` over NFS detects a dead holder only when the NFS lease expires, and gives no loss signal. The lock files stay in `dir` after release.
 
-The default expiry is 30 seconds. Redis/Valkey and Kubernetes attempt renewal every third of the TTL and signal loss when ownership cannot be confirmed. A paused process may miss the notification deadline. Expiry permits another caller to acquire, and `Done()` is a cooperative notification. Both leave fencing to the protected storage. The acquisition context bounds acquisition. After loss or normal completion, stop guarded work and call `Unlock` to release any remaining ownership.
+The object store backend keeps each lease in `<prefix>/_owner/<scope>/<key>.json` and only ever replaces it conditionally: `If-Match` on S3, generation preconditions on GCS, a file lock in a directory. An S3-compatible service must support conditional writes. It has mutexes only: `ReadWriteLock` and `GroupLock` are refused. A released lease is marked and never deleted, so its `Epoch` only grows. Hosts' clocks are never compared: a caller takes over a lease once it has seen it unchanged for a full TTL on its own clock. Each renewal is a PUT, and waiting for a lease reads it every two seconds unless `RetryInterval` says otherwise. `Options.Announce` publishes endpoints, a certificate and a secret with the lease, which `Locker.Pointer(ctx, key)` returns to anyone who can read the bucket.
+
+The default expiry is 30 seconds. Redis/Valkey, Kubernetes and object stores attempt renewal every third of the TTL and signal loss when ownership cannot be confirmed. A paused process may miss the notification deadline. Expiry permits another caller to acquire, and `Done()` is a cooperative notification. Both leave fencing to the protected storage. The acquisition context bounds acquisition. After loss or normal completion, stop guarded work and call `Unlock` to release any remaining ownership.
 
 ## Integration tests
 

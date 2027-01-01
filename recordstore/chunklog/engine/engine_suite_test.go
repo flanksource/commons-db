@@ -37,7 +37,7 @@ func newWriter(store chunklog.Store, node string, now func() time.Time) *chunklo
 	Expect(err).NotTo(HaveOccurred())
 	writer, err := chunklog.NewWriter(chunklog.WriterOptions{
 		Local: local, Schema: recordstoretest.Schema, Dir: dir, Store: store, Prefix: prefix, Node: node,
-		FlushInterval: time.Hour, FlushBytes: 1 << 20, Now: now,
+		Ack: localAck, FlushInterval: time.Hour, FlushBytes: 1 << 20, Now: now,
 	})
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(writer.Close)
@@ -84,3 +84,6 @@ func newEngine(store chunklog.Store, liveStore *live.Store) *engine.Engine {
 	Expect(err).NotTo(HaveOccurred())
 	return e
 }
+
+// localAck lets a spec decide when rows are shipped.
+func localAck(string) chunklog.Ack { return chunklog.AckLocal }

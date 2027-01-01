@@ -2,11 +2,15 @@ package chunklog
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/flanksource/commons/logger"
@@ -16,16 +20,18 @@ import (
 )
 
 // errLostRace stops a pass whose commit a rival made first.
-var errLostRace = errors.New("chunklog: another compactor committed this range first")
+var errLostRace = errors.New("chunklog: another compactor committed this stream first")
+
+const defaultMaxPassBytes = 64 << 20
 
 // CompactorOptions configure a compactor.
 type CompactorOptions struct {
 	// Store must be able to create only if absent, which is what keeps a rival from
-	// committing the same gseqs: the lease alone does not, as a compactor can keep
+	// making the same commit: the lease alone does not, as a compactor can keep
 	// working after losing it.
 	Store  Store
 	Prefix string
-	// Node names this compactor in manifests and lease holders.
+	// Node names this compactor in heads and lease holders.
 	Node string
 
 	Tiers []Tier
@@ -41,6 +47,11 @@ type CompactorOptions struct {
 
 	// Interval is how often Run tries a pass.
 	Interval time.Duration
+
+	// MaxPassBytes bounds the interim chunks one pass reads of a stream, and so
+	// its memory; what is left waits for the next pass. Zero is 64 MiB. A pass
+	// always takes at least one chunk.
+	MaxPassBytes int
 
 	// Hooks run for every stream after it is compacted, while the lease is
 	// held: a sqlite tier folding the new rows in is one. A hook commits what
@@ -59,7 +70,7 @@ type PassHook func(ctx context.Context, held lease.Lease, ref StreamRef) error
 type Compactor struct {
 	options CompactorOptions
 	tiers   []compiledTier
-	cache   manifests
+	heads   heads
 }
 
 // PassResult reports what a pass did.
@@ -70,6 +81,11 @@ type PassResult struct {
 	Merged    int
 	Expired   int
 	Deleted   int
+	// Quarantined counts the interim chunks set aside because they cannot be
+	// decoded.
+	Quarantined int
+	// Lost counts the rows that were gone before their node shipped them.
+	Lost int64
 }
 
 // NewCompactor validates options.
@@ -81,14 +97,17 @@ func NewCompactor(ctx context.Context, options CompactorOptions) (*Compactor, er
 		return nil, errors.New("chunklog: compactor needs a lease and a lease key")
 	case options.Interval <= 0:
 		return nil, errors.New("chunklog: compactor needs a positive interval")
-	case options.Expire < 0:
-		return nil, errors.New("chunklog: compactor expiry cannot be negative")
+	case options.Expire < 0 || options.MaxPassBytes < 0:
+		return nil, errors.New("chunklog: compactor expiry and pass size cannot be negative")
 	}
 	if err := ValidateNode(options.Node); err != nil {
 		return nil, err
 	}
 	if options.Now == nil {
 		options.Now = time.Now
+	}
+	if options.MaxPassBytes == 0 {
+		options.MaxPassBytes = defaultMaxPassBytes
 	}
 	tiers, err := compileTiers(ctx, options.Tiers)
 	if err != nil {
@@ -157,25 +176,22 @@ func (c *Compactor) pass(ctx context.Context, held lease.Lease) (PassResult, err
 }
 
 func (c *Compactor) stream(ctx context.Context, held lease.Lease, ref StreamRef, result *PassResult) error {
-	v, err := loadView(ctx, c.options.Store, &c.cache, c.options.Prefix, ref)
+	head, err := c.heads.latest(ctx, c.options.Store, c.options.Prefix, ref)
 	if err != nil {
 		return err
 	}
-	if err := c.collect(ctx, v, result); err != nil {
+	if err := c.collect(ctx, ref, head, result); err != nil {
 		return err
 	}
-	sequenced, err := c.sequence(ctx, held, v)
-	result.Sequenced += sequenced
-	if err != nil {
+	p := &pass{Compactor: c, held: held, ref: ref, head: head, result: result}
+	if err := p.heal(ctx); err != nil {
+		return err
+	}
+	if err := p.sequence(ctx); err != nil {
 		return err
 	}
 	for tier := 1; tier < len(c.tiers); tier++ {
-		if v, err = loadView(ctx, c.options.Store, &c.cache, c.options.Prefix, ref); err != nil {
-			return err
-		}
-		merged, err := c.merge(ctx, held, v, tier)
-		result.Merged += merged
-		if err != nil {
+		if err := p.merge(ctx, tier); err != nil {
 			return err
 		}
 	}
@@ -187,124 +203,222 @@ func (c *Compactor) stream(ctx context.Context, held lease.Lease, ref StreamRef,
 	if c.options.Expire == 0 {
 		return nil
 	}
-	if v, err = loadView(ctx, c.options.Store, &c.cache, c.options.Prefix, ref); err != nil {
-		return err
-	}
-	expired, err := c.expire(ctx, held, v)
-	result.Expired += expired
-	return err
+	return p.expire(ctx)
 }
 
-// collect deletes what the view says no reader needs: superseded keys, fully
-// sequenced interim chunks, old floors and chunks that lost their commit.
-func (c *Compactor) collect(ctx context.Context, v view, result *PassResult) error {
-	for _, key := range v.Garbage {
+// collect deletes what head says no reader needs.
+func (c *Compactor) collect(ctx context.Context, ref StreamRef, head StreamHead, result *PassResult) error {
+	keys, err := garbage(ctx, c.options.Store, c.options.Prefix, ref, head)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
 		if err := c.options.Store.Delete(ctx, key); err != nil {
 			return err
 		}
 	}
-	c.cache.forget(v.Garbage...)
-	result.Deleted += len(v.Garbage)
+	result.Deleted += len(keys)
 	return nil
 }
 
-// sequence folds the interim chunks ready to sequence into the first tier.
-// A node's chunks are taken in local seq order while they continue its
-// sequenced rows; a gap waits for the chunk that fills it. The nodes'
-// rows are merged by writer time, then node, then seq, and numbered on from
-// the last committed gseq; dropped rows leave their gseq as a gap.
-func (c *Compactor) sequence(ctx context.Context, held lease.Lease, v view) (int, error) {
-	queues, inputs, err := c.readyInterim(ctx, v)
-	if err != nil || len(inputs) == 0 {
-		return 0, err
+// pass is one compactor pass over one stream: head is the commit it last saw or
+// made, which its next commit follows.
+type pass struct {
+	*Compactor
+	held   lease.Lease
+	ref    StreamRef
+	head   StreamHead
+	result *PassResult
+}
+
+// heal takes back commit times that are ahead of now, which a compactor whose
+// clock was ahead left: every later commit would follow them, and no tier or
+// expiry would age the stream until the clock got there. When it is this clock
+// that is behind, the writers' clocks say so: no chunk is moved before its rows.
+func (p *pass) heal(ctx context.Context) error {
+	now := p.options.Now().UTC()
+	next := p.head.clone()
+	healed := false
+	var previous time.Time
+	for index := range next.Chunks {
+		chunk := &next.Chunks[index]
+		if chunk.CommittedTo.After(now) {
+			to := latest(now, time.Unix(0, chunk.LastTS).UTC(), previous)
+			if to.Before(chunk.CommittedTo) {
+				logger.Warnf("chunklog: stream %s: chunk %s was committed at %s, ahead of now; taking it for %s", p.ref, chunk.Key, chunk.CommittedTo, to)
+				chunk.CommittedTo, healed = to, true
+				if chunk.CommittedFrom.After(to) {
+					chunk.CommittedFrom = to
+				}
+			}
+		}
+		previous = chunk.CommittedTo
 	}
-	now := c.committedAt(v)
-	nodes := maps.Clone(v.Nodes)
-	next := v.LastGseq + 1
-	var batch outputBatch
+	if !healed {
+		return nil
+	}
+	return p.commit(ctx, next, nil)
+}
+
+func latest(times ...time.Time) time.Time {
+	var out time.Time
+	for _, t := range times {
+		if t.After(out) {
+			out = t
+		}
+	}
+	return out
+}
+
+// interim is what a pass read of the chunks ready to sequence: per node the rows
+// not yet sequenced and the highest seq of its chunks, and the keys read.
+type interim struct {
+	queues  map[string][]line
+	high    map[string]int64
+	inputs  []string
+	corrupt []string
+}
+
+// sequence folds the interim chunks ready to sequence into the first tier, in
+// one commit. A node's chunks are taken in local seq order. The nodes' rows are
+// merged by writer time, then node, then seq, and numbered on from the last
+// gseq; dropped rows leave their gseq as a gap.
+func (p *pass) sequence(ctx context.Context) error {
+	v, err := loadView(ctx, p.options.Store, &p.heads, p.options.Prefix, p.ref)
+	if err != nil {
+		return err
+	}
+	if v.head.N != p.head.N {
+		return errLostRace
+	}
+	in, err := p.readInterim(ctx, v)
+	if err != nil || len(in.inputs) == 0 {
+		return err
+	}
+	p.reportLost(v, in)
+	now := p.committedAt()
+	next := p.head.clone()
+	batch := outputBatch{}
 	for {
-		node, ok := nextQueue(queues)
+		node, ok := nextQueue(in.queues)
 		if !ok {
 			break
 		}
-		l := queues[node][0]
-		queues[node] = queues[node][1:]
-		l.Gseq, next = next, next+1
-		nodes[node] = l.Seq
-		kept, keep, err := c.tiers[0].transform(l, now)
-		if err != nil {
-			return 0, err
-		}
+		l := in.queues[node][0]
+		in.queues[node] = in.queues[node][1:]
+		next.LastGseq++
+		l.Gseq = next.LastGseq
+		next.Nodes[node] = NodeMark{Seq: l.Seq, Gseq: l.Gseq}
+		kept, keep, err := p.tiers[0].transform(l, now)
+		batch.note(err)
 		batch.add(l.Gseq, kept, keep)
-		if c.tiers[0].TargetBytes > 0 && batch.bytes >= c.tiers[0].TargetBytes {
-			batch.cut(nodes)
+		if p.tiers[0].TargetBytes > 0 && batch.bytes >= p.tiers[0].TargetBytes {
+			batch.cut()
 		}
 	}
-	batch.cut(nodes)
-	committed := 0
-	var added []string
-	for index, part := range batch.parts {
-		manifest := Manifest{Tier: 1, CommittedFrom: now, CommittedTo: now, Nodes: part.nodes}
-		// Inputs ride on the last part: until it commits, the parts before
-		// it say through their Nodes which rows are sequenced, so a pass cut
-		// short neither loses nor repeats a row.
-		if index == len(batch.parts)-1 {
-			manifest.Inputs = inputs
-		}
-		if err := c.commit(ctx, held, v.ref, &manifest, part); err != nil {
-			return committed, err
-		}
-		committed += part.rows
-		added = append(added, manifest.Chunk)
+	batch.cut()
+	batch.report(p.ref, 1)
+	for node, high := range in.high {
+		// The last of them can be in a chunk set aside, which gave no gseq.
+		next.Nodes[node] = NodeMark{Seq: high, Gseq: next.LastGseq}
 	}
-	err = publish(ctx, c.options.Events, Event{Type: Compacted, Stream: v.ref, Tier: 1, Added: added, Removed: inputs, LastGseq: next - 1, Nodes: nodes})
-	return committed, errors.Join(err, c.cleanupInputs(ctx, inputs))
+	written, rows, err := p.writeParts(ctx, &next, batch.parts, now)
+	if err != nil {
+		return err
+	}
+	if err := p.commit(ctx, next, written); err != nil {
+		return err
+	}
+	p.result.Sequenced += rows
+	p.result.Quarantined += len(in.corrupt)
+	announce(ctx, p.options.Events, Event{Type: Compacted, Stream: p.ref, Tier: 1, Added: written, Removed: in.inputs, LastGseq: next.LastGseq, Nodes: next.NodeSeqs()})
+	return p.remove(ctx, in.inputs)
+}
+
+// writeParts uploads parts as first tier chunks of next, and returns their keys and
+// how many rows they hold.
+func (p *pass) writeParts(ctx context.Context, next *StreamHead, parts []outputPart, now time.Time) (written []string, rows int, err error) {
+	for _, part := range parts {
+		chunk := part.chunk(1)
+		chunk.CommittedFrom, chunk.CommittedTo = now, now
+		if err := p.write(ctx, &chunk, part.lines); err != nil {
+			return nil, 0, errors.Join(err, p.discard(ctx, written))
+		}
+		written = append(written, chunk.Key)
+		next.Chunks = append(next.Chunks, chunk)
+		rows += part.rows
+	}
+	return written, rows, nil
+}
+
+// reportLost logs the rows of v that were gone before they were shipped, once
+// the chunks behind them are about to be sequenced.
+func (p *pass) reportLost(v view, in interim) {
+	for _, lost := range v.Lost {
+		if slices.Contains(in.inputs, lost.FoundAtT0) {
+			logger.Errorf("chunklog: stream %s: rows %d to %d of node %s were lost before it shipped them", p.ref, lost.From, lost.To, lost.Node)
+			p.result.Lost += lost.To - lost.From + 1
+		}
+	}
 }
 
 // committedAt is now, or just after the last commit when the clock (or a new
 // compactor's clock) is behind it, so commit times only grow with gseq.
-func (c *Compactor) committedAt(v view) time.Time {
-	now := c.options.Now().UTC()
-	for _, chunk := range v.Chunks {
-		if !now.After(chunk.CommittedTo) {
-			now = chunk.CommittedTo.Add(time.Nanosecond)
-		}
+func (p *pass) committedAt() time.Time {
+	now := p.options.Now().UTC()
+	if n := len(p.head.Chunks); n > 0 && !now.After(p.head.Chunks[n-1].CommittedTo) {
+		return p.head.Chunks[n-1].CommittedTo.Add(time.Nanosecond)
 	}
 	return now
 }
 
-// readyInterim reads the interim chunks continuing each node's sequenced
-// rows, as per-node queues of the rows not yet sequenced, and the keys read.
-func (c *Compactor) readyInterim(ctx context.Context, v view) (map[string][]line, []string, error) {
-	queues := map[string][]line{}
-	var inputs []string
-	for node, chunks := range v.interimByNode() {
-		high := v.Nodes[node]
-		for _, chunk := range chunks {
-			if chunk.FirstSeq > high+1 {
-				break
+// readInterim reads v's interim chunks, earliest first and each node's in seq
+// order, until they reach MaxPassBytes. A chunk that cannot be decoded is copied
+// aside, and its rows passed over.
+func (p *pass) readInterim(ctx context.Context, v view) (interim, error) {
+	in := interim{queues: map[string][]line{}, high: map[string]int64{}}
+	waiting := v.interimByNode()
+	for size := 0; len(waiting) > 0 && (size == 0 || size < p.options.MaxPassBytes); {
+		node := earliest(waiting)
+		chunk := waiting[node][0]
+		if waiting[node] = waiting[node][1:]; len(waiting[node]) == 0 {
+			delete(waiting, node)
+		}
+		data, err := read(ctx, p.options.Store, chunk.Key)
+		if err != nil {
+			return in, err
+		}
+		size += len(data) + 1
+		high := max(p.head.Nodes[node].Seq, in.high[node])
+		lines, err := decodeLines(chunk.Key, data)
+		if err == nil && slices.ContainsFunc(lines, func(l line) bool { return l.Node != node }) {
+			err = fmt.Errorf("%w %s: it holds rows of another node", errCorrupt, chunk.Key)
+		}
+		if err != nil {
+			logger.Errorf("chunklog: stream %s: setting aside rows %d to %d of node %s: %v", p.ref, chunk.FirstSeq, chunk.LastSeq, node, err)
+			if err := p.options.Store.Put(ctx, quarantineKey(p.options.Prefix, p.ref, chunk.Key), bytes.NewReader(data)); err != nil {
+				return in, err
 			}
-			data, err := read(ctx, c.options.Store, chunk.Key)
-			if err != nil {
-				return nil, nil, err
-			}
-			lines, err := decodeLines(chunk.Key, data)
-			if err != nil {
-				return nil, nil, err
-			}
+			in.corrupt = append(in.corrupt, chunk.Key)
+		} else {
 			for _, l := range lines {
-				if l.Node != node {
-					return nil, nil, fmt.Errorf("chunk %s holds a row of node %q", chunk.Key, l.Node)
-				}
 				if l.Seq > high {
-					queues[node] = append(queues[node], l)
+					in.queues[node] = append(in.queues[node], l)
 					high = l.Seq
 				}
 			}
-			inputs = append(inputs, chunk.Key)
 		}
+		in.high[node] = max(high, chunk.LastSeq)
+		in.inputs = append(in.inputs, chunk.Key)
 	}
-	return queues, inputs, nil
+	return in, nil
+}
+
+// earliest is the node whose next chunk has the earliest rows.
+func earliest(waiting map[string][]interimChunk) string {
+	return slices.MinFunc(slices.Collect(maps.Keys(waiting)), func(a, b string) int {
+		return cmp.Or(cmp.Compare(waiting[a][0].FirstTS, waiting[b][0].FirstTS), strings.Compare(a, b))
+	})
 }
 
 // nextQueue is the node whose head row comes first in merge order.
@@ -324,12 +438,13 @@ func nextQueue(queues map[string][]line) (string, bool) {
 	return best, found
 }
 
-// merge folds the tier-1 chunks of each ended window into one tier chunk.
-func (c *Compactor) merge(ctx context.Context, held lease.Lease, v view, tier int) (int, error) {
-	config := c.tiers[tier]
-	cutoff := c.options.Now().Add(-config.After)
-	var groups [][]Manifest
-	for _, chunk := range v.Chunks {
+// merge folds the chunks of the tier before into one chunk per ended window, a
+// commit each.
+func (p *pass) merge(ctx context.Context, tier int) error {
+	config := p.tiers[tier]
+	cutoff := p.options.Now().Add(-config.After)
+	var groups [][]Chunk
+	for _, chunk := range p.head.Chunks {
 		if chunk.Tier != tier {
 			continue
 		}
@@ -340,134 +455,155 @@ func (c *Compactor) merge(ctx context.Context, held lease.Lease, v view, tier in
 		if n := len(groups); n > 0 && sameWindow(groups[n-1][0], chunk, config.Window) {
 			groups[n-1] = append(groups[n-1], chunk)
 		} else {
-			groups = append(groups, []Manifest{chunk})
+			groups = append(groups, []Chunk{chunk})
 		}
 	}
-	merged := 0
 	for _, group := range groups {
-		rows, err := c.mergeGroup(ctx, held, v, tier, group)
-		merged += rows
-		if err != nil {
-			return merged, err
+		if err := p.mergeGroup(ctx, tier, group); err != nil {
+			return err
 		}
 	}
-	return merged, nil
+	return nil
 }
 
-func sameWindow(a, b Manifest, window time.Duration) bool {
+func sameWindow(a, b Chunk, window time.Duration) bool {
 	return a.CommittedTo.Truncate(window).Equal(b.CommittedTo.Truncate(window))
 }
 
-func (c *Compactor) mergeGroup(ctx context.Context, held lease.Lease, v view, tier int, group []Manifest) (int, error) {
-	now := c.options.Now()
-	manifest := Manifest{Tier: tier + 1, Nodes: map[string]int64{}, CommittedFrom: group[0].CommittedFrom, CommittedTo: group[len(group)-1].CommittedTo}
-	var batch outputBatch
+func (p *pass) mergeGroup(ctx context.Context, tier int, group []Chunk) error {
+	now := p.options.Now()
+	first, last := group[0], group[len(group)-1]
+	part := outputPart{first: first.FirstGseq, last: last.LastGseq}
+	batch := outputBatch{}
+	var inputs []string
 	for _, input := range group {
-		data, err := read(ctx, c.options.Store, input.Chunk)
+		data, err := read(ctx, p.options.Store, input.Key)
 		if err != nil {
-			return 0, err
+			return err
 		}
-		lines, err := decodeLines(input.Chunk, data)
+		lines, err := decodeLines(input.Key, data)
 		if err != nil {
-			return 0, err
+			return err
 		}
 		for _, l := range lines {
-			kept, keep, err := c.tiers[tier].transform(l, now)
-			if err != nil {
-				return 0, err
+			kept, keep, err := p.tiers[tier].transform(l, now)
+			batch.note(err)
+			if keep {
+				part.add(kept)
 			}
-			batch.add(l.Gseq, kept, keep)
 		}
-		for node, seq := range input.Nodes {
-			manifest.Nodes[node] = max(manifest.Nodes[node], seq)
-		}
-		manifest.Inputs = append(manifest.Inputs, input.Chunk)
+		inputs = append(inputs, input.Key)
 	}
-	batch.cut(nil)
-	part := batch.whole(group[0].FirstGseq, group[len(group)-1].LastGseq)
-	if err := c.commit(ctx, held, v.ref, &manifest, part); err != nil {
-		return 0, err
+	batch.report(p.ref, tier+1)
+	merged := part.chunk(tier + 1)
+	merged.CommittedFrom, merged.CommittedTo = first.CommittedFrom, last.CommittedTo
+	if err := p.write(ctx, &merged, part.lines); err != nil {
+		return err
 	}
-	err := publish(ctx, c.options.Events, Event{Type: Compacted, Stream: v.ref, Tier: tier + 1, Added: []string{manifest.Chunk}, Removed: manifest.Inputs, LastGseq: manifest.LastGseq})
-	return part.rows, errors.Join(err, c.cleanupInputs(ctx, manifest.Inputs))
+	next := p.head.clone()
+	at := slices.IndexFunc(next.Chunks, func(chunk Chunk) bool { return chunk.Key == first.Key })
+	next.Chunks = slices.Replace(next.Chunks, at, at+len(group), merged)
+	if err := p.commit(ctx, next, []string{merged.Key}); err != nil {
+		return err
+	}
+	p.result.Merged += part.rows
+	announce(ctx, p.options.Events, Event{Type: Compacted, Stream: p.ref, Tier: tier + 1, Added: []string{merged.Key}, Removed: inputs, LastGseq: next.LastGseq, Nodes: next.NodeSeqs()})
+	return p.remove(ctx, inputs)
 }
 
-// expire removes the chunks committed before the expiry, after recording the
-// floor they reach.
-func (c *Compactor) expire(ctx context.Context, held lease.Lease, v view) (int, error) {
-	cutoff := c.options.Now().Add(-c.options.Expire)
-	var doomed []Manifest
-	for _, chunk := range v.Chunks {
-		if !chunk.CommittedTo.Before(cutoff) {
-			break
-		}
-		doomed = append(doomed, chunk)
-	}
-	if len(doomed) == 0 {
-		return 0, nil
-	}
-	last := doomed[len(doomed)-1]
-	f := floor{Gseq: last.LastGseq, Nodes: last.Nodes}
-	data, err := json.Marshal(f)
-	if err != nil {
-		return 0, err
-	}
-	if err := errors.Join(ctx.Err(), held.Err()); err != nil {
-		return 0, fmt.Errorf("chunklog: lease lost before expiry: %w", err)
-	}
-	// A floor already at this gseq says the same; either way it is there.
-	if _, err := Commit(ctx, c.options.Store, floorKey(c.options.Prefix, v.ref, f.Gseq), data); err != nil {
-		return 0, err
-	}
+// expire removes the chunks committed before the expiry and raises the floor to
+// where they end. A node whose every row expired is forgotten, unless it has
+// interim chunks left that its mark says are sequenced.
+func (p *pass) expire(ctx context.Context) error {
+	cutoff := p.options.Now().Add(-p.options.Expire)
+	next := p.head.clone()
 	var removed []string
 	rows := 0
-	for _, chunk := range doomed {
-		// Keep the immutable manifest as a fence against delayed creates.
-		removed = append(removed, chunk.Chunk)
+	for len(next.Chunks) > 0 && next.Chunks[0].CommittedTo.Before(cutoff) {
+		chunk := next.Chunks[0]
+		next.Chunks, next.FloorGseq = next.Chunks[1:], chunk.LastGseq
+		removed = append(removed, chunk.Key)
 		rows += chunk.Rows
 	}
-	err = publish(ctx, c.options.Events, Event{Type: Compacted, Stream: v.ref, Removed: removed, LastGseq: v.LastGseq})
-	return rows, errors.Join(err, c.cleanupInputs(ctx, removed))
+	if len(removed) == 0 {
+		return nil
+	}
+	keys, err := p.options.Store.List(ctx, interimPrefix(p.options.Prefix, p.ref))
+	if err != nil {
+		return err
+	}
+	shipping := map[string]bool{}
+	for _, key := range keys {
+		if chunk, ok := parseInterim(key); ok {
+			shipping[chunk.Node] = true
+		}
+	}
+	maps.DeleteFunc(next.Nodes, func(node string, mark NodeMark) bool { return mark.Gseq <= next.FloorGseq && !shipping[node] })
+	if err := p.commit(ctx, next, nil); err != nil {
+		return err
+	}
+	p.result.Expired += rows
+	announce(ctx, p.options.Events, Event{Type: Compacted, Stream: p.ref, Removed: removed, LastGseq: next.LastGseq, Nodes: next.NodeSeqs()})
+	return p.remove(ctx, removed)
 }
 
-// commit writes part's chunk, then its manifest only if absent. A commit a
-// rival made first deletes this one's chunk and returns errLostRace.
-func (c *Compactor) commit(ctx context.Context, held lease.Lease, ref StreamRef, manifest *Manifest, part outputPart) error {
-	data, err := encodeLines(compression.Zstd, part.lines)
+// write uploads lines as chunk, for the next commit to name.
+func (p *pass) write(ctx context.Context, chunk *Chunk, lines []line) error {
+	data, err := encodeLines(compression.Zstd, lines)
 	if err != nil {
 		return err
 	}
-	manifest.FirstGseq, manifest.LastGseq = part.first, part.last
-	manifest.Rows, manifest.Bytes, manifest.Compactor = len(part.lines), int64(len(data)), c.options.Node
-	manifest.FirstTS, manifest.LastTS = part.firstTS, part.lastTS
-	manifest.Chunk = tierChunkKey(c.options.Prefix, ref, tierChunk{Tier: manifest.Tier, First: part.first, Last: part.last}, c.options.Now().UnixNano(), c.options.Node)
-	if err := c.options.Store.Put(ctx, manifest.Chunk, bytes.NewReader(data)); err != nil {
-		return err
-	}
-	if err := errors.Join(ctx.Err(), held.Err()); err != nil {
-		return errors.Join(fmt.Errorf("chunklog: lease lost before commit: %w", err), c.options.Store.Delete(context.WithoutCancel(ctx), manifest.Chunk))
-	}
-	encoded, err := json.Marshal(manifest)
+	chunk.Bytes = int64(len(data))
+	chunk.Key = tierChunkKey(p.options.Prefix, p.ref, *chunk, p.head.N+1, p.options.Node)
+	return p.options.Store.Put(ctx, chunk.Key, bytes.NewReader(data))
+}
+
+// commit makes next the stream's head, naming the chunks written for it. When a
+// rival committed first it deletes them and returns errLostRace. When it cannot
+// be told whether the commit was made they stay: a later pass deletes them once
+// another commit has their place.
+func (p *pass) commit(ctx context.Context, next StreamHead, written []string) error {
+	next.N, next.Compactor, next.Token = p.head.N+1, p.options.Node, rand.Text()
+	data, err := json.Marshal(next)
 	if err != nil {
 		return err
 	}
-	key := manifestKey(c.options.Prefix, ref, manifest.Tier, manifest.FirstGseq)
-	created, err := Commit(ctx, c.options.Store, key, encoded)
+	if err := errors.Join(ctx.Err(), p.held.Err()); err != nil {
+		return errors.Join(fmt.Errorf("chunklog: lease lost before commit: %w", err), p.discard(ctx, written))
+	}
+	key := headKey(p.options.Prefix, p.ref, next.N)
+	created, err := Commit(ctx, p.options.Store, key, data)
 	if errors.Is(err, ErrConditionalUnsupported) {
-		return errors.Join(err, c.options.Store.Delete(ctx, manifest.Chunk))
+		return errors.Join(err, p.discard(ctx, written))
 	}
 	if err != nil {
 		return err
 	}
 	if !created {
-		return errors.Join(errLostRace, c.options.Store.Delete(ctx, manifest.Chunk))
+		return errors.Join(errLostRace, p.discard(ctx, written))
 	}
-	return nil
+	// Old heads are deleted, so this name can be free because rivals went past
+	// it: then this is no commit at all.
+	heads, err := p.options.Store.List(ctx, headPrefix(p.options.Prefix, p.ref))
+	if err != nil {
+		return err
+	}
+	if heads[len(heads)-1] > key {
+		return errors.Join(errLostRace, p.discard(ctx, append(slices.Clone(written), key)))
+	}
+	p.head = next
+	p.heads.put(p.ref, next)
+	return p.remove(ctx, slices.DeleteFunc(heads, func(other string) bool { return other >= key }))
 }
 
-func (c *Compactor) cleanupInputs(ctx context.Context, inputs []string) error {
-	for _, input := range inputs {
-		if err := c.options.Store.Delete(ctx, input); err != nil {
+// discard deletes uploads no commit names, also when ctx ended.
+func (p *pass) discard(ctx context.Context, keys []string) error {
+	return p.remove(context.WithoutCancel(ctx), keys)
+}
+
+func (c *Compactor) remove(ctx context.Context, keys []string) error {
+	for _, key := range keys {
+		if err := c.options.Store.Delete(ctx, key); err != nil {
 			return err
 		}
 	}
@@ -482,6 +618,10 @@ type outputBatch struct {
 	current outputPart
 	bytes   int
 	open    bool
+
+	// failures are the rows a tier could not be applied to, and failure the first.
+	failures int
+	failure  error
 }
 
 type outputPart struct {
@@ -489,7 +629,6 @@ type outputPart struct {
 	firstTS, lastTS int64
 	lines           []line
 	rows            int
-	nodes           map[string]int64
 }
 
 func (b *outputBatch) add(gseq int64, l line, keep bool) {
@@ -497,38 +636,46 @@ func (b *outputBatch) add(gseq int64, l line, keep bool) {
 		b.current, b.bytes, b.open = outputPart{first: gseq}, 0, true
 	}
 	b.current.last = gseq
-	if !keep {
-		return
+	if keep {
+		b.current.add(l)
+		b.bytes += len(l.Row) + 64
 	}
-	if b.current.rows == 0 || l.TS < b.current.firstTS {
-		b.current.firstTS = l.TS
-	}
-	b.current.lastTS = max(b.current.lastTS, l.TS)
-	b.current.lines = append(b.current.lines, l)
-	b.current.rows++
-	b.bytes += len(l.Row) + 64
 }
 
-// cut closes the open part; nodes is, per node, the highest local seq
-// sequenced up to its end.
-func (b *outputBatch) cut(nodes map[string]int64) {
+// cut closes the open part.
+func (b *outputBatch) cut() {
 	if b.open {
-		b.current.nodes = maps.Clone(nodes)
 		b.parts = append(b.parts, b.current)
 		b.open = false
 	}
 }
 
-// whole is every part as one, covering first..last.
-func (b *outputBatch) whole(first, last int64) outputPart {
-	out := outputPart{first: first, last: last}
-	for _, part := range b.parts {
-		if out.rows == 0 || (part.rows > 0 && part.firstTS < out.firstTS) {
-			out.firstTS = part.firstTS
-		}
-		out.lastTS = max(out.lastTS, part.lastTS)
-		out.lines = append(out.lines, part.lines...)
-		out.rows += part.rows
+func (b *outputBatch) note(err error) {
+	if err == nil {
+		return
 	}
-	return out
+	if b.failures++; b.failure == nil {
+		b.failure = err
+	}
+}
+
+// report logs the rows kept because tier could not be applied to them.
+func (b *outputBatch) report(ref StreamRef, tier int) {
+	if b.failures > 0 {
+		logger.Errorf("chunklog: stream %s: tier %d could not be applied to %d rows, which are kept: first %v", ref, tier, b.failures, b.failure)
+	}
+}
+
+func (p *outputPart) add(l line) {
+	if p.rows == 0 || l.TS < p.firstTS {
+		p.firstTS = l.TS
+	}
+	p.lastTS = max(p.lastTS, l.TS)
+	p.lines = append(p.lines, l)
+	p.rows++
+}
+
+// chunk is the part as a chunk of tier, without its key, size and commit times.
+func (p outputPart) chunk(tier int) Chunk {
+	return Chunk{Tier: tier, FirstGseq: p.first, LastGseq: p.last, Rows: p.rows, FirstTS: p.firstTS, LastTS: p.lastTS}
 }

@@ -1,8 +1,8 @@
 // Package pollevents synthesizes chunklog events by listing a store on an
 // interval and diffing each listing against the one before, for deployments
-// with no pub/sub: a new t0 chunk is ChunkAdded, a new manifest is Compacted
-// with the chunk it commits, and keys that disappeared are Compacted with
-// Removed. The first listing is the baseline and announces nothing.
+// with no pub/sub: a new t0 chunk is ChunkAdded, a new head is Compacted with
+// the chunks it added, and chunks that disappeared are Compacted with Removed.
+// The first listing is the baseline and announces nothing.
 package pollevents
 
 import (
@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,9 @@ type Options struct {
 	// Prefix is the chunklog prefix the writers and compactors use.
 	Prefix   string
 	Interval time.Duration
+	// RetryFor is how long a subscription outlasts a store that fails; zero is
+	// chunklog.DefaultRetryFor.
+	RetryFor time.Duration
 }
 
 // Subscriber is a chunklog.Subscriber that polls a store.
@@ -45,13 +49,15 @@ func New(options Options) (*Subscriber, error) {
 }
 
 // Subscribe lists the store every interval and delivers the changes to fn
-// until ctx ends, when it returns nil. A failed listing ends it with the error.
+// until ctx ends, when it returns nil. It fails when the first listing does, or
+// when later ones fail for RetryFor.
 func (s *Subscriber) Subscribe(ctx context.Context, fn func(chunklog.Event), ready func()) error {
 	previous, err := s.list(ctx)
 	if err != nil {
 		return unlessDone(ctx, err)
 	}
 	ready()
+	retry := chunklog.Retry{Name: "pollevents", For: s.options.RetryFor}
 	ticker := time.NewTicker(s.options.Interval)
 	defer ticker.Stop()
 	for {
@@ -60,19 +66,29 @@ func (s *Subscriber) Subscribe(ctx context.Context, fn func(chunklog.Event), rea
 			return nil
 		case <-ticker.C:
 		}
-		current, err := s.list(ctx)
+		current, events, err := s.poll(ctx, previous)
 		if err != nil {
-			return unlessDone(ctx, err)
+			if err := retry.Wait(ctx, err); err != nil {
+				return unlessDone(ctx, err)
+			}
+			continue
 		}
-		events, err := s.diff(ctx, previous, current)
-		if err != nil {
-			return unlessDone(ctx, err)
-		}
+		retry.Succeeded()
 		for _, event := range events {
 			fn(event)
 		}
 		previous = current
 	}
+}
+
+// poll lists the store and returns the listing with what changed since previous.
+func (s *Subscriber) poll(ctx context.Context, previous map[string]struct{}) (map[string]struct{}, []chunklog.Event, error) {
+	current, err := s.list(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	events, err := s.diff(ctx, previous, current)
+	return current, events, err
 }
 
 func unlessDone(ctx context.Context, err error) error {
@@ -101,11 +117,15 @@ func (s *Subscriber) list(ctx context.Context) (map[string]struct{}, error) {
 	return set, nil
 }
 
-// changes are one stream's differences between two listings.
+// changes are one stream's differences between two listings. head is the key of
+// its latest new head, since the number of the one before, and commit the event
+// read from it.
 type changes struct {
-	chunks    []string
-	manifests []chunklog.Event
-	removed   []string
+	chunks  []string
+	head    string
+	since   int64
+	commit  *chunklog.Event
+	removed []string
 }
 
 func (s *Subscriber) diff(ctx context.Context, previous, current map[string]struct{}) ([]chunklog.Event, error) {
@@ -117,57 +137,64 @@ func (s *Subscriber) diff(ctx context.Context, previous, current map[string]stru
 		return streams[ref]
 	}
 	for _, key := range missingFrom(previous, current) {
-		if err := s.added(ctx, key, of); err != nil {
-			return nil, err
+		ref, dir, ok := s.parse(key)
+		switch {
+		case !ok:
+		case dir == "t0" && strings.HasSuffix(key, ".ndjson"):
+			of(ref).chunks = append(of(ref).chunks, key)
+		case dir == "head":
+			of(ref).head = key
 		}
 	}
 	for _, key := range missingFrom(current, previous) {
-		if ref, _, ok := s.parse(key); ok {
+		if ref, dir, ok := s.parse(key); ok && isChunkDir(dir) {
 			of(ref).removed = append(of(ref).removed, key)
+		}
+	}
+	for key := range previous {
+		ref, dir, ok := s.parse(key)
+		if change := streams[ref]; ok && dir == "head" && change != nil {
+			n, err := strconv.ParseInt(strings.TrimSuffix(path.Base(key), ".json"), 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("pollevents: head %s: %w", key, err)
+			}
+			change.since = max(change.since, n)
+		}
+	}
+	for ref, change := range streams {
+		if err := s.readCommit(ctx, ref, change); err != nil {
+			return nil, err
 		}
 	}
 	return events(streams), nil
 }
 
-// added files a new key under its stream: a t0 chunk, or a manifest read for
-// the chunk it commits. Other keys (tier chunks, floors) announce nothing.
-func (s *Subscriber) added(ctx context.Context, key string, of func(chunklog.StreamRef) *changes) error {
-	ref, dir, ok := s.parse(key)
-	switch {
-	case !ok:
-	case dir == "t0" && strings.HasSuffix(key, ".ndjson"):
-		of(ref).chunks = append(of(ref).chunks, key)
-	case isTier(dir) && strings.HasSuffix(key, ".manifest.json"):
-		event, found, err := s.manifest(ctx, ref, key)
-		if err != nil {
-			return err
-		}
-		if found {
-			of(ref).manifests = append(of(ref).manifests, event)
-		}
+// readCommit reads change's head for the chunks committed since the one before.
+// One superseded and deleted since the listing is skipped: the head that
+// superseded it is in the next.
+func (s *Subscriber) readCommit(ctx context.Context, ref chunklog.StreamRef, change *changes) error {
+	if change.head == "" {
+		return nil
 	}
-	return nil
-}
-
-// manifest reads the commit at key. One superseded and deleted since the
-// listing is not found, and its removal is announced by the next diff.
-func (s *Subscriber) manifest(ctx context.Context, ref chunklog.StreamRef, key string) (chunklog.Event, bool, error) {
-	body, err := s.options.Store.Get(ctx, key)
+	body, err := s.options.Store.Get(ctx, change.head)
 	if errors.Is(err, chunklog.ErrNotFound) {
-		return chunklog.Event{}, false, nil
+		return nil
 	}
 	if err != nil {
-		return chunklog.Event{}, false, fmt.Errorf("pollevents: read manifest %s: %w", key, err)
+		return fmt.Errorf("pollevents: read head %s: %w", change.head, err)
 	}
-	var manifest chunklog.Manifest
-	err = json.NewDecoder(body).Decode(&manifest)
+	var head chunklog.StreamHead
+	err = json.NewDecoder(body).Decode(&head)
 	if err = errors.Join(err, body.Close()); err != nil {
-		return chunklog.Event{}, false, fmt.Errorf("pollevents: decode manifest %s: %w", key, err)
+		return fmt.Errorf("pollevents: decode head %s: %w", change.head, err)
 	}
-	return chunklog.Event{
-		Type: chunklog.Compacted, Stream: ref, Tier: manifest.Tier, Added: []string{manifest.Chunk},
-		LastGseq: manifest.LastGseq, Nodes: manifest.Nodes,
-	}, true, nil
+	event := chunklog.Event{Type: chunklog.Compacted, Stream: ref, LastGseq: head.LastGseq, Nodes: head.NodeSeqs()}
+	for _, chunk := range head.AddedSince(change.since) {
+		event.Added = append(event.Added, chunk.Key)
+		event.Tier = max(event.Tier, chunk.Tier)
+	}
+	change.commit = &event
+	return nil
 }
 
 // parse is the stream and directory of <prefix>/<kind>/<stream>/<dir>/<name>.
@@ -183,9 +210,10 @@ func (s *Subscriber) parse(key string) (chunklog.StreamRef, string, bool) {
 	return ref, parts[2], true
 }
 
-func isTier(dir string) bool {
+// isChunkDir reports whether dir holds a tier's chunks, interim ones included.
+func isChunkDir(dir string) bool {
 	tier, err := strconv.Atoi(strings.TrimPrefix(dir, "t"))
-	return strings.HasPrefix(dir, "t") && err == nil && tier > 0
+	return strings.HasPrefix(dir, "t") && err == nil && tier >= 0
 }
 
 // missingFrom is the keys of in that from lacks, sorted.
@@ -200,7 +228,7 @@ func missingFrom(from, in map[string]struct{}) []string {
 	return keys
 }
 
-// events orders each stream's changes: new chunks, then commits, then removals.
+// events orders each stream's changes: new chunks, then the commit, then removals.
 func events(streams map[chunklog.StreamRef]*changes) []chunklog.Event {
 	var out []chunklog.Event
 	refs := slices.SortedFunc(maps.Keys(streams), func(a, b chunklog.StreamRef) int {
@@ -211,7 +239,9 @@ func events(streams map[chunklog.StreamRef]*changes) []chunklog.Event {
 		if len(change.chunks) > 0 {
 			out = append(out, chunklog.Event{Type: chunklog.ChunkAdded, Stream: ref, Added: change.chunks})
 		}
-		out = append(out, change.manifests...)
+		if change.commit != nil {
+			out = append(out, *change.commit)
+		}
 		if len(change.removed) > 0 {
 			out = append(out, chunklog.Event{Type: chunklog.Compacted, Stream: ref, Removed: change.removed})
 		}

@@ -20,17 +20,22 @@ import (
 // them. A node may itself contain "-", so names are parsed from both ends.
 //
 //	<prefix>/<kind>/<stream>/t0/<firstTs>-<lastTs>-<node>-<firstSeq>-<lastSeq>.ndjson
-//	<prefix>/<kind>/<stream>/t<n>/<firstGseq>-<lastGseq>-<gen>-<token>-<node>.ndjson.zst
-//	<prefix>/<kind>/<stream>/t<n>/<firstGseq>.manifest.json
-//	<prefix>/<kind>/<stream>/floor/<gseq>.json
+//	<prefix>/<kind>/<stream>/t<tier>/<firstGseq>-<lastGseq>-<n>-<token>-<node>.ndjson.zst
+//	<prefix>/<kind>/<stream>/head/<n>.json
+//	<prefix>/<kind>/<stream>/quarantine/<t0 chunk name>
+//
+// n numbers the stream's commits: a tier chunk names the commit it was written for.
 const (
 	seqWidth = 19
 	tsWidth  = 20
 
-	interimSuffix  = ".ndjson"
-	tierSuffix     = ".ndjson.zst"
-	manifestSuffix = ".manifest.json"
-	floorDir       = "floor"
+	interimSuffix = ".ndjson"
+	tierSuffix    = ".ndjson.zst"
+	headSuffix    = ".json"
+
+	interimDir    = "t0"
+	headDir       = "head"
+	quarantineDir = "quarantine"
 )
 
 var nodePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -72,7 +77,20 @@ func LocalNode(dir string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(file, []byte(node+"\n"), 0o644); err != nil {
+	// Linked into place, so of two processes starting at once both take the
+	// identity of the first.
+	temporary := file + "." + hex.EncodeToString(suffix)
+	if err := os.WriteFile(temporary, []byte(node+"\n"), 0o644); err != nil {
+		return "", fmt.Errorf("chunklog: write node id: %w", err)
+	}
+	err = os.Link(temporary, file)
+	if removeErr := os.Remove(temporary); removeErr != nil {
+		return "", fmt.Errorf("chunklog: write node id: %w", removeErr)
+	}
+	if errors.Is(err, fs.ErrExist) {
+		return LocalNode(dir)
+	}
+	if err != nil {
 		return "", fmt.Errorf("chunklog: write node id: %w", err)
 	}
 	return node, nil
@@ -97,6 +115,32 @@ func streamPrefix(prefix string, ref StreamRef) string {
 	return path.Join(prefix, ref.Kind, ref.Stream) + "/"
 }
 
+func interimPrefix(prefix string, ref StreamRef) string {
+	return streamPrefix(prefix, ref) + interimDir + "/"
+}
+
+func headPrefix(prefix string, ref StreamRef) string {
+	return streamPrefix(prefix, ref) + headDir + "/"
+}
+
+func headKey(prefix string, ref StreamRef, n int64) string {
+	return headPrefix(prefix, ref) + fmt.Sprintf("%0*d%s", seqWidth, n, headSuffix)
+}
+
+func parseHead(key string) (int64, bool) {
+	name, ok := strings.CutSuffix(path.Base(key), headSuffix)
+	if !ok || path.Base(path.Dir(key)) != headDir {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(name, 10, 64)
+	return n, err == nil
+}
+
+// quarantineKey is where the interim chunk at key is kept once it is set aside.
+func quarantineKey(prefix string, ref StreamRef, key string) string {
+	return streamPrefix(prefix, ref) + quarantineDir + "/" + path.Base(key)
+}
+
 func tierDir(tier int) string { return "t" + strconv.Itoa(tier) }
 
 // interimChunk is a t0 chunk: one node's rows with local seqs first..last.
@@ -108,13 +152,13 @@ type interimChunk struct {
 }
 
 func interimKey(prefix string, ref StreamRef, c interimChunk) string {
-	return streamPrefix(prefix, ref) + fmt.Sprintf("t0/%0*d-%0*d-%s-%0*d-%0*d%s",
+	return interimPrefix(prefix, ref) + fmt.Sprintf("%0*d-%0*d-%s-%0*d-%0*d%s",
 		tsWidth, c.FirstTS, tsWidth, c.LastTS, c.Node, seqWidth, c.FirstSeq, seqWidth, c.LastSeq, interimSuffix)
 }
 
 func parseInterim(key string) (interimChunk, bool) {
 	name := path.Base(key)
-	if path.Base(path.Dir(key)) != "t0" || !strings.HasSuffix(name, interimSuffix) {
+	if path.Base(path.Dir(key)) != interimDir || !strings.HasSuffix(name, interimSuffix) {
 		return interimChunk{}, false
 	}
 	parts := strings.Split(strings.TrimSuffix(name, interimSuffix), "-")
@@ -129,44 +173,31 @@ func parseInterim(key string) (interimChunk, bool) {
 	return interimChunk{Key: key, Node: node, FirstTS: numbers[0], LastTS: numbers[1], FirstSeq: numbers[2], LastSeq: numbers[3]}, true
 }
 
-// tierChunkKey names a compacted chunk written at gen. The random token makes
-// each attempt's name unique, so a compactor that loses the commit deletes only
-// its own output.
-func tierChunkKey(prefix string, ref StreamRef, c tierChunk, gen int64, node string) string {
+// tierChunkKey names a chunk written for commit n. The random token makes each
+// attempt's name unique, so a compactor that loses the commit deletes only its
+// own output.
+func tierChunkKey(prefix string, ref StreamRef, chunk Chunk, n int64, node string) string {
 	return streamPrefix(prefix, ref) + fmt.Sprintf("%s/%0*d-%0*d-%0*d-%s-%s%s",
-		tierDir(c.Tier), seqWidth, c.First, seqWidth, c.Last, tsWidth, gen, rand.Text(), node, tierSuffix)
+		tierDir(chunk.Tier), seqWidth, chunk.FirstGseq, seqWidth, chunk.LastGseq, seqWidth, n, rand.Text(), node, tierSuffix)
 }
 
-// tierChunk is the range of gseqs that a compacted chunk was written for.
-type tierChunk struct {
-	Tier        int
-	First, Last int64
-}
-
-func parseTierChunk(key string) (tierChunk, bool) {
+// parseTierChunk is the commit a tier chunk was written for.
+func parseTierChunk(key string) (int64, bool) {
 	name := path.Base(key)
 	dir, isTier := strings.CutPrefix(path.Base(path.Dir(key)), "t")
 	if !strings.HasSuffix(name, tierSuffix) || !isTier {
-		return tierChunk{}, false
+		return 0, false
 	}
 	parts := strings.Split(strings.TrimSuffix(name, tierSuffix), "-")
-	if len(parts) < 4 {
-		return tierChunk{}, false
+	if len(parts) < 5 {
+		return 0, false
 	}
-	tier, err := strconv.Atoi(dir)
+	_, err := strconv.Atoi(dir)
 	numbers, ok := parseInts(parts[0], parts[1], parts[2])
 	if err != nil || !ok {
-		return tierChunk{}, false
+		return 0, false
 	}
-	return tierChunk{Tier: tier, First: numbers[0], Last: numbers[1]}, true
-}
-
-func manifestKey(prefix string, ref StreamRef, tier int, firstGseq int64) string {
-	return streamPrefix(prefix, ref) + fmt.Sprintf("%s/%0*d%s", tierDir(tier), seqWidth, firstGseq, manifestSuffix)
-}
-
-func floorKey(prefix string, ref StreamRef, gseq int64) string {
-	return streamPrefix(prefix, ref) + fmt.Sprintf("%s/%0*d.json", floorDir, seqWidth, gseq)
+	return numbers[2], true
 }
 
 func parseInts(values ...string) ([]int64, bool) {

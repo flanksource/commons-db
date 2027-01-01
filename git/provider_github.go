@@ -35,6 +35,11 @@ type githubRepo struct {
 	DefaultBranch string `json:"default_branch"`
 	Private       bool   `json:"private"`
 	Archived      bool   `json:"archived"`
+	Owner         struct {
+		ID int64 `json:"id"`
+	} `json:"owner"`
+	UpdatedAt time.Time `json:"updated_at"`
+	PushedAt  time.Time `json:"pushed_at"`
 }
 
 type githubPull struct {
@@ -120,7 +125,14 @@ func (p *githubProvider) listPages(ctx context.Context, next, owner string) ([]R
 			if owner != "" && !strings.EqualFold(owner, namespace) {
 				continue
 			}
-			repos = append(repos, RepositoryInfo{ID: strconv.FormatInt(repo.ID, 10), Name: repo.Name, FullName: repo.FullName, Namespace: namespace,
+			updated, ownerID := repo.UpdatedAt, ""
+			if repo.PushedAt.After(updated) {
+				updated = repo.PushedAt
+			}
+			if repo.Owner.ID != 0 {
+				ownerID = strconv.FormatInt(repo.Owner.ID, 10)
+			}
+			repos = append(repos, RepositoryInfo{NamespaceID: ownerID, UpdatedAt: updated, ID: strconv.FormatInt(repo.ID, 10), Name: repo.Name, FullName: repo.FullName, Namespace: namespace,
 				CloneURL: repo.CloneURL, SSHURL: repo.SSHURL, WebURL: repo.HTMLURL, DefaultBranch: repo.DefaultBranch,
 				Private: repo.Private, Archived: repo.Archived})
 		}

@@ -6,9 +6,10 @@
 // interim plain chunks (t0) named by the node and the local seqs they hold. The
 // compactor folds t0 chunks into zstd chunks of the first tier, giving every
 // row a global seq (gseq) that only grows, gaps allowed; later tiers merge
-// those chunks into bigger ones and drop rows or fields as they age. A
-// manifest written only if absent commits each tier chunk, which is what
-// keeps two compactors from ever committing the same gseq.
+// those chunks into bigger ones and drop rows or fields as they age. Each
+// commit creates the stream's next head, which names every chunk it is made
+// of, only if absent: that is what keeps two compactors from ever committing
+// the same gseq.
 //
 // Before compaction a row is identified by (node, local seq); a Cursor pairs
 // the highest gseq a reader was given with the per-node local seqs it was given

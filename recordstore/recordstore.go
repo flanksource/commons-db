@@ -190,6 +190,19 @@ type Backend interface {
 	Close() error
 }
 
+// StreamLister is a backend that can list its streams.
+type StreamLister interface {
+	// Streams describes every stream that has not expired.
+	Streams(ctx context.Context) ([]Meta, error)
+}
+
+// Syncer is a backend whose Append returns before its rows are sure to survive a
+// power loss.
+type Syncer interface {
+	// Sync returns once the rows stream holds do.
+	Sync(ctx context.Context, stream string) error
+}
+
 // Reopener permits a writer to resume a sealed stream after checking that its
 // generation is still the one the caller recorded. Readers must take a fresh
 // Meta after a resume; an earlier sealed snapshot remains final for its window.

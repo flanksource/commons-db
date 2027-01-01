@@ -86,7 +86,11 @@ type Backend struct {
 	opening sync.Mutex
 }
 
-var _ recordstore.Backend = (*Backend)(nil)
+var (
+	_ recordstore.Backend      = (*Backend)(nil)
+	_ recordstore.StreamLister = (*Backend)(nil)
+	_ recordstore.Syncer       = (*Backend)(nil)
+)
 
 // sidecar is what the .meta.json file holds: the stream's metadata, the data
 // file its rows are in and the length of it the last committed write left.
@@ -329,6 +333,65 @@ func (b *Backend) Meta(_ context.Context, stream string) (recordstore.Meta, erro
 	}
 	state, err := b.find(stream)
 	return state.Meta, err
+}
+
+// Streams describes every stream of every kind that has not expired.
+func (b *Backend) Streams(ctx context.Context) ([]recordstore.Meta, error) {
+	kinds, err := os.ReadDir(b.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ndjson record store: list %s: %w", b.dir, err)
+	}
+	var metas []recordstore.Meta
+	now := b.now()
+	for _, kind := range kinds {
+		if !kind.IsDir() {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		states, err := b.kindStreams(kind.Name())
+		if err != nil {
+			return nil, err
+		}
+		for _, state := range states {
+			if !state.Expired(now) {
+				metas = append(metas, state.Meta)
+			}
+		}
+	}
+	return metas, nil
+}
+
+// Sync flushes stream's data file, then the sidecar that commits it, to disk.
+func (b *Backend) Sync(_ context.Context, stream string) error {
+	if err := recordstore.ValidateStream(stream); err != nil {
+		return err
+	}
+	unlock := b.locks.Lock(stream)
+	defer unlock()
+	state, err := b.find(stream)
+	if err != nil {
+		return err
+	}
+	sidecarPath := b.metaPath(state.Kind, stream)
+	for _, path := range []string{b.dataPath(state), sidecarPath, filepath.Dir(sidecarPath)} {
+		if err := syncPath(path); err != nil {
+			return fmt.Errorf("stream %q: sync %s: %w", stream, path, err)
+		}
+	}
+	return nil
+}
+
+func syncPath(path string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Sync(), file.Close())
 }
 
 // Scan reads stream's file in seq order up to its committed high seq, starting

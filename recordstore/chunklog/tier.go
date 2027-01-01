@@ -116,14 +116,15 @@ func compileTiers(ctx context.Context, tiers []Tier) ([]compiledTier, error) {
 }
 
 // transform applies the tier to l: false when a rule drops it, otherwise l
-// with its fields filtered.
+// with its fields filtered. The error says what could not be applied to a row,
+// which is then kept as it is: one odd row must not hold up its stream.
 func (t compiledTier) transform(l line, now time.Time) (line, bool, error) {
 	if len(t.rules) == 0 && t.Fields.empty() {
 		return l, true, nil
 	}
 	row, err := DecodeRow(l.Row)
 	if err != nil {
-		return l, false, fmt.Errorf("row %s/%d: %w", l.Node, l.Seq, err)
+		return l, true, fmt.Errorf("row %s/%d: %w", l.Node, l.Seq, err)
 	}
 	for _, rule := range t.rules {
 		if rule.olderThan > 0 && time.Unix(0, l.TS).After(now.Add(-rule.olderThan)) {
@@ -132,7 +133,7 @@ func (t compiledTier) transform(l line, now time.Time) (line, bool, error) {
 		if rule.where != nil {
 			selected, err := rule.where.Bool(map[string]any{"row": CELValue(row)})
 			if err != nil {
-				return l, false, fmt.Errorf("row %s/%d: %w", l.Node, l.Seq, err)
+				return l, true, fmt.Errorf("row %s/%d: %w", l.Node, l.Seq, err)
 			}
 			if !selected {
 				continue
@@ -146,7 +147,7 @@ func (t compiledTier) transform(l line, now time.Time) (line, bool, error) {
 	row = t.Fields.Apply(row)
 	encoded, err := json.Marshal(row)
 	if err != nil {
-		return l, false, fmt.Errorf("row %s/%d: %w", l.Node, l.Seq, err)
+		return l, true, fmt.Errorf("row %s/%d: %w", l.Node, l.Seq, err)
 	}
 	l.Row = encoded
 	return l, true, nil

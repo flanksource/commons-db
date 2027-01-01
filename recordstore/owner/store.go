@@ -5,6 +5,7 @@ package owner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -104,6 +105,10 @@ const (
 	collectEvery   = time.Minute
 	ledgerKeep     = 7 * 24 * time.Hour
 	promotePoll    = 100 * time.Millisecond
+	maxPromoteWait = 5 * time.Second
+	// announceEvery is how often an owner that could not publish that it is
+	// ready tries again.
+	announceEvery = time.Second
 )
 
 // Store is this process's hold on a record store.
@@ -126,6 +131,7 @@ type Store[T Target] struct {
 	state      State
 	onRole     []func(Role)
 	published  map[string]string
+	handlers   map[string]Handler
 
 	ingest  *ingester[T]
 	ctx     context.Context
@@ -182,7 +188,7 @@ func start[T Target](ctx context.Context, options Options[T], configured string,
 	lifetime, cancel := context.WithCancel(context.Background())
 	store := &Store[T]{
 		options: options, configured: configured, instance: instance, producer: spool.NewProducer(instance, options.Build),
-		spool: dir, socket: SocketPath(configured), shared: shared, published: map[string]string{},
+		spool: dir, socket: SocketPath(configured), shared: shared, published: map[string]string{}, handlers: map[string]Handler{},
 		ctx: lifetime, cancel: cancel, role: RoleReader,
 	}
 	lock, held, err := tryLock(configured)
@@ -261,26 +267,36 @@ func (s *Store[T]) awaitOwner(ctx context.Context) (*State, error) {
 	}
 }
 
-// promoter waits for the lock and takes the store over once it has it.
+// promoter waits for the lock and takes the store over once it has it. A
+// takeover that fails gives the lock back, for another process to try, and is
+// tried again.
 func (s *Store[T]) promoter() {
-	lock := flock.New(lockPath(s.configured))
-	held, err := lock.TryLockContext(s.ctx, promotePoll)
-	if err != nil || !held {
-		if s.ctx.Err() == nil {
-			logger.Errorf("record store owner %s: wait for the lock: %v", s.configured, err)
+	for wait := promotePoll; ; wait = min(wait*2, maxPromoteWait) {
+		lock := flock.New(lockPath(s.configured))
+		held, err := lock.TryLockContext(s.ctx, promotePoll)
+		if held {
+			if err = s.own(s.ctx, lock); err == nil {
+				return
+			}
 		}
 		_ = lock.Close()
-		return
-	}
-	if err := s.own(s.ctx, lock); err != nil {
-		logger.Errorf("record store owner %s: take over: %v", s.configured, err)
-		_ = lock.Close()
+		if s.ctx.Err() != nil {
+			return
+		}
+		logger.Errorf("record store owner %s: take over, trying again in %s: %v", s.configured, wait, err)
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-time.After(wait):
+		}
 	}
 }
 
 // own makes this process the store's owner under lock: it publishes its
 // state, opens or promotes the backend, serves the control socket and starts
-// ingesting the spool.
+// ingesting the spool. When it fails this process is not the owner, and the
+// lock is the caller's to release. Once the backend is writable nothing fails:
+// the published state is advisory, so the heartbeat tries again to publish it.
 func (s *Store[T]) own(ctx context.Context, lock *flock.Flock) error {
 	state := processState(s.instance, s.options.Build, PhaseStarting)
 	state.Store, state.CatalogVersion, state.Socket = s.options.Store, s.options.CatalogVersion, s.socket
@@ -302,24 +318,26 @@ func (s *Store[T]) own(ctx context.Context, lock *flock.Flock) error {
 			return errors.Join(fmt.Errorf("record store owner: open %s: %w", s.configured, err), removeState(s.configured, s.instance))
 		}
 	}
+	state.Phase = PhaseReady
 	s.mu.Lock()
-	s.backend, s.opened, s.catalogErr, s.lock, s.role = backend, true, nil, lock, RoleOwner
+	s.backend, s.opened, s.catalogErr, s.lock, s.role, s.state = backend, true, nil, lock, RoleOwner, state
 	s.ingest = newIngester(s.spool, backend, s.configured)
 	s.mu.Unlock()
-	control, err := ServeControl(s.socket, ControlHandler{Status: s.ownerState, Ingest: s.ingest.request})
+	control, err := ServeControl(s.socket, ControlHandler{Status: s.ownerState, Ingest: s.ingest.request, Action: s.handler})
 	if err != nil {
 		logger.Warnf("record store owner %s: serving no control socket, producers wait for the poll: %v", s.configured, err)
 	}
-	state.Phase = PhaseReady
 	s.mu.Lock()
-	s.control, s.state = control, state
+	s.control = control
 	callbacks := append([]func(Role){}, s.onRole...)
 	s.mu.Unlock()
+	every := heartbeatEvery
 	if err := writeState(s.configured, state); err != nil {
-		return err
+		logger.Errorf("record store owner %s: publish that it is ready: %v", s.configured, err)
+		every = announceEvery
 	}
 	s.running.Go(func() { s.ingest.loop(s.ctx, s.options.Poll) })
-	s.running.Go(s.heartbeat)
+	s.running.Go(func() { s.heartbeat(every) })
 	for _, callback := range callbacks {
 		callback(RoleOwner)
 	}
@@ -338,9 +356,10 @@ func (s *Store[T]) ownerState() State {
 }
 
 // heartbeat republishes the owner's state and collects the spool and the
-// ledger, until the store closes.
-func (s *Store[T]) heartbeat() {
-	beat := time.NewTicker(heartbeatEvery)
+// ledger, until the store closes. It beats every until it once succeeds, then
+// every heartbeatEvery.
+func (s *Store[T]) heartbeat(every time.Duration) {
+	beat := time.NewTicker(every)
 	defer beat.Stop()
 	collect := time.NewTicker(collectEvery)
 	defer collect.Stop()
@@ -356,6 +375,9 @@ func (s *Store[T]) heartbeat() {
 			s.mu.Unlock()
 			if err := writeState(s.configured, state); err != nil {
 				logger.Errorf("record store owner %s: heartbeat: %v", s.configured, err)
+			} else if every != heartbeatEvery {
+				every = heartbeatEvery
+				beat.Reset(every)
 			}
 		case <-collect.C:
 			if err := s.ingest.collect(s.ctx, time.Now()); err != nil {
@@ -391,6 +413,45 @@ func (s *Store[T]) OnRole(fn func(Role)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onRole = append(s.onRole, fn)
+}
+
+// Handle answers action for the processes that Ask, while this process owns the
+// store, until remove is called. The package that uses a store for more than its
+// rows names its actions after itself.
+func (s *Store[T]) Handle(action string, handler Handler) (remove func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.handlers[action] = handler
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.handlers, action)
+	}
+}
+
+func (s *Store[T]) handler(action string) (Handler, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	handler, ok := s.handlers[action]
+	return handler, ok
+}
+
+// Ask has the owner's handler of action answer request into response. An owner
+// answers within ten seconds, so a request that takes longer must be one to ask
+// again. Like everything on the socket it can fail when the owner is alive, so
+// the caller needs another way to learn the answer.
+func (s *Store[T]) Ask(ctx context.Context, action string, request, response any) error {
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	asking, cancel := context.WithTimeout(ctx, controlDeadline)
+	defer cancel()
+	answer, err := control(asking, s.socket, controlRequest{Action: action, Payload: payload})
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(answer.Payload, response)
 }
 
 // Status is the owner's state: this process's own as owner, or the one the

@@ -76,13 +76,14 @@ var _ = Describe("polling a store for events", func() {
 		Consistently(received.get, 50*time.Millisecond).Should(BeEmpty())
 	})
 
-	It("announces new interim chunks and committed manifests, then removed keys, and returns on cancel", func(ctx SpecContext) {
+	It("announces new interim chunks and commits, then removed keys, and returns on cancel", func(ctx SpecContext) {
 		chunk := run + "t1/0000000000000000001-0000000000000000002-00000000000000000001-node-a.ndjson.zst"
-		manifest, err := json.Marshal(chunklog.Manifest{Tier: 1, Chunk: chunk, LastGseq: 2, Nodes: map[string]int64{"node-a": 2}})
+		head, err := json.Marshal(chunklog.StreamHead{N: 1, LastGseq: 2, Nodes: map[string]chunklog.NodeMark{"node-a": {Seq: 2, Gseq: 2}}, Chunks: []chunklog.Chunk{{Tier: 1, Key: chunk, FirstGseq: 1, LastGseq: 2}}})
 		Expect(err).NotTo(HaveOccurred())
 		put(ctx, store, run+"t0/added.ndjson", "")
 		put(ctx, store, chunk, "")
-		put(ctx, store, run+"t1/0000000000000000001.manifest.json", string(manifest))
+		Consistently(received.get, 50*time.Millisecond).ShouldNot(ContainElement(HaveField("Type", chunklog.Compacted)))
+		put(ctx, store, run+"head/0000000000000000001.json", string(head))
 
 		Eventually(received.get).Should(ConsistOf(
 			chunklog.Event{Type: chunklog.ChunkAdded, Stream: ref, Added: []string{run + "t0/added.ndjson"}},

@@ -74,7 +74,8 @@ A capture appends rows to a backend through a `Notifier`. `recordresults.Open` p
 | `…/recordstore/kv` | `recordstore` | the kv backend over a clicky `cache.Store` |
 | `…/recordstore/sqlite` | `recordstore` | the sqlite backend and `Replica` |
 | `…/recordstore/ndjson` | `recordstore` | the ndjson backend, `SealedCodec`, `RegisterSealed` |
-| `…/recordstore/chunklog` and its `fsstore`, `pollevents`, `pubsubevents`, `live`, `sqlitetier` and `engine` subpackages | `recordstore` | the replicated chunk log |
+| `…/recordstore/chunklog` and its `fsstore`, `peerevents`, `pollevents`, `pubsubevents`, `live`, `sqlitetier` and `engine` subpackages | `recordstore` | the replicated chunk log |
+| `…/recordstore/githublog` | `recordstore` | the chunk log of [GitHub events](/recordstore/github-events/) |
 | `…/recordstore/litestreams3` | `recordstore` | the Litestream S3 client built from an S3 connection |
 | `…/recordstore/spool`, `…/recordstore/owner` | `recordstore` | cross-process writes and the elected owner |
 | `…/recordstore/probe` | `recordstore` | cursor sources drained into streams |

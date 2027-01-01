@@ -202,7 +202,7 @@ var _ = Describe("tiers", func() {
 		Expect(cursor.Gseq).To(Equal(int64(3)))
 		keys, err := store.List(ctx, prefix)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(keys).To(ConsistOf(And(ContainSubstring("/t1/"), HaveSuffix(".manifest.json")), And(ContainSubstring("/t2/"), HaveSuffix(".manifest.json")), And(ContainSubstring("/t2/"), HaveSuffix(".zst"))))
+		Expect(keys).To(ConsistOf(ContainSubstring("/head/"), And(ContainSubstring("/t2/"), HaveSuffix(".zst"))))
 	})
 
 	It("rejects size targets on merge tiers", func(ctx SpecContext) {
@@ -289,7 +289,7 @@ var _ = Describe("fencing", func() {
 			Expect(result.Expired).To(Equal(1))
 		}}
 		_, err := newCompactor(racing, newLocker(), "loser", clk.Now, sequencingOnly).Pass(ctx)
-		Expect(err).To(MatchError(ContainSubstring("committed this range first")))
+		Expect(err).To(MatchError(ContainSubstring("committed this stream first")))
 		rows, _ := read(ctx, newReader(base), chunklog.Cursor{})
 		Expect(rows).To(BeEmpty())
 	})
@@ -305,7 +305,7 @@ var _ = Describe("fencing", func() {
 			Expect(err).NotTo(HaveOccurred())
 		}}
 		_, err := newCompactor(racing, newLocker(), "loser", clk.Now, sequencingOnly).Pass(ctx)
-		Expect(err).To(MatchError(ContainSubstring("committed this range first")))
+		Expect(err).To(MatchError(ContainSubstring("committed this stream first")))
 
 		rows, _ := read(ctx, newReader(base), chunklog.Cursor{})
 		Expect(identities(rows)).To(Equal([]string{"n1/1", "n1/2", "n1/3"}))
@@ -355,7 +355,7 @@ var _ = Describe("writer", func() {
 		open := func() *chunklog.Writer {
 			local, err := ndjson.New(ndjson.Options{Dir: filepath.Join(dir, "local"), Schema: recordstoretest.Schema, MaxBytes: 1 << 20, KeepStreams: 10, TTL: recordstoretest.TTL})
 			Expect(err).NotTo(HaveOccurred())
-			writer, err := chunklog.NewWriter(chunklog.WriterOptions{Local: local, Schema: recordstoretest.Schema, Dir: dir, Store: store, Prefix: prefix, Node: "n1", FlushInterval: time.Hour, FlushBytes: 1 << 20})
+			writer, err := chunklog.NewWriter(chunklog.WriterOptions{Local: local, Schema: recordstoretest.Schema, Dir: dir, Store: store, Prefix: prefix, Node: "n1", Ack: localAck, FlushInterval: time.Hour, FlushBytes: 1 << 20})
 			Expect(err).NotTo(HaveOccurred())
 			return writer
 		}
@@ -472,7 +472,7 @@ type raceStore struct {
 }
 
 func (s *raceStore) PutIfAbsent(ctx context.Context, key string, body io.Reader) (bool, error) {
-	if strings.HasSuffix(key, ".manifest.json") {
+	if strings.Contains(key, "/head/") {
 		s.once.Do(s.before)
 	}
 	return s.Store.PutIfAbsent(ctx, key, body)

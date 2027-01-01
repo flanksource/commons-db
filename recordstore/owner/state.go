@@ -61,6 +61,9 @@ type State struct {
 // test binary to crash or pause at; it does nothing otherwise.
 var failpoint = func(string) {}
 
+// stateFault refuses to publish a state, for a test; it does nothing otherwise.
+var stateFault = func(State) error { return nil }
+
 // newInstance names one process's hold on a store.
 func newInstance() string { return uuid.NewString() }
 
@@ -104,6 +107,9 @@ func ReadState(path string) (State, bool, error) {
 // of its own, synced and renamed into place, so a reader never sees half of
 // it.
 func writeState(configured string, state State) error {
+	if err := stateFault(state); err != nil {
+		return err
+	}
 	encoded, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err

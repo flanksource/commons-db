@@ -68,7 +68,7 @@ var _ = Describe("chunklog recovery", func() {
 		Expect(err).NotTo(HaveOccurred())
 		writer, err := chunklog.NewWriter(chunklog.WriterOptions{
 			Local: local, Schema: recordstoretest.Schema, Dir: dir, Store: store, Prefix: prefix, Node: "n1",
-			FlushInterval: time.Hour, FlushBytes: 1 << 20, Now: clk.Now, LocalRetention: time.Minute,
+			Ack: localAck, FlushInterval: time.Hour, FlushBytes: 1 << 20, Now: clk.Now, LocalRetention: time.Minute,
 		})
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(writer.Close)

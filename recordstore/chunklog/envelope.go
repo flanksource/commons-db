@@ -4,11 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
 	"github.com/flanksource/commons-db/recordstore/compression"
 )
+
+// errCorrupt is a chunk whose data cannot be decoded.
+var errCorrupt = errors.New("corrupt chunk")
 
 // line is one row as a chunk stores it. TS is the writer's clock in unix
 // nanoseconds, Seq the node's local seq; Gseq is set once compacted.
@@ -57,7 +61,7 @@ func encodeLines(format compression.Format, lines []line) ([]byte, error) {
 func decodeLines(key string, data []byte) ([]line, error) {
 	reader, err := compression.FromName(key).NewReader(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("chunk %s: %w", key, err)
+		return nil, fmt.Errorf("%w %s: %w", errCorrupt, key, err)
 	}
 	defer func() { _ = reader.Close() }()
 	scanner := bufio.NewScanner(reader)
@@ -69,12 +73,12 @@ func decodeLines(key string, data []byte) ([]line, error) {
 		}
 		var l line
 		if err := json.Unmarshal(scanner.Bytes(), &l); err != nil {
-			return nil, fmt.Errorf("chunk %s line %d: %w", key, len(lines)+1, err)
+			return nil, fmt.Errorf("%w %s line %d: %w", errCorrupt, key, len(lines)+1, err)
 		}
 		lines = append(lines, l)
 	}
 	if err := scanner.Err(); err != nil && err != io.EOF {
-		return nil, fmt.Errorf("chunk %s: %w", key, err)
+		return nil, fmt.Errorf("%w %s: %w", errCorrupt, key, err)
 	}
 	return lines, nil
 }

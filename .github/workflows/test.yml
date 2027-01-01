@@ -70,9 +70,10 @@ jobs:
             tracing/go.sum
             git/comments/go.sum
             cmd/query/go.sum
+            cmd/gitwatch/go.sum
 
       - name: Configure Go workspace
-        run: go work init . ./plugin ./recordstore ./tracing ./cmd/query ./git/comments
+        run: go work init . ./plugin ./recordstore ./tracing ./cmd/query ./cmd/gitwatch ./git/comments
 
       - name: Test release module preparation
         run: GOWORK=off go test ./.github/scripts/release-modules
@@ -95,6 +96,7 @@ jobs:
           corepack enable pnpm
           corepack prepare pnpm@11.22.0 --activate
           pnpm --dir cmd/query/www install --frozen-lockfile
+          pnpm --dir cmd/gitwatch/www install --frozen-lockfile
           node --test .github/scripts/query-assets.test.mjs
 
       - name: Install deps-start
@@ -325,10 +327,11 @@ jobs:
             tracing/go.sum
             git/comments/go.sum
             cmd/query/go.sum
+            cmd/gitwatch/go.sum
 
       - name: Configure Go workspace
         run: |
-          go work init ${{ needs.changes.outputs.modules }}
+          go work init ${{ needs.changes.outputs.modules }} cmd/gitwatch
           go work edit -replace=github.com/flanksource/commons-db/curl@v0.0.0=./curl
 
       - name: Set up Node
@@ -343,6 +346,7 @@ jobs:
           corepack enable pnpm
           corepack prepare pnpm@11.22.0 --activate
           pnpm --dir cmd/query/www install --frozen-lockfile
+          pnpm --dir cmd/gitwatch/www install --frozen-lockfile
           pnpm --dir docs install --frozen-lockfile
           if [[ " ${{ needs.changes.outputs.modules }} " == *" cmd/fcurl "* ]]; then
             pnpm --dir cmd/fcurl/www install --frozen-lockfile
@@ -351,7 +355,7 @@ jobs:
       # Each module must tidy on its own, the way a consumer resolves it, so the
       # check runs without the workspace.
       - name: Check go.mod files are tidy
-        run: make tidy-check GO_MODULES=". plugin recordstore tracing cmd/query git/comments"
+        run: make tidy-check GO_MODULES=". plugin recordstore tracing cmd/query cmd/gitwatch git/comments"
 
       - name: Lint with gavel
         uses: flanksource/gavel@b23a955b382e4237915be28de57ed44ecfeb0df5 # v0.0.288

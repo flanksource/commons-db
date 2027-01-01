@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"errors"
+	"maps"
 	"sync"
 	"time"
 
@@ -11,18 +12,20 @@ import (
 
 // Run refreshes refs once, then each ref again when events announce a change
 // to it, and every ref each pollInterval, until ctx ends. It needs events, a
-// poll interval or both; it stops at the first failed refresh or subscription.
+// poll interval or both. It fails when events cannot be subscribed to at first,
+// or when refreshes or the subscription later fail for RetryFor.
 func (s *Store) Run(ctx context.Context, refs []chunklog.StreamRef, events chunklog.Subscriber, pollInterval time.Duration) error {
 	if events == nil && pollInterval <= 0 {
 		return errors.New("chunklog live: run needs events or a positive poll interval")
 	}
 	changes := newChangeSet(refs)
+	retry := chunklog.Retry{Name: "chunklog live", For: s.options.RetryFor}
 	var failed <-chan error
 	if events != nil {
 		subscribed, cancel := context.WithCancel(ctx)
 		defer cancel()
 		var err error
-		failed, err = chunklog.StartSubscription(subscribed, events, changes.mark)
+		failed, err = chunklog.StartSubscription(subscribed, chunklog.Subscription{Events: events, Event: changes.mark, Resumed: changes.markAll, Retry: retry})
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -30,10 +33,7 @@ func (s *Store) Run(ctx context.Context, refs []chunklog.StreamRef, events chunk
 			return err
 		}
 	}
-	if err := s.refreshAll(ctx, refs); err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
+	if err := s.refreshAll(ctx, refs, &retry); err != nil {
 		return err
 	}
 	var poll <-chan time.Time
@@ -49,9 +49,9 @@ func (s *Store) Run(ctx context.Context, refs []chunklog.StreamRef, events chunk
 			return nil
 		case err = <-failed:
 		case <-changes.wake:
-			err = s.refreshAll(ctx, changes.take())
+			err = s.refreshAll(ctx, changes.take(), &retry)
 		case <-poll:
-			err = s.refreshAll(ctx, refs)
+			err = s.refreshAll(ctx, refs, &retry)
 		}
 		if err != nil && ctx.Err() == nil {
 			return err
@@ -59,10 +59,19 @@ func (s *Store) Run(ctx context.Context, refs []chunklog.StreamRef, events chunk
 	}
 }
 
-func (s *Store) refreshAll(ctx context.Context, refs []chunklog.StreamRef) error {
+// refreshAll refreshes each ref, again while it fails until retry gives up. It
+// returns nil when ctx ends.
+func (s *Store) refreshAll(ctx context.Context, refs []chunklog.StreamRef, retry *chunklog.Retry) error {
 	for _, ref := range refs {
-		if err := s.Refresh(ctx, ref); err != nil {
-			return err
+		for ctx.Err() == nil {
+			err := s.Refresh(ctx, ref)
+			if err == nil {
+				retry.Succeeded()
+				break
+			}
+			if err := retry.Wait(ctx, err); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -85,12 +94,27 @@ func newChangeSet(refs []chunklog.StreamRef) *changeSet {
 }
 
 func (c *changeSet) mark(event chunklog.Event) {
+	if event.Type == chunklog.Missed {
+		c.markAll()
+		return
+	}
 	if !c.watched[event.Stream] {
 		return
 	}
 	c.mu.Lock()
 	c.dirty[event.Stream] = true
 	c.mu.Unlock()
+	c.signal()
+}
+
+func (c *changeSet) markAll() {
+	c.mu.Lock()
+	maps.Copy(c.dirty, c.watched)
+	c.mu.Unlock()
+	c.signal()
+}
+
+func (c *changeSet) signal() {
 	select {
 	case c.wake <- struct{}{}:
 	default:

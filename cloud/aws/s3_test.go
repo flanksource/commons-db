@@ -132,6 +132,23 @@ var _ = Describe("S3", func() {
 		Expect(conditions).To(Equal([]string{"*", "*", "*"}))
 	})
 
+	It("overwrites an object only while it has the ETag that was read", func(ctx SpecContext) {
+		var conditions []string
+		session, _ := fakeAWS(func(w http.ResponseWriter, r *http.Request) {
+			conditions = append(conditions, r.Header.Get("If-Match"))
+			if r.Header.Get("If-Match") != `"v1"` {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				_, _ = w.Write([]byte(`<Error><Code>PreconditionFailed</Code></Error>`))
+			}
+		})
+		s3, ref := session.S3(cloudaws.S3Options{PathStyle: true}), cloudaws.S3ObjectRef{Bucket: "bkt", Key: "k"}
+		Expect(s3.PutObject(ctx, ref, strings.NewReader("a"), cloudaws.PutObjectOptions{IfMatch: `"v1"`})).To(Succeed())
+		err := s3.PutObject(ctx, ref, strings.NewReader("b"), cloudaws.PutObjectOptions{IfMatch: `"v0"`})
+		Expect(cloudaws.IsPreconditionFailed(err)).To(BeTrue(), "%v", err)
+		Expect(conditions).To(Equal([]string{`"v1"`, `"v0"`}))
+		Expect(s3.PutObject(ctx, ref, strings.NewReader("c"), cloudaws.PutObjectOptions{IfAbsent: true, IfMatch: `"v1"`})).To(MatchError(ContainSubstring("cannot both")))
+	})
+
 	It("does not take its own object for another writer's when the answer is lost", func(ctx SpecContext) {
 		tries := 0
 		session, _ := fakeAWS(func(w http.ResponseWriter, _ *http.Request) {

@@ -6,7 +6,7 @@ description: Several nodes append to the same streams, rows are replicated to ob
 import { Aside } from "@astrojs/starlight/components";
 import Figure from '../../../../components/docs/Figure.astro';
 
-`recordstore/chunklog` replicates record streams that several nodes write at once. Each node appends to its own local [ndjson backend](/recordstore/backends/ndjson/) and ships what it appended to shared storage as small plain chunks. A single compactor, elected through a [lease](#the-lease), merges those chunks into zstd chunks, numbers every row with a global seq, and ages the chunks through tiers that merge them into larger objects and drop rows or fields that are no longer worth keeping.
+`recordstore/chunklog` replicates record streams that several nodes write at once. Each node appends to its own local [ndjson](/recordstore/backends/ndjson/) or [sqlite](/recordstore/backends/sqlite/) store and ships what it appended to shared storage as small plain chunks. A single compactor, elected through a [lease](#the-lease), merges those chunks into zstd chunks, numbers every row with a global seq, and ages the chunks through tiers that merge them into larger objects and drop rows or fields that are no longer worth keeping.
 
 Use it when a stream has more than one writer, or when rows should outlive the node that wrote them, for example agent session transcripts or run logs written from several hosts.
 
@@ -20,9 +20,9 @@ Use it when a stream has more than one writer, or when rows should outlive the n
 
 | | |
 | --- | --- |
-| Keyed kinds | yes, through each node's local ndjson backend |
+| Keyed kinds | yes, within each node, through its local store. A key two nodes append is stored twice. |
 | Replacing kinds, `Compact` rules | no: a kind whose seqs can skip is refused with `ErrUnsupported`, because seqs identify replicated rows |
-| TTL | the local ndjson TTL on each node, and the compactor's `Expire` on the shared store |
+| TTL | the local store's TTL on each node, and the compactor's `Expire` on the shared store |
 | Follow | `Reader.Tail` with an exactly-once `Cursor`, woken by events or a poll |
 | Compaction | tiers merge chunks and can drop rows and fields |
 | Read-only | readers use `Reader` and `engine.SQL`; they never write the store |
@@ -32,31 +32,36 @@ Use it when a stream has more than one writer, or when rows should outlive the n
 
 | Type | Field | Meaning |
 | --- | --- | --- |
-| `WriterOptions` | `Local`, `Schema` | the node's `*ndjson.Backend` and the resolver it was opened with. Its streams must live longer than `FlushInterval`, or rows that expire locally before they are shipped are lost. |
+| `WriterOptions` | `Local`, `Schema` | the node's ndjson or sqlite backend and the resolver it was opened with. Its streams must live longer than it can take to ship them, an outage of the store included: rows that expire locally first are lost. |
+| | `Ownership` | the `*owner.Store` several processes share `Local` through; see [Several processes on a host](#several-processes-on-a-host) |
+| | `Ack`, `AckDelay` | what an append of a kind waits for, and how long it waits for others to share its upload; see [What an append waits for](#what-an-append-waits-for) |
 | | `Dir`, `Node` | the writer's shipping state, and the node identity, from `chunklog.LocalNode(Dir)`. The identity must live and die with `Dir`. |
 | | `Store`, `Prefix` | where chunks are shipped |
 | | `FlushInterval`, `FlushBytes` | how often unshipped rows ship, and the size at which an interim chunk ships early |
+| | `Parallel`, `CloseTimeout` | how many streams ship at once (8), and how long `Close` may spend shipping what is left (30 seconds) |
 | | `LocalRetention` | trims rows from `Local` once shipped and older than this; zero keeps them |
 | | `Events` | a `Publisher` told when a chunk is added |
 | `CompactorOptions` | `Store`, `Prefix`, `Node` | the shared store, which must be able to create an object only if it is absent, and this compactor's identity |
 | | `Tiers` | the sequencing tier first, then merge tiers; see [Compacting](#compacting) |
-| | `Expire` | deletes ranges committed longer ago than this, after recording a floor |
+| | `Expire` | deletes ranges committed longer ago than this, and raises the floor |
+| | `MaxPassBytes` | bounds the interim chunks a pass reads of one stream, and so its memory (64 MiB); the rest waits for the next pass |
 | | `Lease`, `LeaseKey` | the lease only one compactor holds |
 | | `Interval` | how often a pass runs |
 | | `Hooks`, `Events` | passes run after each stream is compacted, such as `sqlitetier`'s, and the `Publisher` |
 | `ReaderOptions` | `Store`, `Prefix` | the shared store to read |
 | | `Events`, `PollInterval` | a `Subscriber` that wakes tails, and the poll that backs it |
+| | `RetryFor` | how long a tail outlasts a store that fails |
 | | `CacheBytes` | the chunk cache bound |
 
 ## How it fits together
 
 | Part | Package | Runs on | Does |
 | --- | --- | --- | --- |
-| `Writer` | `recordstore/chunklog` | every node | wraps the node's ndjson backend; ships unshipped rows as interim (`t0`) chunks every `FlushInterval` |
+| `Writer` | `recordstore/chunklog` | every node | wraps the node's local store; ships rows as interim (`t0`) chunks |
 | `Compactor` | `recordstore/chunklog` | any node, one at a time | assigns global seqs, merges tiers, expires old ranges |
 | `Reader` | `recordstore/chunklog` | readers | reads and tails streams with an exactly-once cursor |
 | `Store` | `chunklog.DirStore`, `recordstore/chunklog/fsstore` | | holds the objects: a local or shared directory, S3, GCS, SFTP or SMB |
-| events | `chunklog.Bus`, `recordstore/chunklog/pollevents`, `recordstore/chunklog/pubsubevents` | | wakes tails and caches when a stream changes |
+| events | `chunklog.Bus`, `recordstore/chunklog/peerevents`, `recordstore/chunklog/pollevents`, `recordstore/chunklog/pubsubevents` | | wakes tails and caches when a stream changes |
 | live store | `recordstore/chunklog/live` | realtime readers | keeps uncompacted rows in a local sqlite db until they are compacted |
 | sqlite tier | `recordstore/chunklog/sqlitetier` | compactor | folds compacted rows into sqlite partition files, full or filtered |
 | SQL engine | `recordstore/chunklog/engine` | readers | runs SQL over sqlite partitions and the live store |
@@ -67,15 +72,15 @@ Every object is immutable and named so that a listing sorts it:
 
 ```
 <prefix>/<kind>/<stream>/t0/<firstTs>-<lastTs>-<node>-<firstSeq>-<lastSeq>.ndjson
-<prefix>/<kind>/<stream>/t1/<firstGseq>-<lastGseq>-<generation>-<token>-<compactor>.ndjson.zst
-<prefix>/<kind>/<stream>/t1/<firstGseq>.manifest.json
+<prefix>/<kind>/<stream>/t1/<firstGseq>-<lastGseq>-<n>-<token>-<compactor>.ndjson.zst
 <prefix>/<kind>/<stream>/t2/...
-<prefix>/<kind>/<stream>/floor/<gseq>.json
+<prefix>/<kind>/<stream>/head/<n>.json
+<prefix>/<kind>/<stream>/quarantine/<t0 chunk name>
 ```
 
 Each line of a chunk is `{"ts":…,"node":"…","seq":N,"gseq":G,"row":{…}}`. `ts` is the writer's clock when the row was appended and `seq` is the row's seq on its node. `gseq` is set once the row is compacted.
 
-A `t0` chunk is named by the rows it holds, so a writer that crashes after uploading a chunk but before recording it uploads the same rows under the same name again. A tier chunk carries a random token in its name, so two compactors writing the same range never overwrite each other's chunk.
+A `t0` chunk is named by the rows it holds, so a writer that crashes after uploading a chunk but before recording it uploads the same rows under the same name again. `n` numbers the stream's commits: a tier chunk names the commit it was written for. A tier chunk carries a random token in its name, so two compactors writing the same range never overwrite each other's chunk.
 
 ## Seqs, identity and cursors
 
@@ -122,7 +127,25 @@ writer, err := chunklog.NewWriter(chunklog.WriterOptions{
 _, err = writer.Append(ctx, sessionID, "session_line", rows)
 ```
 
-The writer is a `recordstore.Backend`, so it slots in wherever the local ndjson backend did.
+The writer is a `recordstore.Backend`, so it slots in wherever the local store did.
+
+### What an append waits for
+
+`WriterOptions.Ack` decides by kind:
+- `AckReplicated`, the default: the append returns once its rows are in the object store, so losing the host loses none of them. Appends made within `AckDelay` (50ms) share one upload. An append that cannot ship, or whose context ends first, fails with `chunklog.ErrUnreplicated`. Its rows are stored locally and ship later, so repeating the append stores them twice unless the kind has a key. A repeat of a keyed append waits for the rows of the first one.
+- `AckLocal`: the append returns once its rows are synced to the local disk. They ship within `FlushInterval`, and are lost if the disk is lost before that.
+
+### Several processes on a host
+
+Open the local sqlite store through [`recordstore/owner`](/recordstore/multi-process/) and pass the `*owner.Store` as `Ownership`. Every process then appends through its own `Writer` with the same `Dir` and `Node`. The owner is the one that ships, and the others wait for it to. Close the writer before the store.
+
+```go
+shared, err := owner.Open(ctx, owner.Options[*sqlite.Backend]{Path: path, /* … */})
+local, err := shared.Backend()
+writer, err := chunklog.NewWriter(chunklog.WriterOptions{Local: local, Ownership: shared, /* … */})
+```
+
+Without `Ownership` the writer locks `Dir`, and a second writer on it fails with `owner.ErrLocked`. Two writers numbering rows as one node would overwrite each other's.
 
 - **Kinds:** a kind whose seqs can skip, one that replaces stored rows or has compact rules, is refused, because seqs identify replicated rows.
 - **Local trimming:** rows are trimmed locally with `LocalRetention` only once every row of the stream is shipped.
@@ -155,7 +178,7 @@ A tier can also drop rows and fields:
 - `Drop` takes `recordstore.CompactRule`s: a CEL `Where` over `row`, and `OlderThan` by the row's writer time.
 - `Fields` keeps or drops top-level or dotted fields.
 
-Gseqs survive merges unchanged. `Expire` deletes the ranges committed longer ago than it, after recording a floor. The floor keeps their gseqs from being reused, and a cursor behind it fails with `recordstore.ErrPageCursorExpired`.
+Gseqs survive merges unchanged. `Expire` deletes the ranges committed longer ago than it, and raises the floor in the head. The head keeps their gseqs from being reused, and a cursor behind it fails with `recordstore.ErrPageCursorExpired`.
 
 `Hooks` run for every stream after it is compacted, while the lease is held. The [sqlite tier](#sqlite-tier) is one.
 
@@ -167,18 +190,25 @@ Only the compactor holding `Lease.Mutex(LeaseKey)` works. Any commons-db lease b
 - `lease/redis`;
 - the SQL Server backend.
 
-A compactor that loses its lease stops its pass. Losing the lease and the next compactor starting can overlap, so the lease alone is not what keeps them apart. Each chunk is committed by a manifest written with `Store.PutIfAbsent` under its first gseq. Two compactors racing for a range try the same key, and exactly one succeeds; the other deletes its chunk and stops. Before a compactor treats a manifest as a rival's, it reads the manifest back, because the reply to its own write can be lost. A manifest fences only its first gseq, so a merge that arrives late can still overlap one made after an expiry; readers then use the later one.
+- [`lease/objectstore`](#electing-and-waking-up-over-the-bucket), in the bucket that holds the chunks.
 
-`DirStore` and the S3 and GCS stores in `fsstore` create only-if-absent. The SFTP and SMB stores cannot, and a compactor fails on them with `chunklog.ErrConditionalUnsupported`: two compactors could overwrite each other's manifests there, and lose rows.
+A compactor that loses its lease stops its pass. Losing the lease and the next compactor starting can overlap, so the lease alone is not what keeps them apart. Every commit creates the stream's next head, `head/<n>.json`, with `Store.PutIfAbsent`. Two compactors racing for a commit try the same key, and exactly one succeeds; the other deletes its chunk and stops. Before a compactor treats a head as a rival's, it reads the head back, because the reply to its own write can be lost.
+
+`DirStore` and the S3 and GCS stores in `fsstore` create only-if-absent. The SFTP and SMB stores cannot, and a compactor fails on them with `chunklog.ErrConditionalUnsupported`: two compactors could overwrite each other's heads there, and lose rows.
 
 ### Crash safety
 
-A crash at any point leaves a state readers agree on:
-- Merging and expiry delete chunk data but retain immutable manifests to fence delayed writes. Budget for one manifest per committed chunk over the stream's lifetime, including listing and cold reader startup costs.
-- A tier chunk without a manifest is ignored, and deleted once another chunk has the manifest it was written for, or the expiry floor covers it. Its age does not count, because its manifest can still arrive.
-- A chunk named in a committed manifest's inputs is ignored even if its delete never happened.
-- A merge committed late, after its first rows expired, does not bring them back, and gives way to a merge that was made without them.
-- A first-tier pass split into several chunks commits them in order, each manifest recording per node how far it sequenced. A pass cut short neither loses nor repeats a row.
+A head names every chunk the stream is made of, how far each node is sequenced, the last gseq and the expiry floor. The highest head is the state; older ones are deleted. So a crash at any point leaves a state readers agree on, and the number of objects, and the cost of a read, do not grow with the number of commits.
+- A tier chunk that no head names is ignored. It is deleted once another commit has the number it was written for. Its age does not count, because its head can still arrive.
+- A `t0` chunk whose rows are sequenced is ignored even if its delete never happened.
+- A commit made late, by a compactor that lost its lease, fails, because its number is taken. If old heads were deleted and its number is free again, it finds the higher head and deletes its own.
+
+### When rows or chunks are damaged
+
+- **Rows lost before they shipped**, for example trimmed locally during a long outage, leave a hole in their node's seqs. The compactor and readers go on past it once a listing shows that it is a hole and not a listing that missed a chunk. The pass logs the range and counts it in `PassResult.Lost`.
+- **An interim chunk that cannot be decoded** is copied to `quarantine/`, logged, counted in `PassResult.Quarantined` and passed over.
+- **A row a tier's rule fails on** is kept as it is, and logged.
+- **A compactor whose clock was ahead** does not stop the stream from ageing: the next pass takes back commit times that lie in the future.
 
 ## SQLite tier
 
@@ -206,6 +236,7 @@ compactor, err := chunklog.NewCompactor(ctx, chunklog.CompactorOptions{ /* … *
 ## Live store and SQL
 
 A realtime reader keeps the rows not yet compacted in a local sqlite db, `live.Store`, until compaction gives them gseqs.
+- **Recovery:** a store that was away for longer than `Expire` starts again from the floor and drops the rows that expired.
 - **Refresh:** fills in gseqs for rows that compaction has reached, adds new uncompacted rows, and removes rows a tier dropped. Rows that already have a gseq are evicted after `LocalRetention`.
 - **Updates:** `Store.Run` refreshes on events and on a poll interval.
 
@@ -224,12 +255,34 @@ rows, err := eng.SQL(ctx, engine.Range{From: since}, `SELECT chunk_node, count(*
 
 ## Events
 
-Events are hints that a stream changed: `ChunkAdded` when a writer ships, `Compacted` when chunks are committed, merged or expired, `SQLiteUpdated` when a partition is uploaded. The store is always the record, so a lost event only delays a reader until its next poll. `chunklog.Bus` delivers events within a process. `pollevents` derives them from store listings, with no broker. `pubsubevents` carries them over a pub/sub topic.
+Events are hints that a stream changed: `ChunkAdded` when a writer ships, `Compacted` when chunks are committed, merged or expired, `SQLiteUpdated` when a partition is uploaded. The store is always the record, so a lost event only delays a reader until its next poll. `chunklog.Bus` delivers events within a process. `pollevents` derives them from store listings, with no broker. `pubsubevents` carries them over a pub/sub topic. `peerevents` carries them between hosts that share nothing but the bucket.
+
+A publisher that fails delays nothing: the failure is logged, and shipping, merging and expiry go on. A tail whose subscription or store fails retries for `RetryFor`.
+
+### Electing and waking up over the bucket
+
+`lease/objectstore` keeps a lease as an object that is only ever swapped conditionally, so hosts that share only a bucket can elect a compactor. The same object can say how to reach the holder, which is how `peerevents` finds it: the elected host serves HTTPS, and a unix socket for its own host, and the others announce their events to it and listen for everyone's.
+
+```go
+server, err := peerevents.Listen(peerevents.ServerOptions{Listen: ":8443", Socket: filepath.Join(dir, "events.sock")})
+locker, err := objectstore.New(objectstore.S3(client, bucket), objectstore.Options{
+    ExpiringOptions: lease.ExpiringOptions{Options: lease.Options{Scope: "logs"}}, Prefix: "logs",
+    Announce: server.Announcement,
+})
+node, err := peerevents.New(peerevents.Options{Server: server, Lease: locker, Holder: hostname})
+// node is the Events of writers, compactors and readers. Give readers a PollInterval too.
+```
+
+- **Only hints cross the wire**, object keys and never rows. Nodes ship their own chunks; there is no write leader, and nothing is lost when the elected host goes away.
+- **Who may connect:** the lease object holds a secret callers must send and the certificate they must be shown. Anyone who can read the bucket can read both.
+- **Two leases:** the events lease is held for as long as the host lives, and the compactor's only for a pass, so the two may be held by different hosts.
+- **When the holder cannot be reached**, events are dropped and readers find changes at their next poll.
 
 Custom subscribers call `ready()` once registration or the initial polling baseline is complete. Both `Reader.Tail` and `live.Store.Run` wait for this signal before reading. Pass a decode error handler to `pubsubevents.OpenSubscriber(ctx, url, onInvalid)`. The subscriber acknowledges malformed JSON, calls the handler and continues receiving.
 
 ## Limits
 
-- **Lag:** rows appear to readers after the writer's `FlushInterval`. They get gseqs after the next compactor pass.
+- **Lag:** rows appear to readers once they are shipped: after `AckDelay` for a replicated kind, or the writer's `FlushInterval` for a local one. They get gseqs after the next compactor pass.
 - **No remote writes:** a writer's `Seal`, `Expire`, `Trim` and `Delete` act on its local backend only.
+- **Forgotten nodes:** once every row of a node expired, the head forgets how far it was sequenced. If that node then ships a chunk again that it shipped before, its rows are sequenced a second time.
 - **Listing per pass:** a pass lists every stream under the prefix, so very many streams under one prefix make each pass slower.

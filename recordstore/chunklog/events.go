@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
+
+	"github.com/flanksource/commons/logger"
 )
 
 // EventType says what changed in the store.
@@ -17,6 +20,9 @@ const (
 	Compacted EventType = "compacted"
 	// SQLiteUpdated: a sqlite tier uploaded a new partition generation.
 	SQLiteUpdated EventType = "sqlite-updated"
+	// Missed: events of any stream may not have been delivered. It names no
+	// stream; a listener reads every one it follows again.
+	Missed EventType = "missed"
 )
 
 // Event announces a change to one stream. Listeners treat it as a hint to
@@ -42,18 +48,27 @@ type Subscriber interface {
 	Subscribe(ctx context.Context, fn func(Event), ready func()) error
 }
 
+// Subscription is what StartSubscription follows.
+type Subscription struct {
+	Events Subscriber
+	// Event is called with each event.
+	Event func(Event)
+	// Resumed is called once delivery is active again after it broke: events
+	// were missed, so the caller must read again.
+	Resumed func()
+	// Retry is how long a broken subscription is tried again.
+	Retry Retry
+}
+
 // StartSubscription waits for registration (including any polling baseline)
-// before the caller takes its first snapshot. Cancel ctx to stop delivery.
-func StartSubscription(ctx context.Context, events Subscriber, fn func(Event)) (<-chan error, error) {
+// before the caller takes its first snapshot. Cancel ctx to stop delivery. A
+// subscription that cannot be registered at first is an error; one that breaks
+// later is registered again, and only when that fails for too long is the error
+// sent.
+func StartSubscription(ctx context.Context, subscription Subscription) (<-chan error, error) {
 	ready := make(chan struct{})
 	done := make(chan error, 1)
-	go func() {
-		err := events.Subscribe(ctx, fn, func() { close(ready) })
-		if err == nil && ctx.Err() == nil {
-			err = errors.New("chunklog: event subscription ended")
-		}
-		done <- err
-	}()
+	go func() { done <- subscription.run(ctx, ready) }()
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -61,6 +76,38 @@ func StartSubscription(ctx context.Context, events Subscriber, fn func(Event)) (
 		return nil, err
 	case <-ready:
 		return done, nil
+	}
+}
+
+func (s Subscription) run(ctx context.Context, ready chan struct{}) error {
+	retry := s.Retry
+	registered := false
+	for {
+		var since time.Time
+		err := s.Events.Subscribe(ctx, s.Event, func() {
+			since = time.Now()
+			if registered {
+				s.Resumed()
+				return
+			}
+			registered = true
+			close(ready)
+		})
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err == nil {
+			err = errors.New("chunklog: event subscription ended")
+		}
+		if !registered {
+			return err
+		}
+		if !since.IsZero() && time.Since(since) > maxRetryWait {
+			retry.Succeeded()
+		}
+		if err := retry.Wait(ctx, err); err != nil {
+			return err
+		}
 	}
 }
 
@@ -111,9 +158,13 @@ func (b *Bus) Subscribe(ctx context.Context, fn func(Event), ready func()) error
 	}
 }
 
-func publish(ctx context.Context, publisher Publisher, event Event) error {
+// announce publishes event if there is a publisher. Events are hints, so one
+// that cannot be published is logged, and never fails the work it is about.
+func announce(ctx context.Context, publisher Publisher, event Event) {
 	if publisher == nil {
-		return nil
+		return
 	}
-	return publisher.Publish(ctx, event)
+	if err := publisher.Publish(ctx, event); err != nil {
+		logger.Warnf("chunklog: announce %s of %s: %v", event.Type, event.Stream, err)
+	}
 }

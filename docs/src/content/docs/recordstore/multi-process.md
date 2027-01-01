@@ -38,7 +38,7 @@ backend, err := store.Backend()
 
 - **The process that takes the lock owns the store.** It publishes its state as `starting`, opens the backend writable, serves the control socket, publishes `ready`, and ingests the spool.
 - **Every other process is a reader.** It waits for the owner to be `ready` (up to `StartWait`), opens the same file **read-only**, and waits for the lock in the background. Reads (`Meta`, `Scan`, profile queries) go straight to the file; WAL makes that safe while the owner writes.
-- **When the lock comes free, a reader takes over.** It promotes its backend in place (the same `*sqlite.Backend` keeps working), publishes its state and starts ingesting. `OnRole` tells it.
+- **When the lock comes free, a reader takes over.** It promotes its backend in place (the same `*sqlite.Backend` keeps working), publishes its state and starts ingesting. `OnRole` tells it. A takeover that fails lets go of the lock and is tried again, so a process is never the owner without the lock.
 - **Within one process, every `Open` of a path shares one `Store`.** The last `Close` releases it. A process never waits on its own lock or spools to itself.
 
 A reader whose build reads another catalog version than the owner's can't read the file. `Backend()` returns `owner.ErrCatalogVersion`, but its writes still reach the owner through a `Writer`.
@@ -103,5 +103,6 @@ These have no read-only mode, so they are held **exclusively**.
 The control socket speeds things up and reports status; nothing depends on it for correctness. It takes one JSON request per connection:
 - `status` returns the owner's state.
 - `ingest` with batch ids nudges ingestion; with `wait`, it answers once those batches are applied.
+- Any other action is one the program added with `store.Handle(action, handler)`, which the other processes call with `store.Ask(ctx, action, request, response)`. Name it after its package. The [replicated chunk log](/recordstore/backends/chunklog/#several-processes-on-a-host) uses one to wait for the owner to ship rows.
 
 If the socket is gone or unreachable, producers still get their batches applied at the owner's next poll (every 50–500ms).

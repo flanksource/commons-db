@@ -55,6 +55,8 @@ type Object struct {
 	ContentType string
 	Size        int64
 	Updated     time.Time
+	// Generation changes with every write of the object.
+	Generation int64
 }
 
 type objectWire struct {
@@ -63,22 +65,29 @@ type objectWire struct {
 	ContentType string      `json:"contentType"`
 	Size        json.Number `json:"size"`
 	Updated     time.Time   `json:"updated"`
+	Generation  json.Number `json:"generation"`
 }
 
-// UnmarshalJSON decodes the API form, where size is a string-encoded int64.
+// UnmarshalJSON decodes the API form, where size and generation are
+// string-encoded int64s.
 func (o *Object) UnmarshalJSON(data []byte) error {
 	var wire objectWire
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	var size int64
+	var size, generation int64
+	var err error
 	if wire.Size != "" {
-		var err error
 		if size, err = wire.Size.Int64(); err != nil {
 			return fmt.Errorf("invalid object size %q: %w", wire.Size, err)
 		}
 	}
-	*o = Object{Bucket: wire.Bucket, Name: wire.Name, ContentType: wire.ContentType, Size: size, Updated: wire.Updated}
+	if wire.Generation != "" {
+		if generation, err = wire.Generation.Int64(); err != nil {
+			return fmt.Errorf("invalid object generation %q: %w", wire.Generation, err)
+		}
+	}
+	*o = Object{Bucket: wire.Bucket, Name: wire.Name, ContentType: wire.ContentType, Size: size, Updated: wire.Updated, Generation: generation}
 	return nil
 }
 
@@ -222,12 +231,18 @@ type WriteObjectOptions struct {
 	// IsPreconditionFailed, and of several racing writers exactly one succeeds. Any
 	// other error can mean that the object was written.
 	IfAbsent bool
+	// IfGeneration, when not zero, writes the object only while it is at that
+	// generation (ifGenerationMatch). Failures are as with IfAbsent.
+	IfGeneration int64
 }
 
 // WriteObject uploads Body. A body shorter than one chunk is sent in a single
 // request; anything else, or of unknown length, is streamed through a
 // resumable session one chunk at a time, so memory use stays at one chunk.
 func (s *StorageClient) WriteObject(ctx context.Context, o WriteObjectOptions) (*Object, error) {
+	if o.IfAbsent && o.IfGeneration != 0 {
+		return nil, fmt.Errorf("gcp: %s/%s cannot both be absent and at generation %d", o.Bucket, o.Name, o.IfGeneration)
+	}
 	chunkSize := o.ChunkSize
 	if chunkSize == 0 {
 		chunkSize = DefaultUploadChunkSize
@@ -256,15 +271,15 @@ func (o WriteObjectOptions) contentType() string {
 
 func (s *StorageClient) uploadURL(o WriteObjectOptions, uploadType string) string {
 	query := url.Values{"uploadType": {uploadType}, "name": {o.Name}}
-	if o.IfAbsent {
-		query.Set("ifGenerationMatch", "0")
+	if o.IfAbsent || o.IfGeneration != 0 {
+		query.Set("ifGenerationMatch", strconv.FormatInt(o.IfGeneration, 10))
 	}
 	return withQuery(s.uploadBase+"/b/"+url.PathEscape(o.Bucket)+"/o", query)
 }
 
 func (s *StorageClient) uploadMedia(ctx context.Context, o WriteObjectOptions, data []byte) (*Object, error) {
 	client := s.api
-	if o.IfAbsent {
+	if o.IfAbsent || o.IfGeneration != 0 {
 		client = s.once
 	}
 	var object Object

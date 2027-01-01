@@ -190,6 +190,10 @@ func (b *Backend) kindStreams(kind string) ([]sidecar, error) {
 			continue
 		}
 		state, err := readSidecar(filepath.Join(dir, entry.Name()))
+		// Removed since the directory was listed.
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

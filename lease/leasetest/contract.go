@@ -17,7 +17,11 @@ const ContractTTL = 3 * time.Second
 
 // Capabilities lists the optional lock modes a backend supports, so the
 // contract runs every spec a backend can pass and asserts the refusal of the rest.
-type Capabilities struct{ Groups bool }
+type Capabilities struct {
+	Groups bool
+	// MutexOnly backends refuse read locks, and group locks too.
+	MutexOnly bool
+}
 
 // AllModes is the capability set of a backend that supports every lock mode.
 var AllModes = Capabilities{Groups: true}
@@ -42,7 +46,9 @@ func LockerContract(name string, supports Capabilities, factory Factory) {
 		ginkgo.It("allows independent keys and excludes writers on a held key", func(ctx ginkgo.SpecContext) {
 			Hold(ctx, first.Mutex("git-azure-oma", As("first")))
 			ExpectBusy(second.ReadWriteLock("git-azure-oma", As("second")).TryLock(ctx))
-			ExpectBusy(second.ReadWriteLock("git-azure-oma", As("second")).TryRLock(ctx))
+			if !supports.MutexOnly {
+				ExpectBusy(second.ReadWriteLock("git-azure-oma", As("second")).TryRLock(ctx))
+			}
 			Hold(ctx, second.Mutex("git-azure-other", As("second")))
 		}, ginkgo.SpecTimeout(8*time.Second))
 
@@ -60,49 +66,21 @@ func LockerContract(name string, supports Capabilities, factory Factory) {
 			}, ContractTTL+200*time.Millisecond, 100*time.Millisecond).Should(gomega.Succeed())
 		}, ginkgo.SpecTimeout(8*time.Second))
 
-		ginkgo.It("allows concurrent readers and admits a queued writer before new readers", func(ctx ginkgo.SpecContext) {
-			const key = "schema"
-			rw := first.ReadWriteLock(key, As("first"))
-			read, err := rw.RLock(ctx)
-			gomega.Expect(err).NotTo(gomega.HaveOccurred())
-			ginkgo.DeferCleanup(read.Unlock, ctx)
-			other, ok, err := second.ReadWriteLock(key, As("second")).TryRLock(ctx)
-			gomega.Expect(err).NotTo(gomega.HaveOccurred())
-			gomega.Expect(ok).To(gomega.BeTrue())
-			ginkgo.DeferCleanup(other.Unlock, ctx)
-			waiting := second.Mutex(key, As("second")).LockWait(ctx)
-			expectWriterRegistered(ctx, rw)
-			if supports.Groups {
-				ExpectBusy(first.GroupLock(key, "USA", As("first")).TryLock(ctx))
-			}
-			gomega.Expect(read.Unlock(ctx)).To(gomega.Succeed())
-			gomega.Consistently(waiting, 30*time.Millisecond).ShouldNot(gomega.Receive())
-			gomega.Expect(other.Unlock(ctx)).To(gomega.Succeed())
-			var result lease.Result
-			gomega.Eventually(waiting, 2*time.Second).Should(gomega.Receive(&result))
-			gomega.Expect(result.Err).NotTo(gomega.HaveOccurred())
-			ginkgo.DeferCleanup(result.Lease.Unlock, ctx)
-			ExpectBusy(rw.TryRLock(ctx))
-		}, ginkgo.SpecTimeout(8*time.Second))
+		if supports.MutexOnly {
+			ginkgo.It("refuses read locks without touching the key", func(ctx ginkgo.SpecContext) {
+				held, acquired, err := first.ReadWriteLock("schema", As("first")).TryRLock(ctx)
+				gomega.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("read locks are not supported")))
+				gomega.Expect(held).To(gomega.BeNil())
+				gomega.Expect(acquired).To(gomega.BeFalse())
+				Hold(ctx, second.Mutex("schema", As("second")))
+			}, ginkgo.SpecTimeout(8*time.Second))
+		} else {
+			readersContract(supports, func() (lease.Locker, lease.Locker) { return first, second })
+		}
 
-		ginkgo.It("removes canceled writer intent and releases an acquisition abandoned before channel delivery", func(ctx ginkgo.SpecContext) {
-			const key = "cancel"
-			rw := first.ReadWriteLock(key, As("first"))
-			read, err := rw.RLock(ctx)
-			gomega.Expect(err).NotTo(gomega.HaveOccurred())
-			ginkgo.DeferCleanup(read.Unlock, ctx)
+		ginkgo.It("releases an acquisition abandoned before channel delivery", func(ctx ginkgo.SpecContext) {
+			const key = "abandoned"
 			waitCtx, cancel := context.WithCancel(ctx)
-			defer cancel()
-			waiting := second.Mutex(key, As("second")).LockWait(waitCtx)
-			expectWriterRegistered(ctx, rw)
-			cancel()
-			gomega.Eventually(waiting, 2*time.Second).Should(gomega.BeClosed())
-			another, err := rw.RLock(ctx)
-			gomega.Expect(err).NotTo(gomega.HaveOccurred())
-			gomega.Expect(another.Unlock(ctx)).To(gomega.Succeed())
-			gomega.Expect(read.Unlock(ctx)).To(gomega.Succeed())
-
-			waitCtx, cancel = context.WithCancel(ctx)
 			defer cancel()
 			acquired := make(chan struct{})
 			writer := *second.(*lease.Backend)
@@ -110,7 +88,7 @@ func LockerContract(name string, supports Capabilities, factory Factory) {
 			writer.Begin = func(req lease.Request, wait bool) lease.Acquisition {
 				return signaledAcquisition{Acquisition: begin(req, wait), acquired: acquired}
 			}
-			waiting = writer.Mutex(key, As("second")).LockWait(waitCtx)
+			waiting := writer.Mutex(key, As("second")).LockWait(waitCtx)
 			gomega.Eventually(acquired, 2*time.Second).Should(gomega.BeClosed())
 			cancel()
 			gomega.Eventually(waiting, 2*time.Second).Should(gomega.BeClosed())
@@ -177,6 +155,54 @@ func LockerContract(name string, supports Capabilities, factory Factory) {
 	})
 }
 
+// readersContract registers the specs of a backend that has read locks.
+func readersContract(supports Capabilities, lockers func() (lease.Locker, lease.Locker)) {
+	ginkgo.It("allows concurrent readers and admits a queued writer before new readers", func(ctx ginkgo.SpecContext) {
+		first, second := lockers()
+		const key = "schema"
+		rw := first.ReadWriteLock(key, As("first"))
+		read, err := rw.RLock(ctx)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		ginkgo.DeferCleanup(read.Unlock, ctx)
+		other, ok, err := second.ReadWriteLock(key, As("second")).TryRLock(ctx)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(ok).To(gomega.BeTrue())
+		ginkgo.DeferCleanup(other.Unlock, ctx)
+		waiting := second.Mutex(key, As("second")).LockWait(ctx)
+		expectWriterRegistered(ctx, rw)
+		if supports.Groups {
+			ExpectBusy(first.GroupLock(key, "USA", As("first")).TryLock(ctx))
+		}
+		gomega.Expect(read.Unlock(ctx)).To(gomega.Succeed())
+		gomega.Consistently(waiting, 30*time.Millisecond).ShouldNot(gomega.Receive())
+		gomega.Expect(other.Unlock(ctx)).To(gomega.Succeed())
+		var result lease.Result
+		gomega.Eventually(waiting, 2*time.Second).Should(gomega.Receive(&result))
+		gomega.Expect(result.Err).NotTo(gomega.HaveOccurred())
+		ginkgo.DeferCleanup(result.Lease.Unlock, ctx)
+		ExpectBusy(rw.TryRLock(ctx))
+	}, ginkgo.SpecTimeout(8*time.Second))
+
+	ginkgo.It("removes canceled writer intent", func(ctx ginkgo.SpecContext) {
+		first, second := lockers()
+		const key = "cancel"
+		rw := first.ReadWriteLock(key, As("first"))
+		read, err := rw.RLock(ctx)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		ginkgo.DeferCleanup(read.Unlock, ctx)
+		waitCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		waiting := second.Mutex(key, As("second")).LockWait(waitCtx)
+		expectWriterRegistered(ctx, rw)
+		cancel()
+		gomega.Eventually(waiting, 2*time.Second).Should(gomega.BeClosed())
+		another, err := rw.RLock(ctx)
+		gomega.Expect(err).NotTo(gomega.HaveOccurred())
+		gomega.Expect(another.Unlock(ctx)).To(gomega.Succeed())
+		gomega.Expect(read.Unlock(ctx)).To(gomega.Succeed())
+	}, ginkgo.SpecTimeout(8*time.Second))
+}
+
 type signaledAcquisition struct {
 	lease.Acquisition
 	acquired chan struct{}
@@ -235,6 +261,8 @@ type HolderBackend struct {
 	Factory     Factory
 	Lose        func(context.Context, lease.Ownership)
 	NamesGroups bool
+	// MutexOnly backends have no readers or group holders to list.
+	MutexOnly bool
 }
 
 // HoldersContract registers the Holders specs for a backend.
@@ -259,6 +287,9 @@ func HoldersContract(name string, backend HolderBackend) {
 		}, ginkgo.SpecTimeout(8*time.Second))
 
 		ginkgo.It("lists every reader and every group holder by name", func(ctx ginkgo.SpecContext) {
+			if backend.MutexOnly {
+				ginkgo.Skip("this backend has only mutexes")
+			}
 			before := time.Now().Add(-time.Second)
 			for _, reader := range []lease.ReadWriteLock{first.ReadWriteLock("schema", As("reader-1")), second.ReadWriteLock("schema", As("reader-2"))} {
 				held, err := reader.RLock(ctx)
