@@ -54,9 +54,10 @@ var _ = Describe("published keys", func() {
 	}, SpecTimeout(5*time.Second))
 
 	It("are fetched once for all who wait, even when the first gives up", func(ctx SpecContext) {
-		release := make(chan struct{})
+		blocked, release := context.WithCancel(ctx)
+		defer release()
 		answer = func(w http.ResponseWriter, _ *http.Request) {
-			<-release
+			<-blocked.Done()
 			serve(w, published)
 		}
 		impatient, cancel := context.WithCancel(ctx)
@@ -70,7 +71,7 @@ var _ = Describe("published keys", func() {
 		go ask(ctx, second)
 		cancel()
 		Eventually(first).Should(Receive(MatchError(context.Canceled)))
-		close(release)
+		release()
 		Eventually(second).Should(Receive(BeNil()))
 		Expect(fetches.Load()).To(BeEquivalentTo(1))
 	}, SpecTimeout(5*time.Second))
