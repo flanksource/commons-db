@@ -225,6 +225,11 @@ func (r *Registry) Subscribe(ctx context.Context, kind string, request Subscribe
 			if err := emit(call, event); err != nil {
 				return stop(err)
 			}
+			select {
+			case err := <-ended:
+				return err
+			default:
+			}
 			if err := c.Call(call, MethodAck, AckRequest{RunID: request.RunID, ID: event.ID}, nil); err != nil {
 				return stop(fmt.Errorf("acknowledge event %q of %s: %w", event.ID, request.Source, err))
 			}
