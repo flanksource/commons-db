@@ -37,7 +37,7 @@ func parseExecTemplate(script string) (*template.Template, error) {
 			return "", fmt.Errorf("shellQuote does not support interpreter %q", interpreter)
 		}
 	}
-	return template.New("script").Option("missingkey=error").Funcs(template.FuncMap{"shellQuote": quote}).Parse(script)
+	return parseProjectionTemplate("script", script, template.FuncMap{"shellQuote": quote})
 }
 
 func queryExecProjection(ctx context.Context, projection Projection, values map[string]any) ([]map[string]any, error) {

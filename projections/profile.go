@@ -42,7 +42,7 @@ type ProfileRunner interface {
 func parseProfileParams(params map[string]string) (map[string]*template.Template, error) {
 	compiled := make(map[string]*template.Template, len(params))
 	for key, value := range params {
-		parsed, err := template.New(key).Option("missingkey=error").Parse(value)
+		parsed, err := parseProjectionTemplate(key, value, nil)
 		if err != nil {
 			return nil, fmt.Errorf("spec.source.query.profile.params[%q]: %w", key, err)
 		}

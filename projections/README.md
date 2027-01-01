@@ -194,7 +194,7 @@ spec:
           db_instance: '{{.context.name}}'
 ```
 
-`name` is required. `params` values are Go templates with `missingkey=error`, rendered with `.context`, and `.target` in `perTarget` mode; `shellQuote` is not available because no shell runs. `all: true` reads every page up to the profile's export ceiling. `mode` defaults to `once`: the profile's `rows`, after optional `select`, must be a JSON object or array of objects. With `mode: perTarget` the profile runs once per eligible target entry and its rows (after `select`) become `source.body` beside the target's scalar fields. `select` is a JSONPath over the `rows` array, matching exactly one value, as for exec.
+`name` is required. `params` values are Go templates with `missingkey=error`, rendered with `.context`, and `.target` in `perTarget` mode. `all: true` reads every page up to the profile's export ceiling. `mode` defaults to `once`: the profile's `rows`, after optional `select`, must be a JSON object or array of objects. With `mode: perTarget` the profile runs once per eligible target entry and its rows (after `select`) become `source.body` beside the target's scalar fields. `select` is a JSONPath over the `rows` array, matching exactly one value, as for exec.
 
 The source fails rather than returning a partial answer when the result is `truncated`, has more pages (`hasMore`; set `all: true`), carries any `metrics.notices`, or, when `start` and/or `end` params were passed and the result lists `metrics.sources`, any source's `start`/`end` is a different instant from the requested one.
 
@@ -202,9 +202,64 @@ The source fails rather than returning a partial answer when the result is `trun
 
 Profiles are resolved by the caller's profile runner (`Options.Profiles`). The query CLI provides one over the global `--profiles-dir` and `--db` flags, opened only when a profile source runs, so `verify` and exec/http projections still need no profiles or database. `verify` checks `name`, `mode`, the param templates and `select` without running the profile.
 
+## Transform: totals and groups
+
+Mappings see one source row at a time. `source.transform` sees them all, so use it to add up, group or join rows. It reads `rows`, the list that passed `where`, and `context`. It returns an object, or a list of objects, and those become the source rows that `match` and `set` read. This projection writes one entry per severity:
+
+```yaml
+apiVersion: projections.flanksource.com/v1alpha1
+kind: Projection
+metadata:
+  name: alerts-by-severity
+spec:
+  source:
+    query:
+      exec:
+        script: |
+          printf '%s' '[
+            {"severity":"high","state":"open","days":3},
+            {"severity":"high","state":"open","days":9},
+            {"severity":"low","state":"open","days":4},
+            {"severity":"low","state":"fixed","days":1}
+          ]'
+    where: source.state == "open"
+    transform: |
+      let groups = {}
+      for alert in rows {
+        let group = groups[?alert.severity].orValue({"id": alert.severity, "days": []})
+        group.days = group.days + [alert.days]
+        groups[alert.severity] = group
+      }
+      let result = []
+      for severity, group in groups {
+        result = result + [group]
+      }
+      return result
+  target:
+    path: target.yaml
+    select: $.entries[*]
+  match:
+    - source.id == target.id
+  set:
+    $.id:
+      value: source.id
+    $.open:
+      value: size(source.days)
+    $.median_days:
+      value: source.days.percentile(50)
+```
+
+Return groups with a `for` loop, which visits a map in key order; `map` and `filter` over a map do not keep an order, so new entries would be written in a different one each run. A transform also runs when there are no rows, so a total can be written as zero. Any other result, including null, fails the projection. Results are JSON round-tripped, like the rows of any source. In `perTarget` mode and for `http`, `rows` holds the rows of every target, each with `body`. `apply` reports the number of rows returned as `transformed`, while `sources` and `filtered` count the rows read.
+
+## Expressions and templates
+
+Every expression (`where`, `transform`, `filter`, `match`, `value` and `when`) is evaluated by [gomplate](https://github.com/flanksource/gomplate), with all of its CEL functions. Each can be one CEL expression or a [CEL Script](https://github.com/flanksource/gomplate/blob/main/docs/content/cel-script.md) with variables, conditions and loops. `verify` compiles them and reports a script error at its line and column.
+
+Exec scripts, URLs and profile params are Go templates with gomplate's functions, for example `{{.id | toLower}}`. Two differ here: `slice` is Go's own, which cuts a string, and `shellQuote` in an exec script follows the script's interpreter.
+
 ## Matching, mapping and validation
 
-`source.query` contains exactly one of `exec`, `http` or `profile`. `source.where` is an optional CEL predicate over each row and `context`; rejected rows count as `filtered`. Source-only documents omit `target`, `match` and `set`.
+`source.query` contains exactly one of `exec`, `http` or `profile`. `source.where` is an optional CEL predicate over each row and `context`; rejected rows count as `filtered`. `source.transform` then optionally replaces the rows that are left. Source-only documents omit `target`, `match` and `set`.
 
 `target.path` names an existing YAML file. `target.select` is a JSONPath ending in `[*]` selecting mapping entries. `target.filter` limits eligible targets. `target.schema` optionally names a local JSON Schema; the complete target is checked before and after mapping. Verify checks the existing document, not future source data.
 
@@ -267,7 +322,7 @@ Other existing Faro source manifests can be consumed with the same exec shape, c
 
 Put the script and select in the complete source-only exec manifest above. Pass `--context {{shellQuote .context.name}}` in each Faro script to select a Faro context explicitly. Selecting `$[0].items` extracts rows; Faro's envelope warnings/context are not merged into the outer result. Use the native command directly when that metadata is required.
 
-The `examples/` directory contains runnable `exec-once.yaml` and `exec-per-target.yaml` with their target, an HTTP manifest, `profile.yaml` with Query profile sources, and a complete `faro.yaml` containing all four CLI recipes. Run `query projections verify examples/` from this package directory to check every example offline. Faro recipes make live queries only when explicitly run.
+The `examples/` directory contains runnable `exec-once.yaml`, `exec-per-target.yaml` and `transform.yaml` with their target, an HTTP manifest, `profile.yaml` with Query profile sources, and a complete `faro.yaml` containing all four CLI recipes. Run `query projections verify examples/` from this package directory to check every example offline. Faro recipes make live queries only when explicitly run.
 
 ## Go package
 

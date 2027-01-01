@@ -114,7 +114,7 @@ profile runs a named Query profile through the global --profiles-dir and --db fl
 
 Filtering and validation:
 
-spec.source.where is a CEL predicate over source and context, evaluated per source row. False rows are excluded and counted as filtered. spec.target.filter limits eligible targets before per-target exec, HTTP or profile runs.
+spec.source.where is a CEL predicate over source and context, evaluated per source row. False rows are excluded and counted as filtered. spec.source.transform is an expression over rows, the list that passed where, and context; the object or list of objects it returns replaces the source rows, for totals and groups. spec.target.filter limits eligible targets before per-target exec, HTTP or profile runs.
 
 All selected CEL expressions are compiled before querying, including target filters, matches and set mappings. Invalid mappings therefore fail run even though they are not applied. Use verify to check existing targets and their schemas.
 
@@ -134,7 +134,7 @@ Matching and mapping syntax:
 
 spec.target.path names an existing YAML file. spec.target.select is a JSONPath ending in [*], such as $.entries[*], selecting mapping entries. spec.target.filter optionally limits eligible targets with CEL. Each spec.match expression is a CEL predicate over source, target, and context; a target matches when any expression is true. A source matching multiple targets is an error.
 
-Each spec.set key is a JSONPath relative to the selected entry, such as $.name. Its value is a CEL expression, such as source.name; when is an optional CEL guard. Quote CEL string literals inside YAML, for example value: '"managed"'. Expressions can use source, target, context.name, any --context-file key, context.observed_at, and context.date. Guards see the original target for that source row and can protect optional fields, for example when: '"email" in source'.
+Each spec.set key is a JSONPath relative to the selected entry, such as $.name. Its value is a CEL expression, such as source.name, or a CEL Script with let, if, for and return; when is an optional CEL guard. Quote CEL string literals inside YAML, for example value: '"managed"'. Expressions can use source, target, context.name, any --context-file key, context.observed_at, and context.date. Guards see the original target for that source row and can protect optional fields, for example when: '"email" in source'.
 
 List strategies:
 
@@ -162,7 +162,7 @@ Syntax:
 
 Manifest checks:
 
-Check YAML fields, apiVersion, kind, unique metadata.name values, exactly one source query, and exec, HTTP or profile options. Compile CEL expressions in source.where, target.filter, match, set.value, set.when and set.match. Validate mapping JSONPaths and list strategies.
+Check YAML fields, apiVersion, kind, unique metadata.name values, exactly one source query, and exec, HTTP or profile options. Compile CEL expressions and scripts in source.where, source.transform, target.filter, match, set.value, set.when and set.match. Validate mapping JSONPaths and list strategies.
 
 Target checks:
 
