@@ -58,7 +58,9 @@ type ProjectionApplyResult struct {
 	// Filtered counts sources dropped by spec.source.where, so a predicate that
 	// silently matches nothing is visible rather than looking like clean output.
 	Filtered int `json:"filtered" yaml:"filtered"`
-	Matched  int `json:"matched" yaml:"matched"`
+	// Transformed counts the rows spec.source.transform returned in place of the sources.
+	Transformed int `json:"transformed,omitempty" yaml:"transformed,omitempty"`
+	Matched     int `json:"matched" yaml:"matched"`
 	// Aggregated counts source applications beyond the first for each target,
 	// keeping the summary honest about fan-in under spec.target.aggregate.
 	Aggregated int                 `json:"aggregated" yaml:"aggregated"`
@@ -168,10 +170,11 @@ func (r ProjectionApplyResult) RowDetail() api.Textable {
 }
 
 type compiledProjection struct {
-	where    *gomplate.Template
-	filter   *gomplate.Template
-	matches  []*gomplate.Template
-	mappings map[string]compiledProjectionSet
+	where     *gomplate.Template
+	transform *gomplate.Template
+	filter    *gomplate.Template
+	matches   []*gomplate.Template
+	mappings  map[string]compiledProjectionSet
 }
 
 type compiledProjectionSet struct {
@@ -188,6 +191,12 @@ func compileProjection(projection Projection) (*compiledProjection, error) {
 		compiled.where, err = compileProjectionExpression(projection.Spec.Source.Where)
 		if err != nil {
 			return nil, fmt.Errorf("spec.source.where: %w", err)
+		}
+	}
+	if projection.Spec.Source.Transform != "" {
+		compiled.transform, err = compileProjectionTransform(projection.Spec.Source.Transform)
+		if err != nil {
+			return nil, fmt.Errorf("spec.source.transform: %w", err)
 		}
 	}
 	if projection.Spec.Target != nil && projection.Spec.Target.Filter != "" {
@@ -312,11 +321,14 @@ func applyProjection(projection Projection, source projectionSourceResult, dryRu
 		return result, err
 	}
 
-	selected, filtered, err := filterProjectionSources(compiled, source)
+	selected, filtered, err := projectionSourceRows(compiled, source)
 	if err != nil {
 		return result, fmt.Errorf("projection %s: %w", projection.Metadata.Name, err)
 	}
 	result.Filtered = filtered
+	if compiled.transform != nil {
+		result.Transformed = len(selected)
+	}
 
 	claimed := map[int][]string{}
 	for _, sourceItem := range selected {
@@ -491,12 +503,25 @@ func filterProjectionSources(compiled *compiledProjection, source projectionSour
 	return selected, filtered, nil
 }
 
+// projectionSourceRows is the rows a projection maps: those where keeps, as transform returns them.
+func projectionSourceRows(compiled *compiledProjection, source projectionSourceResult) ([]map[string]any, int, error) {
+	selected, filtered, err := filterProjectionSources(compiled, source)
+	if err != nil || compiled.transform == nil {
+		return selected, filtered, err
+	}
+	rows, err := transformProjectionRows(compiled.transform, selected, source.Context)
+	if err != nil {
+		return nil, 0, fmt.Errorf("spec.source.transform: %w", err)
+	}
+	return rows, filtered, nil
+}
+
 func selectProjectionSources(projection Projection, source projectionSourceResult) ([]map[string]any, int, error) {
 	compiled, err := compileProjection(projection)
 	if err != nil {
-		return nil, 0, fmt.Errorf("projection %s: %w", projection.Metadata.Name, err)
+		return nil, 0, err
 	}
-	return filterProjectionSources(compiled, source)
+	return projectionSourceRows(compiled, source)
 }
 
 type projectionMappingApplyOptions struct {

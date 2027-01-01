@@ -1,0 +1,40 @@
+apiVersion: projections.flanksource.com/v1alpha1
+kind: Projection
+metadata:
+  name: alerts-by-severity
+spec:
+  source:
+    query:
+      exec:
+        script: |
+          printf '%s' '[
+            {"severity":"high","state":"open","days":3},
+            {"severity":"high","state":"open","days":9},
+            {"severity":"low","state":"open","days":4},
+            {"severity":"low","state":"fixed","days":1}
+          ]'
+    where: source.state == "open"
+    transform: |
+      let groups = {}
+      for alert in rows {
+        let group = groups[?alert.severity].orValue({"id": alert.severity, "days": []})
+        group.days = group.days + [alert.days]
+        groups[alert.severity] = group
+      }
+      let result = []
+      for severity, group in groups {
+        result = result + [group]
+      }
+      return result
+  target:
+    path: target.yaml
+    select: $.entries[*]
+  match:
+    - source.id == target.id
+  set:
+    $.id:
+      value: source.id
+    $.open:
+      value: size(source.days)
+    $.median_days:
+      value: source.days.percentile(50)

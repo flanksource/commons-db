@@ -42,6 +42,9 @@ type ProjectionSource struct {
 	// before matching. Items that evaluate false are dropped and counted in
 	// ProjectionApplyResult.Filtered.
 	Where string `json:"where,omitempty" yaml:"where,omitempty"`
+	// Transform is a CEL expression or CEL Script over rows, every item that passed
+	// Where, and context. The object, or list of objects, it returns replaces them.
+	Transform string `json:"transform,omitempty" yaml:"transform,omitempty"`
 }
 
 type ProjectionTarget struct {

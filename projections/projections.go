@@ -99,7 +99,7 @@ func Run(ctx context.Context, projections []Projection, options Options) ([]Proj
 		}
 		items, filtered, err := selectProjectionSources(p, source)
 		if err != nil {
-			return results, err
+			return results, fmt.Errorf("projection %s: %w", p.Metadata.Name, err)
 		}
 		results = append(results, ProjectionRunResult{Projection: p.Metadata.Name, Context: values, Items: items, Filtered: filtered, Warnings: source.Warnings})
 	}

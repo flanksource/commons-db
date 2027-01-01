@@ -22,7 +22,7 @@ import (
 )
 
 func parseProjectionURLTemplate(raw string) (*template.Template, error) {
-	return template.New("url").Option("missingkey=error").Parse(raw)
+	return parseProjectionTemplate("url", raw, nil)
 }
 
 func renderProjectionURL(compiled *template.Template, entry map[string]any) (string, error) {
