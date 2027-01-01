@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -14,9 +15,9 @@ import (
 	"github.com/flanksource/commons-db/recordstore/chunklog"
 )
 
-// lostReplyStore creates the first manifest but reports that it did not, as a
+// lostReplyStore creates the first head but reports that it did not, as a
 // store does when the reply is lost: with err, or as already existing when the
-// request was sent again. Reading a manifest back fails with unreadable.
+// request was sent again. Reading a head back fails with unreadable.
 type lostReplyStore struct {
 	chunklog.Store
 	err, unreadable error
@@ -25,7 +26,7 @@ type lostReplyStore struct {
 
 func (s *lostReplyStore) PutIfAbsent(ctx context.Context, key string, body io.Reader) (bool, error) {
 	created, err := s.Store.PutIfAbsent(ctx, key, body)
-	if s.lost || err != nil || !strings.HasSuffix(key, ".manifest.json") {
+	if s.lost || err != nil || !strings.Contains(key, "/head/") {
 		return created, err
 	}
 	s.lost = true
@@ -33,7 +34,7 @@ func (s *lostReplyStore) PutIfAbsent(ctx context.Context, key string, body io.Re
 }
 
 func (s *lostReplyStore) Get(ctx context.Context, key string) (io.ReadCloser, error) {
-	if s.unreadable != nil && strings.HasSuffix(key, ".manifest.json") {
+	if s.unreadable != nil && strings.Contains(key, "/head/") {
 		return nil, s.unreadable
 	}
 	return s.Store.Get(ctx, key)
@@ -58,7 +59,7 @@ var _ = Describe("a commit whose reply is lost", func() {
 		Entry("as already existing", nil),
 	)
 
-	It("keeps the chunk when the manifest cannot be read back", func(ctx SpecContext) {
+	It("keeps the chunk when the head cannot be read back", func(ctx SpecContext) {
 		clk, base := newClock(), newStore()
 		writer := newWriter(base, "n1", clk.Now, nil)
 		appendRows(ctx, writer, 1, 3)
@@ -72,27 +73,28 @@ var _ = Describe("a commit whose reply is lost", func() {
 	})
 })
 
-// lateStore holds back the first manifest whose key has in it: the caller is told that the write
-// failed, and land carries it out.
+// lateStore holds back the head of commit at: the caller is told that the write
+// failed, and land carries it out, which has no effect once another head is there.
 type lateStore struct {
 	chunklog.Store
-	in   string
+	at   int
 	land func()
 }
 
 func (s *lateStore) PutIfAbsent(ctx context.Context, key string, body io.Reader) (bool, error) {
-	if s.land != nil || !strings.HasSuffix(key, ".manifest.json") || !strings.Contains(key, s.in) {
+	if s.land != nil || !strings.HasSuffix(key, fmt.Sprintf("/head/%019d.json", s.at)) {
 		return s.Store.PutIfAbsent(ctx, key, body)
 	}
 	data, err := io.ReadAll(body)
 	Expect(err).NotTo(HaveOccurred())
 	s.land = func() {
-		Expect(s.Store.PutIfAbsent(context.WithoutCancel(ctx), key, bytes.NewReader(data))).To(BeTrue())
+		_, err := s.Store.PutIfAbsent(context.WithoutCancel(ctx), key, bytes.NewReader(data))
+		Expect(err).NotTo(HaveOccurred())
 	}
 	return false, errors.New("timed out")
 }
 
-// afterListStore runs after once, when a listing with chunks was taken.
+// afterListStore runs after once, when the heads were listed.
 type afterListStore struct {
 	chunklog.Store
 	after func()
@@ -100,36 +102,36 @@ type afterListStore struct {
 
 func (s *afterListStore) List(ctx context.Context, prefix string) ([]string, error) {
 	keys, err := s.Store.List(ctx, prefix)
-	if s.after != nil && strings.HasSuffix(prefix, "/"+stream+"/") {
+	if s.after != nil && strings.HasSuffix(prefix, "/"+stream+"/head/") {
 		s.after()
 		s.after = nil
 	}
 	return keys, err
 }
 
-var _ = Describe("a chunk without a manifest", func() {
-	It("is kept, however old, while its manifest can still arrive", func(ctx SpecContext) {
+var _ = Describe("a chunk no head names", func() {
+	It("is kept, however old, while its head can still arrive", func(ctx SpecContext) {
 		clk, base := newClock(), newStore()
 		writer := newWriter(base, "n1", clk.Now, nil)
 		appendRows(ctx, writer, 1, 3)
 		Expect(writer.Flush(ctx)).To(Succeed())
-		late := &lateStore{Store: base}
+		late := &lateStore{Store: base, at: 1}
 		_, err := newCompactor(late, newLocker(), "c1", clk.Now, sequencingOnly).Pass(ctx)
 		Expect(err).To(MatchError("stream " + ref.String() + ": timed out"))
 
 		clk.Advance(24 * time.Hour)
 		_, err = newCompactor(&afterListStore{Store: base, after: late.land}, newLocker(), "c2", clk.Now, sequencingOnly).Pass(ctx)
-		Expect(err).To(MatchError(ContainSubstring("committed this range first")))
+		Expect(err).To(MatchError(ContainSubstring("committed this stream first")))
 		rows, _ := read(ctx, newReader(base), chunklog.Cursor{})
 		Expect(identities(rows)).To(Equal([]string{"n1/1", "n1/2", "n1/3"}))
 	})
 
-	It("is deleted once another commit has its range", func(ctx SpecContext) {
+	It("is deleted once another commit has its place", func(ctx SpecContext) {
 		clk, base := newClock(), newStore()
 		writer := newWriter(base, "n1", clk.Now, nil)
 		appendRows(ctx, writer, 1, 3)
 		Expect(writer.Flush(ctx)).To(Succeed())
-		_, err := newCompactor(&lateStore{Store: base}, newLocker(), "failed", clk.Now, sequencingOnly).Pass(ctx)
+		_, err := newCompactor(&lateStore{Store: base, at: 1}, newLocker(), "failed", clk.Now, sequencingOnly).Pass(ctx)
 		Expect(err).To(HaveOccurred())
 		compactor := newCompactor(base, newLocker(), "c2", clk.Now, sequencingOnly)
 		for range 2 {
@@ -152,7 +154,7 @@ var _ = Describe("a chunk without a manifest", func() {
 			Expect(err).NotTo(HaveOccurred())
 		}}
 		_, err := newCompactor(racing, newLocker(), "c1", clk.Now, sequencingOnly).Pass(ctx)
-		Expect(err).To(MatchError(ContainSubstring("committed this range first")))
+		Expect(err).To(MatchError(ContainSubstring("committed this stream first")))
 		rows, _ := read(ctx, newReader(base), chunklog.Cursor{})
 		Expect(identities(rows)).To(Equal([]string{"n1/1", "n1/2", "n1/3"}))
 	})
@@ -172,7 +174,7 @@ var _ = Describe("a merge that lands after its first rows expired", func() {
 	}
 	BeforeEach(func(ctx SpecContext) {
 		clk, base = newClock(), newStore()
-		late = &lateStore{Store: base, in: "/t2/"}
+		late = &lateStore{Store: base, at: 3}
 		writer := newWriter(base, "n1", clk.Now, nil)
 		for row := 1; row <= 2; row++ {
 			clk.Advance(20 * time.Minute)

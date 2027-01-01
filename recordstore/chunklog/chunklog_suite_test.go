@@ -66,7 +66,7 @@ func newWriter(store chunklog.Store, node string, now func() time.Time, events c
 	Expect(err).NotTo(HaveOccurred())
 	writer, err := chunklog.NewWriter(chunklog.WriterOptions{
 		Local: local, Schema: recordstoretest.Schema, Dir: dir, Store: store, Prefix: prefix, Node: node,
-		FlushInterval: time.Hour, FlushBytes: 1 << 20, Events: events, Now: now,
+		Ack: localAck, FlushInterval: time.Hour, FlushBytes: 1 << 20, Events: events, Now: now,
 	})
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(writer.Close)
@@ -141,3 +141,6 @@ func appendRows(ctx context.Context, writer *chunklog.Writer, first, last int) {
 var sequencingOnly = []chunklog.Tier{{}}
 
 var _ recordstore.Backend = (*chunklog.Writer)(nil)
+
+// localAck lets a spec decide when rows are shipped.
+func localAck(string) chunklog.Ack { return chunklog.AckLocal }

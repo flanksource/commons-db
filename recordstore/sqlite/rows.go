@@ -242,13 +242,18 @@ func readMeta(ctx context.Context, database queryer, stream string, now time.Tim
 	return meta, nil
 }
 
+const selectMeta = `SELECT stream_id, generation, kind, total, low_seq, high_seq, updated_at, expires_at, capped, sealed, compactions FROM record_streams`
+
 func loadMeta(ctx context.Context, database queryer, stream string) (recordstore.Meta, error) {
-	meta := recordstore.Meta{Stream: stream}
+	return scanMeta(stream, database.QueryRowContext(ctx, selectMeta+` WHERE stream_id = ?`, stream).Scan)
+}
+
+// scanMeta reads one row of selectMeta; stream names it in errors.
+func scanMeta(stream string, scan func(...any) error) (recordstore.Meta, error) {
+	var meta recordstore.Meta
 	var updated string
 	var expires sql.NullString
-	err := database.QueryRowContext(ctx,
-		`SELECT generation, kind, total, low_seq, high_seq, updated_at, expires_at, capped, sealed, compactions FROM record_streams WHERE stream_id = ?`, stream).
-		Scan(&meta.Generation, &meta.Kind, &meta.Total, &meta.LowSeq, &meta.HighSeq, &updated, &expires, &meta.Capped, &meta.Sealed, &meta.Compactions)
+	err := scan(&meta.Stream, &meta.Generation, &meta.Kind, &meta.Total, &meta.LowSeq, &meta.HighSeq, &updated, &expires, &meta.Capped, &meta.Sealed, &meta.Compactions)
 	if errors.Is(err, sql.ErrNoRows) {
 		return recordstore.Meta{}, fmt.Errorf("stream %q: %w", stream, recordstore.ErrNotFound)
 	}

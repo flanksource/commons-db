@@ -76,7 +76,7 @@ var _ = Describe("sqlite backend sealing", func() {
 
 	It("truncates a replicated file's WAL through Litestream, and restores the sealed stream from the replica", func() {
 		replicaDir := filepath.Join(GinkgoT().TempDir(), "replica")
-		replica := &sqlite.Replica{Client: func(name string) (litestream.ReplicaClient, error) {
+		replica := &sqlite.Replica{Lease: replicaLease(GinkgoT().TempDir(), "host-a"), Client: func(name string) (litestream.ReplicaClient, error) {
 			return file.NewReplicaClient(filepath.Join(replicaDir, name)), nil
 		}}
 		open := func() *sqlite.Backend {

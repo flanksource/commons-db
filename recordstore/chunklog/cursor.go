@@ -38,9 +38,9 @@ func (c Cursor) Clone() Cursor {
 
 // collapse forgets pending bounds compaction has caught up with: nodes whose
 // rows up to the bound all have a gseq the cursor has passed.
-func (c *Cursor) collapse(sequenced map[string]int64) {
+func (c *Cursor) collapse(sequenced map[string]NodeMark) {
 	for node, seq := range c.Pending {
-		if seq <= sequenced[node] {
+		if seq <= sequenced[node].Seq {
 			delete(c.Pending, node)
 		}
 	}

@@ -37,7 +37,7 @@ func (b *Backend) sealWAL(ctx context.Context) error {
 // retryWAL retries a truncation a reader kept a seal from finishing. The
 // sweeper calls it with the replica it started under, as Close holds the
 // lifecycle lock while it waits the sweeper out.
-func (b *Backend) retryWAL(ctx context.Context, replicating *litestream.Store) error {
+func (b *Backend) retryWAL(ctx context.Context, replicating *replication) error {
 	if !b.walPending.Load() {
 		return nil
 	}
@@ -59,12 +59,12 @@ func (b *Backend) retryWAL(ctx context.Context, replicating *litestream.Store) e
 // Litestream owns that file's checkpoints, and finishes one a reader blocked
 // on its own schedule. A derived index is rebuilt from its source, and is
 // left alone.
-func (b *Backend) truncateWAL(ctx context.Context, replicating *litestream.Store) error {
+func (b *Backend) truncateWAL(ctx context.Context, replicating *replication) error {
 	if b.derived {
 		return nil
 	}
-	if replicating != nil {
-		databases := replicating.DBs()
+	if replicating != nil && replicating.held.Err() == nil {
+		databases := replicating.store.DBs()
 		if len(databases) != 1 {
 			return fmt.Errorf("sqlite record store %s: truncate WAL: the replica holds %d files, not this one", b.Path(), len(databases))
 		}

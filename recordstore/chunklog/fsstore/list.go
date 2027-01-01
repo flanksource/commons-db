@@ -9,6 +9,9 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	cloudaws "github.com/flanksource/commons-db/cloud/aws"
+	"github.com/flanksource/commons-db/cloud/gcp"
 )
 
 // prefixDir is the deepest directory every key under prefix lies in.
@@ -59,44 +62,41 @@ func (s *Store) walk(ctx context.Context, prefix string) ([]string, error) {
 	return keys, visit(root)
 }
 
-// listS3 lists a flat S3 key space. The S3 filesystem's ReadDir takes a
-// doublestar pattern, listing by the pattern's literal directory and matching
-// each key, so the prefix's directory is listed with "**" and filtered here.
-func (s *Store) listS3(_ context.Context, prefix string) ([]string, error) {
-	root, err := prefixDir(prefix)
-	if err != nil {
-		return nil, err
-	}
-	if strings.ContainsAny(prefix, `*?[]{}\`) {
-		return nil, fmt.Errorf("prefix %q holds a glob metacharacter the S3 listing cannot match literally", prefix)
-	}
-	pattern := "**"
-	if root != "" {
-		pattern = root + "/**"
-	}
-	return s.readFlat(pattern, prefix)
-}
-
-// listFlat lists a flat key space whose ReadDir takes a plain name prefix (GCS).
-func (s *Store) listFlat(_ context.Context, prefix string) ([]string, error) {
-	if _, err := prefixDir(prefix); err != nil {
-		return nil, err
-	}
-	return s.readFlat(prefix, prefix)
-}
-
-// readFlat is the keys under prefix that ReadDir(name) returns; a flat store
-// names each entry by its whole key.
-func (s *Store) readFlat(name, prefix string) ([]string, error) {
-	entries, err := s.filesystem.ReadDir(name)
-	if err != nil {
+// listS3 is every key under input's prefix.
+func listS3(ctx context.Context, client *cloudaws.S3, input cloudaws.ListObjectsInput) ([]string, error) {
+	if _, err := prefixDir(input.Prefix); err != nil {
 		return nil, err
 	}
 	var keys []string
-	for _, entry := range entries {
-		if key := entry.FullPath(); !entry.IsDir() && strings.HasPrefix(key, prefix) {
-			keys = append(keys, key)
+	for {
+		page, err := client.ListObjectsV2(ctx, input)
+		if err != nil {
+			return nil, err
 		}
+		for _, object := range page.Objects {
+			if !strings.HasSuffix(object.Key, "/") {
+				keys = append(keys, object.Key)
+			}
+		}
+		if page.NextContinuationToken == "" {
+			return keys, nil
+		}
+		input.ContinuationToken = page.NextContinuationToken
+	}
+}
+
+// listGCS is every object name under prefix.
+func listGCS(ctx context.Context, client *gcp.StorageClient, bucket, prefix string) ([]string, error) {
+	if _, err := prefixDir(prefix); err != nil {
+		return nil, err
+	}
+	objects, err := client.ListObjects(ctx, bucket, prefix)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(objects))
+	for _, object := range objects {
+		keys = append(keys, object.Name)
 	}
 	return keys, nil
 }

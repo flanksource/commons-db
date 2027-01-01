@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"io"
 	iofs "io/fs"
-	"math"
 	"slices"
 	"strings"
 
@@ -33,6 +32,7 @@ import (
 type Store struct {
 	filesystem fs.FilesystemRW
 	list       func(ctx context.Context, prefix string) ([]string, error)
+	put        func(ctx context.Context, key string, body io.Reader) error
 	// createIfAbsent uploads key only if it does not exist, or is nil for a
 	// filesystem that cannot.
 	createIfAbsent func(ctx context.Context, key string, body io.Reader) (bool, error)
@@ -45,16 +45,21 @@ var _ chunklog.Store = (*Store)(nil)
 func New(filesystem fs.FilesystemRW) *Store {
 	store := &Store{filesystem: filesystem}
 	store.list = store.walk
+	store.put = store.write
 	return store
 }
 
 // NewS3 is a store over an S3 bucket, listed by key prefix.
 func NewS3(options fs.S3FSOptions) *Store {
 	filesystem := fs.NewS3FS(options)
-	// ReadDir otherwise stops quietly after its default object cap.
-	filesystem.SetMaxListItems(math.MaxInt)
 	store := &Store{filesystem: filesystem}
-	store.list = store.listS3
+	store.list = func(ctx context.Context, prefix string) ([]string, error) {
+		return listS3(ctx, filesystem.Client, cloudaws.ListObjectsInput{Bucket: filesystem.Bucket, Prefix: prefix})
+	}
+	// The filesystem's Write also asks for the object's size, a second request.
+	store.put = func(ctx context.Context, key string, body io.Reader) error {
+		return filesystem.Client.PutObject(ctx, cloudaws.S3ObjectRef{Bucket: filesystem.Bucket, Key: key}, body, cloudaws.PutObjectOptions{})
+	}
 	store.createIfAbsent = func(ctx context.Context, key string, body io.Reader) (bool, error) {
 		err := filesystem.Client.PutObject(ctx, cloudaws.S3ObjectRef{Bucket: filesystem.Bucket, Key: key}, body, cloudaws.PutObjectOptions{IfAbsent: true})
 		if cloudaws.IsPreconditionFailed(err) {
@@ -69,7 +74,10 @@ func NewS3(options fs.S3FSOptions) *Store {
 func NewGCS(ctx context.Context, bucket string, client *gcp.StorageClient) *Store {
 	filesystem := fs.NewGCSFS(ctx, bucket, client)
 	store := &Store{filesystem: filesystem}
-	store.list = store.listFlat
+	store.put = store.write
+	store.list = func(ctx context.Context, prefix string) ([]string, error) {
+		return listGCS(ctx, client, filesystem.Bucket, prefix)
+	}
 	store.createIfAbsent = func(ctx context.Context, key string, body io.Reader) (bool, error) {
 		_, err := client.WriteObject(ctx, gcp.WriteObjectOptions{Bucket: filesystem.Bucket, Name: key, Body: body, IfAbsent: true})
 		if gcp.IsPreconditionFailed(err) {
@@ -91,10 +99,15 @@ func (s *Store) Put(ctx context.Context, key string, body io.Reader) error {
 	if err := validateKey(key); err != nil {
 		return err
 	}
-	if _, err := s.filesystem.Write(ctx, key, body); err != nil {
+	if err := s.put(ctx, key, body); err != nil {
 		return fmt.Errorf("fsstore: put %s: %w", key, err)
 	}
 	return nil
+}
+
+func (s *Store) write(ctx context.Context, key string, body io.Reader) error {
+	_, err := s.filesystem.Write(ctx, key, body)
+	return err
 }
 
 func (s *Store) PutIfAbsent(ctx context.Context, key string, body io.Reader) (bool, error) {

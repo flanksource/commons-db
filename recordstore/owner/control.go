@@ -4,6 +4,7 @@
 package owner
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -32,18 +33,24 @@ const (
 )
 
 type controlRequest struct {
-	Protocol int      `json:"protocol"`
-	Action   string   `json:"action"`
-	IDs      []string `json:"ids,omitempty"`
-	Wait     bool     `json:"wait,omitempty"`
+	Protocol int             `json:"protocol"`
+	Action   string          `json:"action"`
+	IDs      []string        `json:"ids,omitempty"`
+	Wait     bool            `json:"wait,omitempty"`
+	Payload  json.RawMessage `json:"payload,omitempty"`
 }
 
 type controlResponse struct {
-	OK       bool     `json:"ok"`
-	Error    string   `json:"error,omitempty"`
-	State    *State   `json:"state,omitempty"`
-	Ingested []string `json:"ingested,omitempty"`
+	OK       bool            `json:"ok"`
+	Error    string          `json:"error,omitempty"`
+	State    *State          `json:"state,omitempty"`
+	Ingested []string        `json:"ingested,omitempty"`
+	Payload  json.RawMessage `json:"payload,omitempty"`
 }
+
+// Handler answers one action another process asks the owner for, before ctx
+// ends. What it returns is encoded as JSON.
+type Handler func(ctx context.Context, request json.RawMessage) (any, error)
 
 // SocketPath is where the owner of the store configured at path serves its
 // control socket: beside the store, or, when that address is too long for a
@@ -60,12 +67,14 @@ func SocketPath(path string) string {
 	return filepath.Join(os.TempDir(), "recordstore-"+hex.EncodeToString(sum[:])[:12]+".sock")
 }
 
-// ControlHandler answers control requests: Status with the owner's state, and
+// ControlHandler answers control requests: Status with the owner's state,
 // Ingest by ingesting the spool now, returning — when asked to wait — the ids
-// of the batches named that the store has applied.
+// of the batches named that the store has applied, and every other action with
+// the Handler that Action, when set, returns for it.
 type ControlHandler struct {
 	Status func() State
 	Ingest func(ids []string, wait bool) ([]string, error)
+	Action func(name string) (Handler, bool)
 }
 
 // ControlServer serves a control socket until Close.
@@ -130,8 +139,30 @@ func (s *ControlServer) handle(request controlRequest) controlResponse {
 		}
 		return controlResponse{OK: true, Ingested: ingested}
 	default:
+		return s.act(request)
+	}
+}
+
+func (s *ControlServer) act(request controlRequest) controlResponse {
+	var handler Handler
+	found := false
+	if s.handler.Action != nil {
+		handler, found = s.handler.Action(request.Action)
+	}
+	if !found {
 		return controlResponse{Error: fmt.Sprintf("unknown action %q", request.Action)}
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), requestWait)
+	defer cancel()
+	answer, err := handler(ctx, request.Payload)
+	if err != nil {
+		return controlResponse{Error: err.Error()}
+	}
+	payload, err := json.Marshal(answer)
+	if err != nil {
+		return controlResponse{Error: fmt.Sprintf("encode answer: %v", err)}
+	}
+	return controlResponse{OK: true, Payload: payload}
 }
 
 // Close stops serving and unlinks the socket if it is still this server's: a
@@ -154,7 +185,9 @@ func (s *ControlServer) Close() error {
 
 // ControlStatus asks the owner serving the socket at path for its state.
 func ControlStatus(path string, timeout time.Duration) (State, error) {
-	response, err := control(path, controlRequest{Action: actionStatus}, timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	response, err := control(ctx, path, controlRequest{Action: actionStatus})
 	if err != nil || response.State == nil {
 		return State{}, errors.Join(err, errors.New("record store owner: status carried no state"))
 	}
@@ -165,18 +198,22 @@ func ControlStatus(path string, timeout time.Duration) (State, error) {
 // now, and, with wait, to answer once the batches ids name are applied, with
 // the ids it applied.
 func ControlIngest(path string, ids []string, wait bool, timeout time.Duration) ([]string, error) {
-	response, err := control(path, controlRequest{Action: actionIngest, IDs: ids, Wait: wait}, timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	response, err := control(ctx, path, controlRequest{Action: actionIngest, IDs: ids, Wait: wait})
 	return response.Ingested, err
 }
 
-func control(path string, request controlRequest, timeout time.Duration) (controlResponse, error) {
+// control asks the owner serving the socket at path, until ctx ends.
+func control(ctx context.Context, path string, request controlRequest) (controlResponse, error) {
 	request.Protocol = controlProtocol
-	conn, err := net.DialTimeout("unix", path, timeout)
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
 	if err != nil {
 		return controlResponse{}, fmt.Errorf("record store owner: reach control socket %s: %w", path, err)
 	}
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(timeout))
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	defer stop()
 	if err := json.NewEncoder(conn).Encode(request); err != nil {
 		return controlResponse{}, fmt.Errorf("record store owner: send %s: %w", request.Action, err)
 	}

@@ -215,7 +215,7 @@ func (b *Backend) Promote(ctx context.Context) error {
 	if err := b.optimize(ctx); err != nil {
 		return fmt.Errorf("promote: %w", err)
 	}
-	if err := b.startReplicating(ctx); err != nil {
+	if err := b.promoteReplica(ctx); err != nil {
 		return fmt.Errorf("promote: %w", err)
 	}
 	// Marked a writer only once every step that can fail has succeeded, so a

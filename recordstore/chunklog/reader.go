@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/flanksource/commons/logger"
+
 	"github.com/flanksource/commons-db/recordstore"
 )
 
@@ -22,6 +24,10 @@ type ReaderOptions struct {
 	// when no event comes. A tail needs at least one of them.
 	Events       Subscriber
 	PollInterval time.Duration
+
+	// RetryFor is how long a tail outlasts a store that fails; zero is
+	// DefaultRetryFor.
+	RetryFor time.Duration
 
 	// CacheBytes bounds the decoded chunks kept in memory; chunks are
 	// immutable, so a cached one is never stale. Zero is 64 MiB.
@@ -38,9 +44,9 @@ type Row struct {
 // Reader reads streams from the store: compacted rows in gseq order, then
 // the rows not yet compacted, merged by writer time, node and local seq.
 type Reader struct {
-	options   ReaderOptions
-	manifests manifests
-	chunks    chunkCache
+	options ReaderOptions
+	heads   heads
+	chunks  chunkCache
 }
 
 // NewReader validates options.
@@ -71,17 +77,17 @@ func (r *Reader) Read(ctx context.Context, ref StreamRef, cursor Cursor, fn func
 	}
 	cursor = cursor.Clone()
 	for attempt := 0; attempt < readAttempts; attempt++ {
-		v, err := loadView(ctx, r.options.Store, &r.manifests, r.options.Prefix, ref)
+		v, err := loadView(ctx, r.options.Store, &r.heads, r.options.Prefix, ref)
 		if err != nil {
 			return cursor, err
 		}
-		if (cursor.Gseq > 0 || len(cursor.Pending) > 0) && cursor.Gseq < v.FloorGseq {
-			return cursor, fmt.Errorf("stream %s: cursor at gseq %d is behind the expired range ending at %d: %w", ref, cursor.Gseq, v.FloorGseq, recordstore.ErrPageCursorExpired)
+		if floor := v.head.FloorGseq; (cursor.Gseq > 0 || len(cursor.Pending) > 0) && cursor.Gseq < floor {
+			return cursor, fmt.Errorf("stream %s: cursor at gseq %d is behind the expired range ending at %d: %w", ref, cursor.Gseq, floor, recordstore.ErrPageCursorExpired)
 		}
-		err = r.readCommitted(ctx, v, &cursor, fn)
+		err = r.readCommitted(ctx, v.head, &cursor, fn)
 		if err == nil {
-			cursor.Gseq = max(cursor.Gseq, v.LastGseq)
-			cursor.collapse(v.Nodes)
+			cursor.Gseq = max(cursor.Gseq, v.head.LastGseq)
+			cursor.collapse(v.head.Nodes)
 			err = r.readInterim(ctx, v, &cursor, fn)
 		}
 		if !errors.Is(err, ErrNotFound) {
@@ -107,11 +113,11 @@ func (r *Reader) Head(ctx context.Context, ref StreamRef) (Head, error) {
 	if err := ref.validate(); err != nil {
 		return Head{}, err
 	}
-	v, err := loadView(ctx, r.options.Store, &r.manifests, r.options.Prefix, ref)
+	head, err := r.heads.latest(ctx, r.options.Store, r.options.Prefix, ref)
 	if err != nil {
 		return Head{}, err
 	}
-	return Head{LastGseq: v.LastGseq, FloorGseq: v.FloorGseq, Nodes: v.Nodes}, nil
+	return Head{LastGseq: head.LastGseq, FloorGseq: head.FloorGseq, Nodes: head.NodeSeqs()}, nil
 }
 
 // ReadCommitted calls fn with every compacted row after afterGseq, in gseq
@@ -123,14 +129,14 @@ func (r *Reader) ReadCommitted(ctx context.Context, ref StreamRef, afterGseq int
 	}
 	cursor := Cursor{Gseq: afterGseq}
 	for attempt := 0; attempt < readAttempts; attempt++ {
-		v, err := loadView(ctx, r.options.Store, &r.manifests, r.options.Prefix, ref)
+		head, err := r.heads.latest(ctx, r.options.Store, r.options.Prefix, ref)
 		if err != nil {
 			return err
 		}
-		if cursor.Gseq > 0 && cursor.Gseq < v.FloorGseq {
-			return fmt.Errorf("stream %s: gseq %d is behind the expired range ending at %d: %w", ref, cursor.Gseq, v.FloorGseq, recordstore.ErrPageCursorExpired)
+		if cursor.Gseq > 0 && cursor.Gseq < head.FloorGseq {
+			return fmt.Errorf("stream %s: gseq %d is behind the expired range ending at %d: %w", ref, cursor.Gseq, head.FloorGseq, recordstore.ErrPageCursorExpired)
 		}
-		err = r.readCommitted(ctx, v, &cursor, func(row Row, _ *Cursor) error { return fn(row) })
+		err = r.readCommitted(ctx, head, &cursor, func(row Row, _ *Cursor) error { return fn(row) })
 		if !errors.Is(err, ErrNotFound) {
 			return err
 		}
@@ -143,18 +149,17 @@ func (r *Reader) Streams(ctx context.Context) ([]StreamRef, error) {
 	return listStreams(ctx, r.options.Store, r.options.Prefix)
 }
 
-func (r *Reader) readCommitted(ctx context.Context, v view, cursor *Cursor, fn func(Row, *Cursor) error) error {
-	for _, chunk := range v.Chunks {
+func (r *Reader) readCommitted(ctx context.Context, head StreamHead, cursor *Cursor, fn func(Row, *Cursor) error) error {
+	for _, chunk := range head.Chunks {
 		if chunk.LastGseq <= cursor.Gseq {
 			continue
 		}
-		lines, err := r.lines(ctx, chunk.Chunk)
+		lines, err := r.lines(ctx, chunk.Key)
 		if err != nil {
 			return err
 		}
 		for _, l := range lines {
-			// A merge committed late can still have rows that expired.
-			if l.Gseq <= max(cursor.Gseq, v.FloorGseq) {
+			if l.Gseq <= cursor.Gseq {
 				continue
 			}
 			cursor.Gseq = l.Gseq
@@ -174,12 +179,18 @@ func (r *Reader) readCommitted(ctx context.Context, v view, cursor *Cursor, fn f
 func (r *Reader) readInterim(ctx context.Context, v view, cursor *Cursor, fn func(Row, *Cursor) error) error {
 	var pending []line
 	for node, chunks := range v.interimByNode() {
-		after := max(v.Nodes[node], cursor.Pending[node])
+		after := max(v.head.Nodes[node].Seq, cursor.Pending[node])
 		for _, chunk := range chunks {
 			if chunk.LastSeq <= after {
 				continue
 			}
 			lines, err := r.lines(ctx, chunk.Key)
+			// The compactor sets such a chunk aside; its rows are lost either way.
+			if errors.Is(err, errCorrupt) {
+				logger.Errorf("chunklog: stream %s: skipping rows %d to %d of node %s: %v", v.ref, chunk.FirstSeq, chunk.LastSeq, node, err)
+				after = chunk.LastSeq
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -212,32 +223,36 @@ func (r *Reader) readInterim(ctx context.Context, v view, cursor *Cursor, fn fun
 	return nil
 }
 
+// TailOption adjusts Tail.
+type TailOption func(*tailOptions)
+
+type tailOptions struct{ caughtUp func() error }
+
+// CaughtUp has a tail call fn each time it has delivered every row the stream
+// held, also when there was no new one. The tail ends when fn fails.
+func CaughtUp(fn func() error) TailOption {
+	return func(o *tailOptions) { o.caughtUp = fn }
+}
+
 // Tail reads stream from cursor and keeps reading as it changes, until ctx
-// ends or fn fails.
-func (r *Reader) Tail(ctx context.Context, ref StreamRef, cursor Cursor, fn func(Row, *Cursor) error) error {
+// ends, fn fails, the cursor expires or the store failed for RetryFor.
+func (r *Reader) Tail(ctx context.Context, ref StreamRef, cursor Cursor, fn func(Row, *Cursor) error, options ...TailOption) error {
+	tail := tailOptions{caughtUp: func() error { return nil }}
+	for _, apply := range options {
+		apply(&tail)
+	}
 	if r.options.Events == nil && r.options.PollInterval == 0 {
 		return errors.New("chunklog: a tail needs events or a poll interval")
 	}
-	changed := make(chan struct{}, 1)
-	var failed <-chan error
-	if r.options.Events != nil {
-		subscribed, cancel := context.WithCancel(ctx)
-		defer cancel()
-		var err error
-		failed, err = StartSubscription(subscribed, r.options.Events, func(event Event) {
-			if event.Stream == ref {
-				select {
-				case changed <- struct{}{}:
-				default:
-				}
-			}
-		})
-		if ctx.Err() != nil {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
+	retry := Retry{Name: "chunklog tail of " + ref.String(), For: r.options.RetryFor}
+	subscribed, cancel := context.WithCancel(ctx)
+	defer cancel()
+	changed, failed, err := r.changes(subscribed, ref, retry)
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 	var poll <-chan time.Time
 	if r.options.PollInterval > 0 {
@@ -245,12 +260,27 @@ func (r *Reader) Tail(ctx context.Context, ref StreamRef, cursor Cursor, fn func
 		defer ticker.Stop()
 		poll = ticker.C
 	}
+	var refused error
+	deliver := func(row Row, after *Cursor) error {
+		refused = fn(row, after)
+		return refused
+	}
 	for {
 		var err error
-		if cursor, err = r.Read(ctx, ref, cursor, fn); err != nil {
+		if cursor, err = r.Read(ctx, ref, cursor, deliver); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
+			if refused != nil || errors.Is(err, recordstore.ErrPageCursorExpired) {
+				return err
+			}
+			if err := retry.Wait(ctx, err); err != nil {
+				return err
+			}
+			continue
+		}
+		retry.Succeeded()
+		if err := tail.caughtUp(); err != nil {
 			return err
 		}
 		select {
@@ -265,6 +295,27 @@ func (r *Reader) Tail(ctx context.Context, ref StreamRef, cursor Cursor, fn func
 		case <-poll:
 		}
 	}
+}
+
+// changes signals each time ref may have changed, as its events say, until ctx
+// ends. What ends the subscription is sent on failed.
+func (r *Reader) changes(ctx context.Context, ref StreamRef, retry Retry) (changed <-chan struct{}, failed <-chan error, err error) {
+	signal := make(chan struct{}, 1)
+	if r.options.Events == nil {
+		return signal, nil, nil
+	}
+	wake := func() {
+		select {
+		case signal <- struct{}{}:
+		default:
+		}
+	}
+	failed, err = StartSubscription(ctx, Subscription{Events: r.options.Events, Resumed: wake, Retry: retry, Event: func(event Event) {
+		if event.Stream == ref || event.Type == Missed {
+			wake()
+		}
+	}})
+	return signal, failed, err
 }
 
 // lines are the decoded lines of key, from the cache when it holds them.
@@ -284,11 +335,8 @@ func (r *Reader) lines(ctx context.Context, key string) ([]line, error) {
 	return lines, nil
 }
 
-// Forget drops keys from the reader's caches: what a Compacted event removed.
-func (r *Reader) Forget(keys ...string) {
-	r.manifests.forget(keys...)
-	r.chunks.forget(keys...)
-}
+// Forget drops chunks from the reader's cache: what a Compacted event removed.
+func (r *Reader) Forget(keys ...string) { r.chunks.forget(keys...) }
 
 // chunkCache keeps decoded chunks, least recently used evicted first.
 type chunkCache struct {

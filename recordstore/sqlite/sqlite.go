@@ -19,10 +19,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/benbjohnson/litestream"
 	"github.com/flanksource/commons/logger"
 
 	"github.com/flanksource/commons-db/db/sqlitetable"
+	"github.com/flanksource/commons-db/lease"
 	"github.com/flanksource/commons-db/query"
 	"github.com/flanksource/commons-db/recordstore"
 	sqlitedb "github.com/flanksource/commons-db/sqlite"
@@ -109,7 +109,7 @@ type Backend struct {
 	// replica is the configured replica, and replicating its Litestream
 	// store once this process writes the file; lifecycle guards it.
 	replica     *Replica
-	replicating *litestream.Store
+	replicating *replication
 
 	// walPending is set while a seal's WAL truncation waits on a reader.
 	walPending atomic.Bool
@@ -118,7 +118,10 @@ type Backend struct {
 	tables   map[string]kindTable
 }
 
-var _ recordstore.Index = (*Backend)(nil)
+var (
+	_ recordstore.Index        = (*Backend)(nil)
+	_ recordstore.StreamLister = (*Backend)(nil)
+)
 
 // Open opens (creating when absent) the file at options.Path.
 func Open(options Options) (*Backend, error) {
@@ -143,9 +146,29 @@ func Open(options Options) (*Backend, error) {
 	if options.Replica != nil && options.Replica.Client == nil {
 		return nil, fmt.Errorf("sqlite record store: a replica needs a client")
 	}
+	if options.Replica != nil && options.Replica.Lease == nil {
+		return nil, fmt.Errorf("sqlite record store: a replica needs a lease, or two hosts could write it at once")
+	}
+	if options.Replica == nil || options.ReadOnly {
+		return open(options, nil)
+	}
+	held, err := options.Replica.acquire(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("sqlite record store: %w", err)
+	}
+	backend, err := open(options, held)
+	if err != nil {
+		return nil, errors.Join(err, held.Unlock(context.Background()))
+	}
+	return backend, nil
+}
+
+// open opens the file, and restores and replicates it under held if that is
+// not nil. It leaves held to the caller when it fails.
+func open(options Options, held lease.Lease) (*Backend, error) {
 	// Restored before openPath, so the restored file wins over copying an
 	// older build's file in.
-	if options.Replica != nil && !options.ReadOnly {
+	if held != nil {
 		configured, err := filepath.Abs(options.Path)
 		if err != nil {
 			return nil, fmt.Errorf("sqlite record store: resolve %s: %w", options.Path, err)
@@ -186,24 +209,39 @@ func Open(options Options) (*Backend, error) {
 	if err := backend.optimize(context.Background()); err != nil {
 		return nil, errors.Join(err, database.Close())
 	}
-	if err := backend.startReplicating(context.Background()); err != nil {
-		return nil, errors.Join(err, database.Close())
+	if held != nil {
+		if err := backend.startReplicating(context.Background(), held); err != nil {
+			return nil, errors.Join(err, database.Close())
+		}
 	}
 	backend.startSweeper(options.SweepInterval)
 	return backend, nil
 }
 
-// startReplicating starts the replica, if one is configured, once this
-// process writes the file.
-func (b *Backend) startReplicating(ctx context.Context) error {
-	if b.replica == nil {
-		return nil
-	}
-	store, err := b.replica.start(ctx, b.Path())
+// startReplicating starts the replica under held, once this process writes the
+// file.
+func (b *Backend) startReplicating(ctx context.Context, held lease.Lease) error {
+	running, err := b.replica.start(ctx, b.Path(), held)
 	if err != nil {
 		return fmt.Errorf("sqlite record store %s: start replicating: %w", b.Path(), err)
 	}
-	b.replicating = store
+	b.replicating = running
+	return nil
+}
+
+// promoteReplica takes the replica's lease and starts replicating, if a replica
+// is configured.
+func (b *Backend) promoteReplica(ctx context.Context) error {
+	if b.replica == nil {
+		return nil
+	}
+	held, err := b.replica.acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("sqlite record store %s: %w", b.Path(), err)
+	}
+	if err := b.startReplicating(ctx, held); err != nil {
+		return errors.Join(err, held.Unlock(context.WithoutCancel(ctx)))
+	}
 	return nil
 }
 
@@ -452,6 +490,25 @@ func (b *Backend) Meta(ctx context.Context, stream string) (recordstore.Meta, er
 	return readMeta(ctx, b.database.Reader(), stream, b.now())
 }
 
+// Streams describes every stream that has not expired.
+func (b *Backend) Streams(ctx context.Context) ([]recordstore.Meta, error) {
+	now := b.now()
+	rows, err := b.database.Reader().QueryContext(ctx, selectMeta+` WHERE expires_at IS NULL OR expires_at > ? ORDER BY stream_id`, sqlitetable.FormatTime(now))
+	if err != nil {
+		return nil, fmt.Errorf("sqlite record store %s: list streams: %w", b.Path(), err)
+	}
+	defer func() { _ = rows.Close() }()
+	var metas []recordstore.Meta
+	for rows.Next() {
+		meta, err := scanMeta("listed", rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		metas = append(metas, meta)
+	}
+	return metas, rows.Err()
+}
+
 // Expire moves stream's expiry to ttl from now.
 func (b *Backend) Expire(ctx context.Context, stream string, ttl time.Duration) error {
 	if err := recordstore.ValidateTTL(ttl); err != nil {
@@ -593,7 +650,7 @@ func (b *Backend) Close() error {
 		b.closeErr = b.database.Close()
 		// Stopped after our connections close, so its last sync has every write.
 		if b.replicating != nil {
-			b.closeErr = errors.Join(b.closeErr, b.replicating.Close(context.Background()))
+			b.closeErr = errors.Join(b.closeErr, b.replicating.close())
 		}
 	})
 	return b.closeErr
