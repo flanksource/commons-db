@@ -72,6 +72,8 @@ func operationParameters(operation string) []string {
 	switch operation {
 	case "refs", "cache-owners":
 		return []string{"repo"}
+	case "pull-requests":
+		return []string{"repo", "limit"}
 	case "files":
 		return []string{"repo", "ref", "extension"}
 	case "commits":
@@ -92,6 +94,8 @@ func responseSchema(operation string) *rpc.OpenAPISchema {
 		return &rpc.OpenAPISchema{Type: "array", Items: rpc.SchemaForStruct(browse.Repository{})}
 	case "refs":
 		return rpc.SchemaForStruct(browse.Refs{})
+	case "pull-requests":
+		return &rpc.OpenAPISchema{Type: "array", Items: rpc.SchemaForStruct(browse.PullRequest{})}
 	case "files":
 		return rpc.SchemaForStruct(browse.Files{})
 	case "commits":

@@ -93,6 +93,21 @@ type Refs struct {
 	Head     *Ref  `json:"head"`
 }
 
+// PullRequest is an open pull request. Name is its head branch and SHA its head
+// commit; Repository is set when that branch is in another repository, a fork.
+// It is empty too when the provider no longer knows a deleted fork.
+type PullRequest struct {
+	Number     int       `json:"number"`
+	Title      string    `json:"title"`
+	Name       string    `json:"name"`
+	SHA        string    `json:"sha"`
+	Base       string    `json:"base"`
+	Author     string    `json:"author,omitempty"`
+	Date       time.Time `json:"date,omitzero"`
+	URL        string    `json:"url,omitempty"`
+	Repository string    `json:"repository,omitempty"`
+}
+
 type Files struct {
 	SHA   string   `json:"sha"`
 	Paths []string `json:"paths"`
