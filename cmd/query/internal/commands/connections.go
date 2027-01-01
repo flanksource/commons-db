@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/spf13/cobra"
+
 	"github.com/flanksource/commons-db/cmd/query/connections"
 	connectioncli "github.com/flanksource/commons-db/cmd/query/connections/cli"
 	"github.com/flanksource/commons-db/cmd/query/internal/app"
@@ -13,7 +15,6 @@ import (
 	"github.com/flanksource/commons-db/connection/store"
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/query"
-	"github.com/spf13/cobra"
 )
 
 func newConnections(args []string) *cobra.Command {
@@ -46,7 +47,11 @@ func newConnections(args []string) *cobra.Command {
 			if err != nil {
 				return nil, close, err
 			}
-			runtime, err := app.NewRuntime(plugins.Attach(ctx), fileStore, app.ResolveDatabaseOptions(args))
+			database, err := app.ResolveDatabaseOptions(args)
+			if err != nil {
+				return nil, close, err
+			}
+			runtime, err := app.NewRuntime(plugins.Attach(ctx), fileStore, database)
 			if err != nil {
 				return nil, close, err
 			}

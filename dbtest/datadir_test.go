@@ -25,11 +25,11 @@ var _ = Describe("embedded data directory resolution", func() {
 			Expect(resolveEmbeddedDirs(optionDataDir)).To(Equal(expected))
 		},
 		Entry("defaults to $TMPDIR/commons-db", "", "", "",
-			embeddedDirs{DataDir: defaultRoot, BinariesDir: filepath.Join(defaultRoot, "bin")}),
+			embeddedDirs{DataDir: defaultRoot}),
 		Entry("takes a literal COMMONS_DB_DATA_DIR path", "", envDir, "",
-			embeddedDirs{DataDir: envDir, BinariesDir: filepath.Join(defaultRoot, "bin")}),
+			embeddedDirs{DataDir: envDir}),
 		Entry("prefers Options.DataDir over the environment", optionDir, envDir, "",
-			embeddedDirs{DataDir: optionDir, BinariesDir: filepath.Join(defaultRoot, "bin")}),
+			embeddedDirs{DataDir: optionDir}),
 		Entry("keeps binaries in COMMONS_DB_BIN_DIR", optionDir, "", binDir,
 			embeddedDirs{DataDir: optionDir, BinariesDir: binDir}),
 	)

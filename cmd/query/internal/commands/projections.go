@@ -6,17 +6,18 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/spf13/cobra"
+
 	"github.com/flanksource/clicky"
 	"github.com/flanksource/commons-db/cmd/query/internal/app"
 	dbcontext "github.com/flanksource/commons-db/context"
 	"github.com/flanksource/commons-db/projections"
-	"github.com/spf13/cobra"
 )
 
 type projectionOptions struct {
-	Paths   []string `args:"true" help:"Projection files or directories"`
-	Files   []string `flag:"file" short:"f" help:"Projection file or directory; repeatable"`
-	Name    string   `flag:"name" help:"Select one exact metadata.name"`
+	Paths       []string `args:"true" help:"Projection files or directories"`
+	Files       []string `flag:"file" short:"f" help:"Projection file or directory; repeatable"`
+	Name        string   `flag:"name" help:"Select one exact metadata.name"`
 	Context     string   `flag:"context" help:"Value supplied as context.name; does not select a query profile"`
 	ContextFile string   `flag:"context-file" help:"YAML mapping whose keys are supplied as context.<key>, e.g. an assessment window"`
 }
@@ -65,9 +66,14 @@ func (p *projectionProfiles) close() error {
 
 func (p *projectionProfiles) RunProfile(ctx dbcontext.Context, request projections.ProfileRunRequest) (projections.ProfileRunResult, error) {
 	p.once.Do(func() {
+		database, err := app.ResolveDatabaseOptions(p.options.Args)
+		if err != nil {
+			p.err = err
+			return
+		}
 		p.application, p.err = app.New(app.Options{
 			Args: p.options.Args, Stdout: p.options.Stdout, Stderr: p.options.Stderr,
-			Database: app.ResolveDatabaseOptions(p.options.Args),
+			Database: database,
 		})
 		if p.err != nil {
 			p.err = fmt.Errorf("initialize query application for profile sources: %w", p.err)
